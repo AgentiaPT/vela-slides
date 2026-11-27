@@ -5010,7 +5010,7 @@ uiSuite("search-engine", [
     ];
     _seEq(searchDeck(lanes, "zqxsec", null).map((r) => r.key), ["c:0"], "sections off");
     _seEq(searchDeck(lanes, "zqxsec", { sections: true }).map((r) => [r.key, r.kind, r.hiddenSlide, r.collapsedLane]),
-      [["a:0", "section", false, false], ["b:0", "section", true, false], ["c:0", "title", false, true]], "sections on, tree order");
+      [["c:0", "title", false, true], ["a:0", "section", false, false], ["b:0", "section", true, false]], "sections on: slide title first, then equal sections in tree order");
     _seEq(searchDeck(lanes, "zqxnote", null), [], "deck notes off");
     _seEq(searchDeck(lanes, "zqxnote", { notes: true }).map((r) => [r.key, r.kind, r.renderIdx]), [["a:1", "notes", -1]], "deck notes on");
   }},
@@ -5129,6 +5129,41 @@ uiSuite("search-engine", [
       const m = matchSlide({ blocks: [_seH("H"), { type, ...f }] }, 0, w, null);
       if (!m || m.kind !== "block" || m.block !== 1) throw new Error(`prose of a ${type} block not found`);
     }
+  }},
+  { name: "SE10b: visible SVG <text> content is found (tspan, entities, hidden, nested); tags, attributes and title are not", fn: async () => {
+    const mk = "<svg viewBox=\"0 0 9 9\"><title>zqxtitle</title><text x=\"1\" class=\"zqxattr\">Revenue <tspan>Q3</tspan><tspan x=\"1\">Growth &amp; Risk &#x2192; up</tspan></text><textPath>zqxnotext</textPath><text/><TEXT>Upper Case</TEXT></svg>";
+    const s = { blocks: [_seH("H"), { type: "svg", markup: mk }] };
+    for (const q of ["revenue q3", "q3 growth", "growth & risk → up", "upper case"]) _seEq(_sePick(matchSlide(s, 0, q, null)), { kind: "block", area: "blocks", block: 1, hiddenBlock: false }, `svg text ${q}`);
+    for (const q of ["zqxtitle", "zqxattr", "tspan", "viewbox", "&amp;"]) if (matchSlide(s, 0, q, null) !== null) throw new Error(`svg non-text matched: ${q}`);
+    _seEq(_sePick(matchSlide({ blocks: [_seH("H"), { type: "svg", hidden: true, markup: "<svg><text>zqxhid</text></svg>" }] }, 0, "zqxhid", null)), { kind: "hidden-block", area: "blocks", block: 1, hiddenBlock: true }, "hidden svg");
+    _seEq(_sePick(matchSlide({ blocks: [_seH("H"), { type: "grid", items: [{ blocks: [{ type: "svg", markup: "<svg><text>zqxgrid</text></svg>" }] }] }] }, 0, "zqxgrid", null)), { kind: "block", area: "blocks", block: 1, hiddenBlock: false }, "svg in grid");
+    for (const bad of [null, 5, "<text", "<text>open", "<svg><text>a &#0; &#xD800; &#x110000; b</text></svg>"]) svgSearchText(bad);
+    const big = "<text>" + "<".repeat(300000);
+    const t0 = performance.now(); svgSearchText(big); svgSearchText("<text>x".repeat(40000));
+    svgSearchText("<text>" + "<".repeat(150000) + "</text>"); svgSearchText("<text>" + "<!--".repeat(40000) + "</text>");
+    if (performance.now() - t0 > 50) throw new Error("svgSearchText is slow on hostile input");
+  }},
+  { name: "SE10c: results rank by relevance: title > heading > many hits > one hit > part word > notes > hidden; ties keep tree order", fn: async () => {
+    const sl = (id, s) => ({ id, title: id, order: 0, slides: [s] });
+    const items = [
+      sl("notes", { blocks: [_seH("A")], notes: "zqxr" }),
+      sl("hidden", { blocks: [_seH("B"), _seT("zqxr", { hidden: true })] }),
+      sl("one", { blocks: [_seH("C"), _seT("one zqxr")] }),
+      sl("tie", { blocks: [_seH("D"), _seT("one zqxr")] }),
+      sl("many", { blocks: [_seH("E"), _seT("zqxr zqxr zqxr"), { type: "bullets", items: ["zqxr"] }] }),
+      sl("part", { blocks: [_seH("F"), _seT("azqxrb")] }),
+      sl("head", { blocks: [_seT("intro"), _seH("About zqxr")] }),
+      sl("title", { blocks: [_seH("zqxr"), _seT("x")] }),
+    ];
+    _seEq(searchDeck([{ id: "l", items }], "zqxr", { notes: true }).map((r) => r.sectionId),
+      ["title", "head", "many", "one", "tie", "part", "notes", "hidden"], "rank order");
+    _seEq([searchHitScore("zqxr", "zqxr"), searchHitScore("zqxrs", "zqxr"), searchHitScore("azqxr", "zqxr"), searchHitScore("a".repeat(50), "a")], [2, 1.5, 1, 10.5], "hit score (10-hit cap)");
+    const two = [
+      { id: "x", title: "X", order: 1, slides: [{ blocks: [_seH("X0"), _seT("zqxg")] }, { blocks: [_seH("zqxg")] }] },
+      { id: "y", title: "Y", order: 2, slides: [{ blocks: [_seH("Y0"), _seT("zqxg")] }, { blocks: [_seH("zqxg")] }] },
+      { id: "z", title: "Z", order: 3, slides: [{ blocks: [_seH("Z0"), _seT("zqxg zqxg zqxg zqxg zqxg")] }] },
+    ];
+    _seEq(searchDeck([{ id: "l", items: two }], "zqxg", null).map((r) => r.key), ["x:1", "x:0", "y:1", "y:0", "z:0"], "grouped by section, equal sections in tree order");
   }},
   // Review fix F2: toLowerCase can change the length (U+0130 -> 2 units), so
   // an offset in the lower-case text is not an offset in the original.

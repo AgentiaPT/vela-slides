@@ -138,8 +138,9 @@ const velaClipboardReadSlides = async () => {
   return [];
 };
 
-const VELA_VERSION = "13.88";
+const VELA_VERSION = "13.89";
 const VELA_CHANGELOG = [
+  { v: "13.89", d: ["Search: finds the visible text inside SVG blocks.", "Editor search: results sort by relevance (title and headings weigh more, then hit count)."] },
   { v: "13.88", d: ["Present: the Back / Keep here bar now sits above the branding footer, a bottom-left logo and the clock."] },
   { v: "13.87", d: ["Review: a fast second R now closes the Comments panel reliably."] },
   { v: "13.86", d: ["Present: Keep here on a hidden slide from a jump now stays on that slide.", "Present: Esc on a zoomed story image zooms out first, then goes back.", "Present: H on a hidden slide from a jump shows its slide number again.", "Present: Undo of an AI edit shows the edited slide.", "Present: Del, Backspace and H do nothing in Student mode.", "Presenter view: the detour badge shows the correct keys."] },
@@ -9014,7 +9015,8 @@ function getSlideTitle(slide, idx) { return getSlideSource(slide, idx).text; }
 // Key classes (search reads prose only). Every key of SAFE_BLOCK_KEYS is in
 // exactly one of SEARCH_PROSE_KEYS (text written to be read: searched) and
 // PRESENT_SEARCH_SKIP (markup, colours, sizes, enums, icon names, ids, media,
-// flags: never searched); the search-engine suite (SE9) fails on a key in
+// flags: never searched as raw strings; an svg block's `markup` gives only its
+// visible <text> content through svgSearchText); the search-engine suite (SE9) fails on a key in
 // neither set, so a new allowlisted field must get a class. Sub-objects (list
 // items, grid cells, sides, quadrants) keep any key (no allowlist at ingress),
 // so the walk skips by PRESENT_SEARCH_SKIP, which also lists the non-prose item
@@ -9051,18 +9053,75 @@ const SEARCH_SLIDE_KEYS = {
     "align", "verticalAlign", "padding", "gap", "splitGap", "contentFlex", "imageFlex", "imageCols",
     "duration", "timeLock", "hidden", "reviewed", "story", "speakerNotes", "studyNotes", "comments", "image"]),
 };
+// Visible text of SVG markup: the content of each <text> element (with its
+// <tspan>/<textPath> children), entities decoded. Tag names, attributes and
+// <title>/<desc> are not read. Linear indexOf scan (no backtracking regex) over
+// a capped prefix. The result is plain text for the search only (never a sink).
+const SVG_SEARCH_MAX = 200000;
+const SVG_ENTITIES = { lt: "<", gt: ">", amp: "&", quot: "\"", apos: "'", nbsp: " " };
+// Drop tags and comments from <text> content; </tspan> gives a space (tspans
+// are often separate lines). An unclosed tag or comment ends the text.
+function svgStripTags(s) {
+  let o = "", i = 0;
+  while (i < s.length) {
+    const lt = s.indexOf("<", i);
+    if (lt < 0) { o += s.slice(i); break; }
+    o += s.slice(i, lt);
+    if (s.startsWith("<!--", lt)) { const e = s.indexOf("-->", lt + 4); if (e < 0) break; i = e + 3; continue; }
+    const gt = s.indexOf(">", lt);
+    if (gt < 0) break;
+    if (s.slice(lt, lt + 7).toLowerCase() === "</tspan") o += " ";
+    i = gt + 1;
+  }
+  return o;
+}
+function svgSearchText(markup) {
+  if (typeof markup !== "string" || !markup) return "";
+  const src = markup.length > SVG_SEARCH_MAX ? markup.slice(0, SVG_SEARCH_MAX) : markup;
+  const lower = src.toLowerCase();
+  const parts = [];
+  let pos = 0;
+  while (pos < src.length) {
+    const at = lower.indexOf("<text", pos);
+    if (at < 0) break;
+    const nx = lower.charAt(at + 5);
+    if (nx !== ">" && nx !== "/" && !/\s/.test(nx)) { pos = at + 5; continue; }
+    const open = lower.indexOf(">", at);
+    if (open < 0) break;
+    if (lower.charAt(open - 1) === "/") { pos = open + 1; continue; }
+    const close = lower.indexOf("</text", open);
+    if (close < 0) break;
+    parts.push(svgStripTags(src.slice(open + 1, close)));
+    pos = close + 6;
+  }
+  return parts.join(" ")
+    .replace(/&(#x[0-9a-f]{1,6}|#[0-9]{1,7}|[a-z]+);/gi, (m, e) => {
+      const n = e[0] !== "#" ? -1 : e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+      if (n < 0) return SVG_ENTITIES[e.toLowerCase()] ?? m;
+      return n > 0 && n <= 0x10FFFF && !(n >= 0xD800 && n <= 0xDFFF) ? String.fromCodePoint(n) : "";
+    })
+    .replace(/\s+/g, " ").trim();
+}
+// Search weight of a text by its field: heading text 6, a title / label (and
+// slide.title) 3, other prose 1. The shown slide title is also scored in searchScore.
+const SEARCH_KEY_WEIGHT = { title: 3, label: 3 };
 function slideSearchTexts(slide) {
   const out = [];
-  if (typeof slide?.title === "string" && slide.title) out.push({ text: slide.title, hidden: false, area: null, block: -1 });
-  const walk = (v, hidden, depth, area, block) => {
+  if (typeof slide?.title === "string" && slide.title) out.push({ text: slide.title, hidden: false, area: null, block: -1, w: 3 });
+  const walk = (v, hidden, depth, area, block, w) => {
     if (v == null || depth > 8) return;
-    if (typeof v === "string") { if (v && !v.startsWith("data:")) out.push({ text: v, hidden, area, block }); return; }
-    if (Array.isArray(v)) { for (const x of v) walk(x, hidden, depth + 1, area, block); return; }
+    if (typeof v === "string") { if (v && !v.startsWith("data:")) out.push({ text: v, hidden, area, block, w }); return; }
+    if (Array.isArray(v)) { for (const x of v) walk(x, hidden, depth + 1, area, block, w); return; }
     if (typeof v === "object") {
       const h = hidden || v.hidden === true;
+      if (v.type === "svg" && Object.prototype.hasOwnProperty.call(v, "markup")) {
+        const t = svgSearchText(v.markup);
+        if (t) out.push({ text: t, hidden: h, area, block, w: 1 });
+      }
       for (const k of Object.keys(v)) {
         if (PRESENT_SEARCH_SKIP.has(k) || k === "__proto__" || k === "constructor" || k === "prototype") continue;
-        walk(v[k], h, depth + 1, area, block);
+        const kw = v.type === "heading" && k === "text" ? 6 : Object.prototype.hasOwnProperty.call(SEARCH_KEY_WEIGHT, k) ? Math.max(w, SEARCH_KEY_WEIGHT[k]) : w;
+        walk(v[k], h, depth + 1, area, block, kw);
       }
     }
   };
@@ -9070,9 +9129,44 @@ function slideSearchTexts(slide) {
   // blocks array gave its items, so the depth cap does not change.
   for (const area of ["blocks", "L", "R"]) {
     const arr = Array.isArray(slide?.[area]) ? slide[area] : [];
-    arr.forEach((b, i) => walk(b, false, 1, area, i));
+    arr.forEach((b, i) => walk(b, false, 1, area, i, 1));
   }
   return out;
+}
+// Relevance of one text: each hit (max 10 per text, indexOf only) counts 1,
+// x1.5 when it starts a word, x2 when it is a whole word.
+const _searchWordCh = /[\p{L}\p{N}_]/u;
+function searchHitScore(text, q) {
+  if (!q || typeof text !== "string") return 0;
+  const lower = text.toLowerCase();
+  let s = 0, from = 0;
+  for (let n = 0; n < 10; n++) {
+    const at = lower.indexOf(q, from);
+    if (at < 0) break;
+    const end = at + q.length;
+    const startW = at === 0 || !_searchWordCh.test(lower[at - 1]);
+    const endW = end >= lower.length || !_searchWordCh.test(lower[end]);
+    s += startW ? (endW ? 2 : 1.5) : 1;
+    from = end;
+  }
+  return s;
+}
+// Slide relevance for the editor result order. Slide title: 10 per hit, +20
+// when it is the whole title, +8 when it starts with the query. Block text by
+// field weight (heading 6, title / label 3, other 1); hidden block text x0.3;
+// notes (opts.notes) 0.4.
+function searchScore(slide, idx, q, opts) {
+  if (!q) return 0;
+  const title = getSlideTitle(slide, idx).toLowerCase().trim();
+  let s = searchHitScore(title, q) * 10;
+  if (title === q) s += 20; else if (title.startsWith(q)) s += 8;
+  for (const t of slideSearchTexts(slide)) {
+    if (!t.w) continue;
+    const h = searchHitScore(t.text, q);
+    if (h) s += h * t.w * (t.hidden ? 0.3 : 1);
+  }
+  if (opts?.notes && typeof slide?.notes === "string") s += searchHitScore(slide.notes, q) * 0.4;
+  return s;
 }
 // Render index of a matched top-level block: the `i` that the editor canvas
 // (SlideContent → renderBlockItem) gives it. blocks → i; column L → after the
@@ -9136,8 +9230,9 @@ function matchSlide(slide, idx, q, opts) {
 }
 // Present scope: no notes.
 function matchPresentSlide(slide, idx, q) { return matchSlide(slide, idx, q, null); }
-// Flat result list over all lanes (editor). One row per matching slide, in tree
-// order (lane order, then item `order`, as ModuleList). opts.notes: also search
+// Flat result list over all lanes (editor). One row per matching slide, most
+// relevant first by section, then by slide (score, see searchScore); equal scores in tree order (lane
+// order, then item `order`, as ModuleList). opts.notes: also search
 // slide notes. opts.sections: a section whose NAME matches with no matching
 // slide gives one row for its first slide (kind "section"); an empty section
 // gives no row. renderIdx: canvas render index of the matched block, or -1.
@@ -9154,15 +9249,20 @@ function searchDeck(lanes, query, opts) {
         const m = matchSlide(s, i, q, opts);
         if (m) rows.push({ key: item.id + ":" + i, sectionId: item.id, sectionTitle: item.title, laneId: lane.id, slideIdx: i,
           title: m.title, snippet: m.snippet, kind: m.kind, block: m.block, renderIdx: m.area ? searchRenderIndex(s, m.area, m.block) : -1,
-          hiddenSlide: !!s?.hidden, collapsedLane: !!lane.collapsed });
+          hiddenSlide: !!s?.hidden, collapsedLane: !!lane.collapsed, score: searchScore(s, i, q, opts) });
       });
       if (opts?.sections && rows.length === before && slides.length && typeof item.title === "string" && item.title.toLowerCase().includes(q))
         rows.push({ key: item.id + ":0", sectionId: item.id, sectionTitle: item.title, laneId: lane.id, slideIdx: 0,
           title: getSlideTitle(slides[0], 0), snippet: searchSnippet(item.title, q), kind: "section", block: -1, renderIdx: -1,
-          hiddenSlide: !!slides[0]?.hidden, collapsedLane: !!lane.collapsed });
+          hiddenSlide: !!slides[0]?.hidden, collapsedLane: !!lane.collapsed, score: searchHitScore(item.title, q) * 2 });
     }
   }
-  return rows;
+  // Most relevant first, grouped so each section header shows once: sections by
+  // their best slide score, slides in a section by score. Ties keep tree order
+  // (stable sort).
+  const best = new Map(), first = new Map();
+  rows.forEach((r, i) => { best.set(r.sectionId, Math.max(best.get(r.sectionId) ?? 0, r.score)); if (!first.has(r.sectionId)) first.set(r.sectionId, i); });
+  return rows.sort((a, b) => (best.get(b.sectionId) - best.get(a.sectionId)) || (first.get(a.sectionId) - first.get(b.sectionId)) || (b.score - a.score));
 }
 // Split text into [{ t, hit }] at each case-insensitive occurrence of q (already
 // lower-case + trimmed). indexOf only, never a RegExp from the query.
@@ -22172,7 +22272,7 @@ uiSuite("search-engine", [
     ];
     _seEq(searchDeck(lanes, "zqxsec", null).map((r) => r.key), ["c:0"], "sections off");
     _seEq(searchDeck(lanes, "zqxsec", { sections: true }).map((r) => [r.key, r.kind, r.hiddenSlide, r.collapsedLane]),
-      [["a:0", "section", false, false], ["b:0", "section", true, false], ["c:0", "title", false, true]], "sections on, tree order");
+      [["c:0", "title", false, true], ["a:0", "section", false, false], ["b:0", "section", true, false]], "sections on: slide title first, then equal sections in tree order");
     _seEq(searchDeck(lanes, "zqxnote", null), [], "deck notes off");
     _seEq(searchDeck(lanes, "zqxnote", { notes: true }).map((r) => [r.key, r.kind, r.renderIdx]), [["a:1", "notes", -1]], "deck notes on");
   }},
@@ -22291,6 +22391,41 @@ uiSuite("search-engine", [
       const m = matchSlide({ blocks: [_seH("H"), { type, ...f }] }, 0, w, null);
       if (!m || m.kind !== "block" || m.block !== 1) throw new Error(`prose of a ${type} block not found`);
     }
+  }},
+  { name: "SE10b: visible SVG <text> content is found (tspan, entities, hidden, nested); tags, attributes and title are not", fn: async () => {
+    const mk = "<svg viewBox=\"0 0 9 9\"><title>zqxtitle</title><text x=\"1\" class=\"zqxattr\">Revenue <tspan>Q3</tspan><tspan x=\"1\">Growth &amp; Risk &#x2192; up</tspan></text><textPath>zqxnotext</textPath><text/><TEXT>Upper Case</TEXT></svg>";
+    const s = { blocks: [_seH("H"), { type: "svg", markup: mk }] };
+    for (const q of ["revenue q3", "q3 growth", "growth & risk → up", "upper case"]) _seEq(_sePick(matchSlide(s, 0, q, null)), { kind: "block", area: "blocks", block: 1, hiddenBlock: false }, `svg text ${q}`);
+    for (const q of ["zqxtitle", "zqxattr", "tspan", "viewbox", "&amp;"]) if (matchSlide(s, 0, q, null) !== null) throw new Error(`svg non-text matched: ${q}`);
+    _seEq(_sePick(matchSlide({ blocks: [_seH("H"), { type: "svg", hidden: true, markup: "<svg><text>zqxhid</text></svg>" }] }, 0, "zqxhid", null)), { kind: "hidden-block", area: "blocks", block: 1, hiddenBlock: true }, "hidden svg");
+    _seEq(_sePick(matchSlide({ blocks: [_seH("H"), { type: "grid", items: [{ blocks: [{ type: "svg", markup: "<svg><text>zqxgrid</text></svg>" }] }] }] }, 0, "zqxgrid", null)), { kind: "block", area: "blocks", block: 1, hiddenBlock: false }, "svg in grid");
+    for (const bad of [null, 5, "<text", "<text>open", "<svg><text>a &#0; &#xD800; &#x110000; b</text></svg>"]) svgSearchText(bad);
+    const big = "<text>" + "<".repeat(300000);
+    const t0 = performance.now(); svgSearchText(big); svgSearchText("<text>x".repeat(40000));
+    svgSearchText("<text>" + "<".repeat(150000) + "</text>"); svgSearchText("<text>" + "<!--".repeat(40000) + "</text>");
+    if (performance.now() - t0 > 50) throw new Error("svgSearchText is slow on hostile input");
+  }},
+  { name: "SE10c: results rank by relevance: title > heading > many hits > one hit > part word > notes > hidden; ties keep tree order", fn: async () => {
+    const sl = (id, s) => ({ id, title: id, order: 0, slides: [s] });
+    const items = [
+      sl("notes", { blocks: [_seH("A")], notes: "zqxr" }),
+      sl("hidden", { blocks: [_seH("B"), _seT("zqxr", { hidden: true })] }),
+      sl("one", { blocks: [_seH("C"), _seT("one zqxr")] }),
+      sl("tie", { blocks: [_seH("D"), _seT("one zqxr")] }),
+      sl("many", { blocks: [_seH("E"), _seT("zqxr zqxr zqxr"), { type: "bullets", items: ["zqxr"] }] }),
+      sl("part", { blocks: [_seH("F"), _seT("azqxrb")] }),
+      sl("head", { blocks: [_seT("intro"), _seH("About zqxr")] }),
+      sl("title", { blocks: [_seH("zqxr"), _seT("x")] }),
+    ];
+    _seEq(searchDeck([{ id: "l", items }], "zqxr", { notes: true }).map((r) => r.sectionId),
+      ["title", "head", "many", "one", "tie", "part", "notes", "hidden"], "rank order");
+    _seEq([searchHitScore("zqxr", "zqxr"), searchHitScore("zqxrs", "zqxr"), searchHitScore("azqxr", "zqxr"), searchHitScore("a".repeat(50), "a")], [2, 1.5, 1, 10.5], "hit score (10-hit cap)");
+    const two = [
+      { id: "x", title: "X", order: 1, slides: [{ blocks: [_seH("X0"), _seT("zqxg")] }, { blocks: [_seH("zqxg")] }] },
+      { id: "y", title: "Y", order: 2, slides: [{ blocks: [_seH("Y0"), _seT("zqxg")] }, { blocks: [_seH("zqxg")] }] },
+      { id: "z", title: "Z", order: 3, slides: [{ blocks: [_seH("Z0"), _seT("zqxg zqxg zqxg zqxg zqxg")] }] },
+    ];
+    _seEq(searchDeck([{ id: "l", items: two }], "zqxg", null).map((r) => r.key), ["x:1", "x:0", "y:1", "y:0", "z:0"], "grouped by section, equal sections in tree order");
   }},
   // Review fix F2: toLowerCase can change the length (U+0130 -> 2 units), so
   // an offset in the lower-case text is not an offset in the original.
