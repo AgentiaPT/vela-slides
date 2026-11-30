@@ -140,7 +140,7 @@ const velaClipboardReadSlides = async () => {
 
 const VELA_VERSION = "13.90";
 const VELA_CHANGELOG = [
-  { v: "13.90", d: ["Search: finds the visible text inside SVG blocks.", "Editor search: results sort by relevance (title and headings weigh more, then hit count).", "Search: several words find a slide that has all of them, in any block; \"quotes\" search an exact phrase."] },
+  { v: "13.90", d: ["Search: finds the visible text inside SVG blocks.", "Editor search: results sort by relevance (title and headings weigh more, then hit count).", "Search: several words find a slide that has all of them, in any block; \"quotes\" search an exact phrase.", "Present: the mouse wheel moves on from a section with no slides, and skips what the arrow keys skip."] },
   { v: "13.89", d: ["Dev: headless UI test battery runs about 2.5x faster (compressed page timers, same tests).", "Dev: security tests and waits on real file or image work keep real time.", "Dev: weekly real-time battery run in CI as a safety net.", "Dev: top-bar fit tests check each measured level edge instead of a full width sweep (faster, stricter)."] },
   { v: "13.88", d: ["Present: the Back / Keep here bar now sits above the branding footer, a bottom-left logo and the clock."] },
   { v: "13.87", d: ["Review: a fast second R now closes the Comments panel reliably."] },
@@ -12116,7 +12116,8 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
   const SCROLL_THRESHOLD = 120; // ~1 notch on most mice
   useEffect(() => {
     const el = containerRef.current;
-    if (!el || slides.length === 0) return;
+    // No guard on an empty module: the wheel must still leave it (as the keys do).
+    if (!el) return;
     const handler = (e) => {
       if (["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName)) return;
       // A modal over the slide (session dialog, any ModalBackdrop) owns the wheel.
@@ -12133,6 +12134,9 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
       if (Math.abs(scrollAccum.current) >= SCROLL_THRESHOLD) {
         const dir = scrollAccum.current > 0 ? 1 : -1;
         scrollAccum.current = 0;
+        // Present: one notch = one arrow key (same path as swipe), so the wheel
+        // skips hidden slides and modules with nothing to present, as the keys do.
+        if (fullscreen) { presentStep(dir); return; }
         if (storyStepRef.current(dir)) return; // one story step per notch
         const navSlides = fullscreen ? presSlides : slides;
         if (dir > 0) {
@@ -24792,6 +24796,43 @@ const _pdhStart = async (deck) => {
 };
 const _pdhEnd = async () => { await _exitFullscreen(); _hooks().restoreStartupDeck?.(); await _wait(150); };
 const _pdhStep = async (key) => { document.activeElement?.blur?.(); _key(key); await _wait(150); };
+
+// v13.90 Present: the wheel moves on from a module with no slides (a title
+// card only), and it skips modules with nothing to present, as the keys do.
+// Deck: A = A1; B = title card, no slides; C = C1; D = no slides, no card; E = E1.
+const _pwDeck = () => _pdhDeck([
+  { id: "pw-a", title: "PW Module A", slides: [_pdhSlide("PWA1")] },
+  { id: "pw-b", title: "PW Module B", presentCard: true, slides: [] },
+  { id: "pw-c", title: "PW Module C", slides: [_pdhSlide("PWC1")] },
+  { id: "pw-d", title: "PW Module D", slides: [] },
+  { id: "pw-e", title: "PW Module E", slides: [_pdhSlide("PWE1")] },
+]);
+// Import gives new module ids: name a module by its position (0 = A).
+const _pwWhere = () => {
+  const st = _hooks().getDeckStateForTest(), ids = (_hooks().getDeckTextsForTest() || []).map((m) => m.id);
+  return `${"ABCDE"[ids.indexOf(st.selectedId)] || "?"}#${st.slideIndex}`;
+};
+const _pwAt = async (dy, want) => {
+  const r = _sesUiRoot();
+  if (!r) throw new Error("Present root missing");
+  await _wait(250); // past the 200 ms wheel reset
+  r.dispatchEvent(new WheelEvent("wheel", { deltaY: dy, deltaMode: 0, bubbles: true, cancelable: true }));
+  await _waitFor(() => _pwWhere() === want, 1500).catch(() => { throw new Error(`wheel ${dy}: expected ${want}, got ${_pwWhere()}`); });
+};
+uiSuite("present-wheel-empty-module", [
+  { name: "PW1: wheel leaves a module with no slides (title card only) both ways and skips a module with nothing to present", fn: async () => {
+    try {
+      await _pdhStart(_pwDeck());
+      await _waitFor(() => _pwWhere() === "A#0", 1500).catch(() => { throw new Error("Present did not open on A1: " + _pwWhere()); });
+      await _pwAt(300, "B#0");   // A1 -> B title card
+      await _pwAt(300, "C#0");   // B (no slides) -> C1: the wheel was stuck here
+      await _pwAt(300, "E#0");   // C1 -> E1: D has nothing to present
+      await _pwAt(-300, "C#0");  // E1 -> C1: D skipped back too
+      await _pwAt(-300, "B#0");  // C1 -> B title card
+      await _pwAt(-300, "A#0");  // B (no slides) -> A1
+    } finally { await _pdhEnd(); }
+  }},
+]);
 
 uiSuite("present-del-hide", [
   { name: "PDH1: title card is a no-op; Del deletes, lands on the next slide, toast; Undo button restores it in Present", fn: async () => {

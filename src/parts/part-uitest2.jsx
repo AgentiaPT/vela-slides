@@ -7433,6 +7433,43 @@ const _pdhStart = async (deck) => {
 const _pdhEnd = async () => { await _exitFullscreen(); _hooks().restoreStartupDeck?.(); await _wait(150); };
 const _pdhStep = async (key) => { document.activeElement?.blur?.(); _key(key); await _wait(150); };
 
+// v13.90 Present: the wheel moves on from a module with no slides (a title
+// card only), and it skips modules with nothing to present, as the keys do.
+// Deck: A = A1; B = title card, no slides; C = C1; D = no slides, no card; E = E1.
+const _pwDeck = () => _pdhDeck([
+  { id: "pw-a", title: "PW Module A", slides: [_pdhSlide("PWA1")] },
+  { id: "pw-b", title: "PW Module B", presentCard: true, slides: [] },
+  { id: "pw-c", title: "PW Module C", slides: [_pdhSlide("PWC1")] },
+  { id: "pw-d", title: "PW Module D", slides: [] },
+  { id: "pw-e", title: "PW Module E", slides: [_pdhSlide("PWE1")] },
+]);
+// Import gives new module ids: name a module by its position (0 = A).
+const _pwWhere = () => {
+  const st = _hooks().getDeckStateForTest(), ids = (_hooks().getDeckTextsForTest() || []).map((m) => m.id);
+  return `${"ABCDE"[ids.indexOf(st.selectedId)] || "?"}#${st.slideIndex}`;
+};
+const _pwAt = async (dy, want) => {
+  const r = _sesUiRoot();
+  if (!r) throw new Error("Present root missing");
+  await _wait(250); // past the 200 ms wheel reset
+  r.dispatchEvent(new WheelEvent("wheel", { deltaY: dy, deltaMode: 0, bubbles: true, cancelable: true }));
+  await _waitFor(() => _pwWhere() === want, 1500).catch(() => { throw new Error(`wheel ${dy}: expected ${want}, got ${_pwWhere()}`); });
+};
+uiSuite("present-wheel-empty-module", [
+  { name: "PW1: wheel leaves a module with no slides (title card only) both ways and skips a module with nothing to present", fn: async () => {
+    try {
+      await _pdhStart(_pwDeck());
+      await _waitFor(() => _pwWhere() === "A#0", 1500).catch(() => { throw new Error("Present did not open on A1: " + _pwWhere()); });
+      await _pwAt(300, "B#0");   // A1 -> B title card
+      await _pwAt(300, "C#0");   // B (no slides) -> C1: the wheel was stuck here
+      await _pwAt(300, "E#0");   // C1 -> E1: D has nothing to present
+      await _pwAt(-300, "C#0");  // E1 -> C1: D skipped back too
+      await _pwAt(-300, "B#0");  // C1 -> B title card
+      await _pwAt(-300, "A#0");  // B (no slides) -> A1
+    } finally { await _pdhEnd(); }
+  }},
+]);
+
 uiSuite("present-del-hide", [
   { name: "PDH1: title card is a no-op; Del deletes, lands on the next slide, toast; Undo button restores it in Present", fn: async () => {
     try {
