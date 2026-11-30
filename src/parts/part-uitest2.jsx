@@ -5224,6 +5224,32 @@ uiSuite("search-engine", [
     ];
     _seEq(searchDeck([{ id: "l", items: two }], "zqxg", null).map((r) => r.key), ["x:1", "x:0", "y:1", "y:0", "z:0"], "grouped by section, equal sections in tree order");
   }},
+  { name: "SE10d: several words match a slide that holds every word in any field; quotes keep the exact phrase; rank phrase > one field > spread", fn: async () => {
+    const spread = { blocks: [_seH("Skill library"), _seT("intro"), { type: "bullets", items: ["Agent runtime"] }] };
+    _seEq(_sePick(matchSlide(spread, 0, "skill agent", null)), { kind: "block", area: "blocks", block: 2, hiddenBlock: false }, "spread: title + block");
+    _seEq(_sePick(matchSlide(spread, 0, "agent   skill", null)), { kind: "block", area: "blocks", block: 2, hiddenBlock: false }, "spread: any word order");
+    if (matchSlide(spread, 0, "\"skill agent\"", null) !== null) throw new Error("quoted phrase matched spread words");
+    if (matchSlide(spread, 0, "skill zqxnone", null) !== null) throw new Error("matched with a missing word");
+    const sp2 = { blocks: [_seH("H"), _seT("our skill set"), _seT("agent loop")] };
+    _seEq(_sePick(matchSlide(sp2, 0, "skill agent", null)), { kind: "block", area: "blocks", block: 1, hiddenBlock: false }, "spread over blocks: first field with most words");
+    _seEq(_sePick(matchSlide({ blocks: [_seH("H"), _seT("a skill"), _seT("agent", { hidden: true })] }, 0, "skill agent", null)), { kind: "hidden-block", area: "blocks", block: 2, hiddenBlock: true }, "word only in a hidden block");
+    const nt = { blocks: [_seH("H"), _seT("a skill")], notes: "the agent" };
+    if (matchSlide(nt, 0, "skill agent", null) !== null) throw new Error("notes searched with notes off");
+    _seEq(_sePick(matchSlide(nt, 0, "skill agent", { notes: true })), { kind: "notes", area: null, block: -1, hiddenBlock: false }, "word only in notes");
+    _seEq(_sePick(matchSlide({ blocks: [_seH("H"), _seT("skill and agent")] }, 0, "\"skill and agent\"", null)), { kind: "block", area: "blocks", block: 1, hiddenBlock: false }, "quoted phrase");
+    _seEq(searchTerms("a b c d e f g h i j"), ["a", "b", "c", "d", "e", "f", "g", "h"], "max 8 terms");
+    _seEq([searchTerms("\"\""), searchTerms("\""), searchTerms("a a")], [["\"\""], ["\""], ["a"]], "quote edge cases + dedupe");
+    _seEq(splitHighlight("Skill and Agent", "skill agent").map((p) => (p.hit ? "[" + p.t + "]" : p.t)).join(""), "[Skill] and [Agent]", "highlight each word");
+    _seEq(splitHighlight("ab abc", "ab abc").map((p) => (p.hit ? "[" + p.t + "]" : p.t)).join(""), "[ab] [abc]", "longest word wins a tie");
+    const items = [
+      { id: "spread", title: "S1", order: 0, slides: [spread] },
+      { id: "one", title: "S2", order: 1, slides: [{ blocks: [_seH("H"), _seT("agent with a skill")] }] },
+      { id: "phrase", title: "S3", order: 2, slides: [{ blocks: [_seH("H"), _seT("the skill agent")] }] },
+      { id: "sec", title: "Agent Skill Lab", order: 3, slides: [{ blocks: [_seH("Other")] }] },
+    ];
+    _seEq(searchDeck([{ id: "l", items }], "skill agent", { sections: true }).map((r) => [r.sectionId, r.kind]),
+      [["phrase", "block"], ["one", "block"], ["spread", "block"], ["sec", "section"]], "rank: phrase > one field > spread; section name with all words");
+  }},
   // Review fix F2: toLowerCase can change the length (U+0130 -> 2 units), so
   // an offset in the lower-case text is not an offset in the original.
   { name: "SE11: the snippet keeps the match when lower case changes the length, before or after the hit; no throw, no cut pair", fn: async () => {

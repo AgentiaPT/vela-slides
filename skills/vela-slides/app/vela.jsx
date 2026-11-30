@@ -140,7 +140,7 @@ const velaClipboardReadSlides = async () => {
 
 const VELA_VERSION = "13.90";
 const VELA_CHANGELOG = [
-  { v: "13.90", d: ["Search: finds the visible text inside SVG blocks.", "Editor search: results sort by relevance (title and headings weigh more, then hit count)."] },
+  { v: "13.90", d: ["Search: finds the visible text inside SVG blocks.", "Editor search: results sort by relevance (title and headings weigh more, then hit count).", "Search: several words find a slide that has all of them, in any block; \"quotes\" search an exact phrase."] },
   { v: "13.89", d: ["Dev: headless UI test battery runs about 2.5x faster (compressed page timers, same tests).", "Dev: security tests and waits on real file or image work keep real time.", "Dev: weekly real-time battery run in CI as a safety net.", "Dev: top-bar fit tests check each measured level edge instead of a full width sweep (faster, stricter)."] },
   { v: "13.88", d: ["Present: the Back / Keep here bar now sits above the branding footer, a bottom-left logo and the clock."] },
   { v: "13.87", d: ["Review: a fast second R now closes the Comments panel reliably."] },
@@ -9136,6 +9136,31 @@ function slideSearchTexts(slide) {
   }
   return out;
 }
+// Query terms (q is lower case + trimmed). A query in double quotes is one
+// exact phrase. Else each word is a term, and a slide matches when it holds
+// every term, in any field. One word gives [q], so it acts as before. Max 8
+// distinct terms. indexOf only, never a RegExp from the query.
+const SEARCH_MAX_TERMS = 8;
+function searchTerms(q) {
+  if (typeof q !== "string") return [];
+  const s = q.trim();
+  if (s.length > 2 && s.startsWith("\"") && s.endsWith("\"")) {
+    const p = s.slice(1, -1).trim().replace(/\s+/g, " ");
+    if (p) return [p];
+  }
+  return [...new Set(s.split(/\s+/).filter(Boolean))].slice(0, SEARCH_MAX_TERMS);
+}
+// The exact phrase of a query (quotes removed, single spaces).
+function searchPhrase(q) {
+  const t = searchTerms(q);
+  return t.length === 1 ? t[0] : t.length ? String(q).trim().replace(/\s+/g, " ") : "";
+}
+// True when the text holds every term (case-insensitive).
+function searchHasAll(text, terms) {
+  if (typeof text !== "string" || !terms.length) return false;
+  const lower = text.toLowerCase();
+  return terms.every((t) => lower.includes(t));
+}
 // Relevance of one text: each hit (max 10 per text, indexOf only) counts 1,
 // x1.5 when it starts a word, x2 when it is a whole word.
 const _searchWordCh = /[\p{L}\p{N}_]/u;
@@ -9157,18 +9182,30 @@ function searchHitScore(text, q) {
 // Slide relevance for the editor result order. Slide title: 10 per hit, +20
 // when it is the whole title, +8 when it starts with the query. Block text by
 // field weight (heading 6, title / label 3, other 1); hidden block text x0.3;
-// notes (opts.notes) 0.4.
+// notes (opts.notes) 0.4. Hits are summed over the terms. A query of 2+ terms
+// adds a tier bonus from the title and visible block text: +1000 when one
+// field holds the exact phrase, else +500 when one field holds all terms
+// (terms spread over fields: no bonus).
 function searchScore(slide, idx, q, opts) {
-  if (!q) return 0;
+  const terms = searchTerms(q);
+  if (!terms.length) return 0;
+  const phrase = searchPhrase(q);
+  const sum = (text) => terms.reduce((a, t) => a + searchHitScore(text, t), 0);
   const title = getSlideTitle(slide, idx).toLowerCase().trim();
-  let s = searchHitScore(title, q) * 10;
-  if (title === q) s += 20; else if (title.startsWith(q)) s += 8;
-  for (const t of slideSearchTexts(slide)) {
+  let s = sum(title) * 10;
+  if (title === phrase) s += 20; else if (title.startsWith(phrase)) s += 8;
+  const texts = slideSearchTexts(slide);
+  for (const t of texts) {
     if (!t.w) continue;
-    const h = searchHitScore(t.text, q);
+    const h = sum(t.text);
     if (h) s += h * t.w * (t.hidden ? 0.3 : 1);
   }
-  if (opts?.notes && typeof slide?.notes === "string") s += searchHitScore(slide.notes, q) * 0.4;
+  if (opts?.notes && typeof slide?.notes === "string") s += sum(slide.notes) * 0.4;
+  if (terms.length > 1) {
+    const fields = [title, ...texts.filter((t) => t.w && !t.hidden).map((t) => t.text.toLowerCase())];
+    if (fields.some((f) => f.replace(/\s+/g, " ").includes(phrase))) s += 1000;
+    else if (fields.some((f) => searchHasAll(f, terms))) s += 500;
+  }
   return s;
 }
 // Render index of a matched top-level block: the `i` that the editor canvas
@@ -9220,15 +9257,44 @@ function searchSnippet(text, q) {
 // Returns null on no match, else { title, snippet, kind, area, block, hiddenBlock }.
 // kind: "title" | "block" | "hidden-block" | "notes". A title match carries no
 // block (no outline).
+// Several terms (searchTerms): first one field that holds all terms (same
+// order as above); else the terms spread over the title and fields: visible
+// block text, then + hidden block text, then + notes. The row then shows the
+// field of the last group used that holds the most terms not in the title.
 function matchSlide(slide, idx, q, opts) {
   const title = getSlideTitle(slide, idx);
-  if (!q || title.toLowerCase().includes(q)) return { title, snippet: null, kind: "title", area: null, block: -1, hiddenBlock: false };
-  const texts = slideSearchTexts(slide);
-  const has = (t) => t.text.toLowerCase().includes(q);
-  const hit = texts.find((t) => !t.hidden && has(t)) || texts.find((t) => t.hidden && has(t));
-  if (hit) return { title, snippet: searchSnippet(hit.text, q), kind: hit.hidden ? "hidden-block" : "block", area: hit.area, block: hit.block, hiddenBlock: hit.hidden };
-  if (opts?.notes && typeof slide?.notes === "string" && slide.notes.toLowerCase().includes(q))
-    return { title, snippet: searchSnippet(slide.notes, q), kind: "notes", area: null, block: -1, hiddenBlock: false };
+  const terms = searchTerms(q);
+  if (!terms.length || searchHasAll(title, terms)) return { title, snippet: null, kind: "title", area: null, block: -1, hiddenBlock: false };
+  const texts = slideSearchTexts(slide).map((t) => ({ ...t, low: t.text.toLowerCase() }));
+  const notes = opts?.notes && typeof slide?.notes === "string" ? { text: slide.notes, low: slide.notes.toLowerCase(), notes: true } : null;
+  // Snippet at the first term hit in the field.
+  const snip = (f) => {
+    let at = -1, term = terms[0];
+    for (const t of terms) { const i = f.low.indexOf(t); if (i >= 0 && (at < 0 || i < at)) { at = i; term = t; } }
+    return searchSnippet(f.text, term);
+  };
+  const out = (f) => f.notes
+    ? { title, snippet: snip(f), kind: "notes", area: null, block: -1, hiddenBlock: false }
+    : { title, snippet: snip(f), kind: f.hidden ? "hidden-block" : "block", area: f.area, block: f.block, hiddenBlock: f.hidden };
+  const all = (f) => terms.every((t) => f.low.includes(t));
+  const one = texts.find((t) => !t.hidden && all(t)) || texts.find((t) => t.hidden && all(t)) || (notes && all(notes) ? notes : null);
+  if (one) return out(one);
+  if (terms.length < 2) return null;
+  const titleLow = title.toLowerCase();
+  const groups = [texts.filter((t) => !t.hidden), texts.filter((t) => t.hidden), notes ? [notes] : []];
+  const pool = [];
+  for (const g of groups) {
+    if (!g.length) continue;
+    pool.push(...g);
+    if (!terms.every((t) => titleLow.includes(t) || pool.some((f) => f.low.includes(t)))) continue;
+    // Most terms that the title does not hold, then most terms.
+    let best = null, bestN = 0;
+    for (const f of g) {
+      const n = terms.reduce((a, t) => a + (f.low.includes(t) ? (titleLow.includes(t) ? 1 : 100) : 0), 0);
+      if (n > bestN) { best = f; bestN = n; }
+    }
+    return best ? out(best) : null;
+  }
   return null;
 }
 // Present scope: no notes.
@@ -9241,7 +9307,8 @@ function matchPresentSlide(slide, idx, q) { return matchSlide(slide, idx, q, nul
 // gives no row. renderIdx: canvas render index of the matched block, or -1.
 function searchDeck(lanes, query, opts) {
   const q = String(query || "").toLowerCase().trim();
-  if (!q) return [];
+  const terms = searchTerms(q);
+  if (!terms.length) return [];
   const rows = [];
   for (const lane of (Array.isArray(lanes) ? lanes : [])) {
     const items = [...(Array.isArray(lane?.items) ? lane.items : [])].sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
@@ -9254,10 +9321,10 @@ function searchDeck(lanes, query, opts) {
           title: m.title, snippet: m.snippet, kind: m.kind, block: m.block, renderIdx: m.area ? searchRenderIndex(s, m.area, m.block) : -1,
           hiddenSlide: !!s?.hidden, collapsedLane: !!lane.collapsed, score: searchScore(s, i, q, opts) });
       });
-      if (opts?.sections && rows.length === before && slides.length && typeof item.title === "string" && item.title.toLowerCase().includes(q))
+      if (opts?.sections && rows.length === before && slides.length && searchHasAll(item.title, terms))
         rows.push({ key: item.id + ":0", sectionId: item.id, sectionTitle: item.title, laneId: lane.id, slideIdx: 0,
-          title: getSlideTitle(slides[0], 0), snippet: searchSnippet(item.title, q), kind: "section", block: -1, renderIdx: -1,
-          hiddenSlide: !!slides[0]?.hidden, collapsedLane: !!lane.collapsed, score: searchHitScore(item.title, q) * 2 });
+          title: getSlideTitle(slides[0], 0), snippet: searchSnippet(item.title, terms[0]), kind: "section", block: -1, renderIdx: -1,
+          hiddenSlide: !!slides[0]?.hidden, collapsedLane: !!lane.collapsed, score: terms.reduce((a, t) => a + searchHitScore(item.title, t), 0) * 2 });
     }
   }
   // Most relevant first, grouped so each section header shows once: sections by
@@ -9267,15 +9334,16 @@ function searchDeck(lanes, query, opts) {
   rows.forEach((r, i) => { best.set(r.sectionId, Math.max(best.get(r.sectionId) ?? 0, r.score)); if (!first.has(r.sectionId)) first.set(r.sectionId, i); });
   return rows.sort((a, b) => (best.get(b.sectionId) - best.get(a.sectionId)) || (first.get(a.sectionId) - first.get(b.sectionId)) || (b.score - a.score));
 }
-// Split text into [{ t, hit }] at each case-insensitive occurrence of q (already
-// lower-case + trimmed). indexOf only, never a RegExp from the query.
+// Split text into [{ t, hit }] at each case-insensitive occurrence of a term of
+// q (searchTerms; q already lower-case + trimmed). indexOf only, never a RegExp from the query.
 // Non-overlapping, left to right, at most maxHits hits. toLowerCase() can change
 // the length of a string (for example U+0130): then lower-case offsets do not
 // map to the original, so that string gets no highlight (the match still
 // counts). A hit that would cut a surrogate pair is not highlighted.
 function splitHighlight(text, q, maxHits = 50) {
   const s = typeof text === "string" ? text : "";
-  if (!q || typeof q !== "string" || !s) return [{ t: s, hit: false }];
+  const terms = searchTerms(q);
+  if (!terms.length || !s) return [{ t: s, hit: false }];
   const lower = s.toLowerCase();
   if (lower.length !== s.length) return [{ t: s, hit: false }];
   const hi = (i) => { const c = s.charCodeAt(i); return c >= 0xD800 && c <= 0xDBFF; };
@@ -9283,9 +9351,11 @@ function splitHighlight(text, q, maxHits = 50) {
   const out = [];
   let pos = 0, from = 0, n = 0;
   while (n < maxHits) {
-    const at = lower.indexOf(q, from);
+    // Earliest hit of any term; on a tie the longest term.
+    let at = -1, len = 0;
+    for (const t of terms) { const i = lower.indexOf(t, from); if (i >= 0 && (at < 0 || i < at || (i === at && t.length > len))) { at = i; len = t.length; } }
     if (at < 0) break;
-    const end = at + q.length;
+    const end = at + len;
     if ((at > 0 && lo(at) && hi(at - 1)) || (end < s.length && lo(end) && hi(end - 1))) { from = at + 1; continue; }
     if (at > pos) out.push({ t: s.slice(pos, at), hit: false });
     out.push({ t: s.slice(at, end), hit: true });
@@ -9458,7 +9528,7 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
           const m = matchPresentSlide(s, i, q);
           return { title: m ? m.title : getSlideTitle(s, i), snippet: m?.snippet, hiddenBlock: !!m?.hiddenBlock, slideIdx: i, visible: !!m };
         }).filter(Boolean);
-        if (q && !itemSlides.some((s) => s.visible) && !item.title.toLowerCase().includes(q)) continue;
+        if (q && !itemSlides.some((s) => s.visible) && !searchHasAll(item.title, searchTerms(q))) continue;
         groups.push({ id: item.id, title: item.title, laneTitle: lane.title, slides: itemSlides, isCurrent: item.id === currentConceptId });
       }
     }
@@ -22513,6 +22583,32 @@ uiSuite("search-engine", [
       { id: "z", title: "Z", order: 3, slides: [{ blocks: [_seH("Z0"), _seT("zqxg zqxg zqxg zqxg zqxg")] }] },
     ];
     _seEq(searchDeck([{ id: "l", items: two }], "zqxg", null).map((r) => r.key), ["x:1", "x:0", "y:1", "y:0", "z:0"], "grouped by section, equal sections in tree order");
+  }},
+  { name: "SE10d: several words match a slide that holds every word in any field; quotes keep the exact phrase; rank phrase > one field > spread", fn: async () => {
+    const spread = { blocks: [_seH("Skill library"), _seT("intro"), { type: "bullets", items: ["Agent runtime"] }] };
+    _seEq(_sePick(matchSlide(spread, 0, "skill agent", null)), { kind: "block", area: "blocks", block: 2, hiddenBlock: false }, "spread: title + block");
+    _seEq(_sePick(matchSlide(spread, 0, "agent   skill", null)), { kind: "block", area: "blocks", block: 2, hiddenBlock: false }, "spread: any word order");
+    if (matchSlide(spread, 0, "\"skill agent\"", null) !== null) throw new Error("quoted phrase matched spread words");
+    if (matchSlide(spread, 0, "skill zqxnone", null) !== null) throw new Error("matched with a missing word");
+    const sp2 = { blocks: [_seH("H"), _seT("our skill set"), _seT("agent loop")] };
+    _seEq(_sePick(matchSlide(sp2, 0, "skill agent", null)), { kind: "block", area: "blocks", block: 1, hiddenBlock: false }, "spread over blocks: first field with most words");
+    _seEq(_sePick(matchSlide({ blocks: [_seH("H"), _seT("a skill"), _seT("agent", { hidden: true })] }, 0, "skill agent", null)), { kind: "hidden-block", area: "blocks", block: 2, hiddenBlock: true }, "word only in a hidden block");
+    const nt = { blocks: [_seH("H"), _seT("a skill")], notes: "the agent" };
+    if (matchSlide(nt, 0, "skill agent", null) !== null) throw new Error("notes searched with notes off");
+    _seEq(_sePick(matchSlide(nt, 0, "skill agent", { notes: true })), { kind: "notes", area: null, block: -1, hiddenBlock: false }, "word only in notes");
+    _seEq(_sePick(matchSlide({ blocks: [_seH("H"), _seT("skill and agent")] }, 0, "\"skill and agent\"", null)), { kind: "block", area: "blocks", block: 1, hiddenBlock: false }, "quoted phrase");
+    _seEq(searchTerms("a b c d e f g h i j"), ["a", "b", "c", "d", "e", "f", "g", "h"], "max 8 terms");
+    _seEq([searchTerms("\"\""), searchTerms("\""), searchTerms("a a")], [["\"\""], ["\""], ["a"]], "quote edge cases + dedupe");
+    _seEq(splitHighlight("Skill and Agent", "skill agent").map((p) => (p.hit ? "[" + p.t + "]" : p.t)).join(""), "[Skill] and [Agent]", "highlight each word");
+    _seEq(splitHighlight("ab abc", "ab abc").map((p) => (p.hit ? "[" + p.t + "]" : p.t)).join(""), "[ab] [abc]", "longest word wins a tie");
+    const items = [
+      { id: "spread", title: "S1", order: 0, slides: [spread] },
+      { id: "one", title: "S2", order: 1, slides: [{ blocks: [_seH("H"), _seT("agent with a skill")] }] },
+      { id: "phrase", title: "S3", order: 2, slides: [{ blocks: [_seH("H"), _seT("the skill agent")] }] },
+      { id: "sec", title: "Agent Skill Lab", order: 3, slides: [{ blocks: [_seH("Other")] }] },
+    ];
+    _seEq(searchDeck([{ id: "l", items }], "skill agent", { sections: true }).map((r) => [r.sectionId, r.kind]),
+      [["phrase", "block"], ["one", "block"], ["spread", "block"], ["sec", "section"]], "rank: phrase > one field > spread; section name with all words");
   }},
   // Review fix F2: toLowerCase can change the length (U+0130 -> 2 units), so
   // an offset in the lower-case text is not an offset in the original.
