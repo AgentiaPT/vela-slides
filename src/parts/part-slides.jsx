@@ -482,7 +482,9 @@ function svgStripTags(s) {
 function svgSearchText(markup) {
   if (typeof markup !== "string" || !markup) return "";
   const src = markup.length > SVG_SEARCH_MAX ? markup.slice(0, SVG_SEARCH_MAX) : markup;
-  const lower = src.toLowerCase();
+  // ASCII-only lower case: same length as src, so an offset in `lower` is an
+  // offset in `src` (toLowerCase can change the length, e.g. U+0130).
+  const lower = src.replace(/[A-Z]+/g, (m) => m.toLowerCase());
   const parts = [];
   let pos = 0;
   while (pos < src.length) {
