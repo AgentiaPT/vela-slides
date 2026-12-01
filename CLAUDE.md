@@ -198,7 +198,9 @@ python3 tests/test_vela.py
 
 ## Neutralino Desktop Build (Docker)
 
-`DOCKER_BUILDKIT=1 docker build -f vela-neutralino/Dockerfile -o type=local,dest=vela-neutralino/dist .`
+`DOCKER_BUILDKIT=1 docker build -f vela-neutralino/Dockerfile --build-arg XWIN_ACCEPT_LICENSE=1 -o type=local,dest=vela-neutralino/dist .`
+(`XWIN_ACCEPT_LICENSE=1` accepts the Microsoft VS / Windows SDK license for the
+patched Windows runtime stage `nlwin`; without it the build stops)
 (context = repo root; one Linux build emits win/linux/mac; output gitignored —
 never commit binaries; CI does not use Docker). Details: `vela-neutralino/`
 and its `SECURITY.md`.

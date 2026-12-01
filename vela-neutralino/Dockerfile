@@ -2,10 +2,16 @@
 #
 # Produces the same single-file per-OS binaries CI ships, but locally via Docker
 # so a workstation needs neither Node/pnpm nor the `neu` CLI on PATH.
+# Exception: the Windows binary embeds a locally patched runtime (stage nlwin);
+# CI still ships the upstream one.
 #
 # Run from the REPO ROOT (build context must include tools/ + skills/ for concat + sync):
 #
-#   docker build -f vela-neutralino/Dockerfile -o type=local,dest=vela-neutralino/dist .
+#   docker build -f vela-neutralino/Dockerfile --build-arg XWIN_ACCEPT_LICENSE=1 \
+#     -o type=local,dest=vela-neutralino/dist .
+#
+# XWIN_ACCEPT_LICENSE=1 accepts the Microsoft Visual Studio / Windows SDK
+# license (stage nlwin); without it the build stops.
 #
 # Output lands in vela-neutralino/dist/:
 #   vela/vela-{linux_x64,linux_arm64,mac_x64,mac_arm64,mac_universal,win_x64.exe}
@@ -33,6 +39,94 @@ RUN set -eux; \
     done; \
     # mac_universal: Apple-Silicon binary (Intel-mac users use the mac_x64 build).
     mkdir -p /out/mac_universal && cp /out/mac_arm64/vela-agent /out/mac_universal/vela-agent
+
+# ── Patched Windows runtime stage ──────────────────────────────────────────
+# Vela stays on Neutralino runtime 6.4.0: 6.5.0+ trips Windows Controlled
+# Folder Access. 6.4.0 loses keyboard focus after Alt+Tab (upstream #1491,
+# fixed only in 6.10.0), so this stage rebuilds the 6.4.0 Windows runtime with
+# that fix backported (runtime-patch/focus_on_activate.py). Cross-built on
+# Linux: clang-cl + lld-link against the MSVC CRT + Windows SDK that xwin
+# downloads from Microsoft. The other platforms keep the upstream binaries.
+#
+# Pinned inputs: the Neutralino source commit (tag v6.4.0), the xwin release
+# archive (SHA256), the Microsoft channel + package manifests (SHA256), and
+# the reviewed patch in this repo.
+#
+# xwin needs you to accept the Microsoft Visual Studio / Windows SDK license.
+# The build refuses unless you pass --build-arg XWIN_ACCEPT_LICENSE=1
+# (tools\build-desktop.cmd forwards VELA_ACCEPT_MSVC_LICENSE=1).
+FROM debian:trixie-slim AS nlwin
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends clang-19 lld-19 git python3 ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+RUN useradd -m -u 1000 build
+USER build
+WORKDIR /home/build
+
+ARG XWIN_VERSION=0.10.0
+ARG XWIN_SHA256=d870eb4b2f390878af6da1ccd3cf321d22fcb72720984853b4be732ae597fc88
+RUN set -eux; \
+    curl -fsSL -o xwin.tgz "https://github.com/Jake-Shadle/xwin/releases/download/${XWIN_VERSION}/xwin-${XWIN_VERSION}-x86_64-unknown-linux-musl.tar.gz"; \
+    echo "${XWIN_SHA256}  xwin.tgz" | sha256sum -c -; \
+    mkdir xwin-bin && tar -xzf xwin.tgz -C xwin-bin --strip-components=1 && rm xwin.tgz; \
+    test -x xwin-bin/xwin
+
+# Pinned Microsoft manifests. Unpinned, xwin takes the newest CRT + SDK in the
+# live VS channel manifest, and it does not hash-check the package manifest
+# (VisualStudio.vsman) that holds every payload's SHA256. So both files are
+# fetched here and checked against these pins: the channel file goes to xwin
+# via --manifest, the vsman is seeded in xwin's cache. xwin then checks every
+# payload against the pinned vsman. Pin: VS 2022 17.14.45 (released 2026-11-10).
+# The channel URL is where https://aka.ms/vs/17/release/channel redirected.
+ARG XWIN_CHANNEL_URL=https://download.visualstudio.microsoft.com/download/pr/95995f57-8355-4ff5-8d90-a7e1669fb3b3/a788dfa3e6f50a33f7dee8396fd40d2946c69a776c0cfa5208f56d461fd1a825/VisualStudio.17.Release.chman
+ARG XWIN_CHANNEL_SHA256=44a3e7dc44486c945abdc1fae97e7e22de4d05e80f03b00e9302ba4b72c3e0e3
+ARG XWIN_VSMAN_SHA256=d1d8109899558618035724949673f69f8c1b5704f542a2e76f31d87e425d5710
+COPY --chown=build:build vela-neutralino/runtime-patch/xwin_manifest.py xwin_manifest.py
+
+# Large download (CRT + SDK); this layer stays cached after the first build.
+# --disable-symlinks: casing is handled by the build's VFS overlay instead.
+# --include-atl: api/fs/fs.cpp includes <atlstr.h>.
+ARG XWIN_ACCEPT_LICENSE=
+RUN set -eu; \
+    if [ "$XWIN_ACCEPT_LICENSE" != "1" ]; then \
+      echo "✗ The patched Windows runtime needs the Microsoft CRT + Windows SDK (via xwin)."; \
+      echo "  Read and accept the Microsoft Visual Studio / Windows SDK license, then build"; \
+      echo "  with --build-arg XWIN_ACCEPT_LICENSE=1 (build-desktop.cmd: set VELA_ACCEPT_MSVC_LICENSE=1)."; \
+      exit 1; \
+    fi; \
+    if ! echo "${XWIN_CHANNEL_SHA256}${XWIN_VSMAN_SHA256}" | grep -Eqx '[0-9a-f]{128}'; then \
+      echo "✗ XWIN_CHANNEL_SHA256 and XWIN_VSMAN_SHA256 must be pinned (64 lowercase hex each)."; \
+      exit 1; \
+    fi; \
+    curl -fsSL -o channel.json "${XWIN_CHANNEL_URL}"; \
+    echo "${XWIN_CHANNEL_SHA256}  channel.json" | sha256sum -c -; \
+    set -- $(python3 xwin_manifest.py channel.json); \
+    test "$#" -eq 2; \
+    mkdir -p .xwin-cache/dl; \
+    curl -fsSL -o ".xwin-cache/dl/pkg_manifest_$2.vsman" "$1"; \
+    echo "${XWIN_VSMAN_SHA256}  .xwin-cache/dl/pkg_manifest_$2.vsman" | sha256sum -c -; \
+    ./xwin-bin/xwin --accept-license --include-atl --cache-dir /home/build/.xwin-cache \
+      --manifest channel.json splat --disable-symlinks --output /home/build/xwin; \
+    rm -rf /home/build/.xwin-cache channel.json
+
+ARG NL_COMMIT=a46e622f34b0491e53e56591377952bf8a253f99
+RUN set -eux; \
+    git init -q nl && cd nl; \
+    git remote add origin https://github.com/neutralinojs/neutralinojs.git; \
+    git fetch -q --depth 1 origin "${NL_COMMIT}"; \
+    git checkout -q FETCH_HEAD; \
+    test "$(git rev-parse HEAD)" = "${NL_COMMIT}"
+
+COPY --chown=build:build vela-neutralino/runtime-patch/ runtime-patch/
+COPY --chown=build:build vela-neutralino/neutralino.config.json neutralino.config.json
+RUN set -eux; \
+    cd nl; \
+    python3 ../runtime-patch/focus_on_activate.py .; \
+    python3 ../runtime-patch/clang_compat.py .; \
+    NL_EXPECT_VERSION="$(python3 -c 'import json; print(json.load(open("../neutralino.config.json"))["cli"]["binaryVersion"])')" \
+    CLANG_CL="/usr/lib/llvm-19/bin/clang --driver-mode=cl" LLD_LINK=/usr/lib/llvm-19/bin/lld-link \
+      python3 ../runtime-patch/build_win_runtime.py . /home/build/xwin /home/build/out/neutralino-win_x64.exe; \
+    sha256sum /home/build/out/neutralino-win_x64.exe
 
 # ── Build stage ────────────────────────────────────────────────────────────
 # Node 22 matches CI. Node 25+ images no longer ship corepack, which the pnpm
@@ -76,6 +170,12 @@ RUN --mount=type=cache,id=vela-neutralino-pnpm-store,target=/home/node/.pnpm-sto
     cd vela-neutralino && pnpm install --ignore-workspace --ignore-scripts --no-frozen-lockfile --store-dir /home/node/.pnpm-store \
     && ./node_modules/.bin/neu update \
     && python3 scripts/verify-runtime.py
+
+# Swap in the patched 6.4.0 Windows runtime (stage nlwin). It runs after the
+# upstream pins were verified above, so the other platforms' binaries and the
+# client library stay pin-checked; the Windows one comes from the pinned
+# source + patch instead.
+COPY --from=nlwin --chown=node:node /home/build/out/neutralino-win_x64.exe vela-neutralino/bin/neutralino-win_x64.exe
 
 COPY --chown=node:node . .
 
