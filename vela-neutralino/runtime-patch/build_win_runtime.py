@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """
-Cross-build the Neutralino Windows x64 runtime on Linux with clang-cl + lld-link
-against an xwin splat of the MSVC CRT + Windows SDK (Dockerfile stage
-`nlwin`).
+Build the Neutralino Windows x64 runtime from the pinned, patched source.
+Two toolchains, one script:
+  * xwin mode (Dockerfile stage `nlwin`): cross-build on Linux with clang-cl +
+    lld-link against an xwin splat of the MSVC CRT + Windows SDK.
+  * --msvc mode (CI job `win-runtime` in .github/workflows/_build-desktop.yml):
+    native build on a Windows runner with the preinstalled MSVC cl.exe +
+    link.exe. vcvars64.bat must be loaded first (INCLUDE and LIB set).
 
 Upstream builds this binary with MSVC through scripts/bz.py, driven by
 buildzri.config.json. This script reads that same config from the source tree
@@ -12,10 +16,10 @@ link libraries stay the upstream ones; only the compiler driver changes.
 Compile units run in parallel; the first failure stops the build (fail fast).
 
 Usage:
-  python3 build_win_runtime.py <neutralinojs-source-root> <xwin-splat-dir> <out.exe>
+  python3 build_win_runtime.py <neutralinojs-source-root> <xwin-splat-dir|--msvc> <out.exe>
 Env:
-  CLANG_CL  compiler command (default: clang-cl)
-  LLD_LINK  linker path (default: lld-link)
+  CLANG_CL  compiler command, xwin mode (default: clang-cl)
+  LLD_LINK  linker path, xwin mode (default: lld-link)
   NL_EXPECT_VERSION  required; must equal the source's buildzri version
 """
 from __future__ import annotations
@@ -73,11 +77,16 @@ def write_overlay(dirs: list[Path], dest: Path) -> None:
 
 def main(argv: list[str]) -> int:
     if len(argv) != 4:
-        print("usage: build_win_runtime.py <src-root> <xwin-splat> <out.exe>", file=sys.stderr)
+        print("usage: build_win_runtime.py <src-root> <xwin-splat|--msvc> <out.exe>", file=sys.stderr)
         return 2
     src = Path(argv[1]).resolve()
-    xwin = Path(argv[2]).resolve()
+    msvc = argv[2] == "--msvc"
+    xwin = None if msvc else Path(argv[2]).resolve()
     out = Path(argv[3]).resolve()
+    # Fail closed: without vcvars64.bat, cl.exe finds no CRT/SDK headers, or a
+    # different (x86) toolset is first on PATH.
+    if msvc and not (os.environ.get("INCLUDE") and os.environ.get("LIB")):
+        raise SystemExit("✗ --msvc needs the MSVC x64 environment (run vcvars64.bat first)")
     # A command, not only a path: Debian ships no clang-cl binary, so the
     # Dockerfile passes "clang --driver-mode=cl".
     clang_cl = shlex.split(os.environ.get("CLANG_CL", "clang-cl"))
@@ -104,6 +113,7 @@ def main(argv: list[str]) -> int:
         if not hits:
             raise SystemExit(f"✗ source pattern matched nothing: {pattern}")
         for h in hits:
+            h = h.replace(os.sep, "/")  # Windows glob returns "\\"; object names need "/"
             (resources if h.endswith(".res") else sources).append(h)
 
     # Windows options: compile flags, plus one "/link ..." entry that carries
@@ -120,6 +130,10 @@ def main(argv: list[str]) -> int:
 
     defs = [f"/D{subst(d).replace(chr(92) + chr(34), chr(34))}" for d in pick("definitions")]
     incs = [f"/I{src / i}" for i in pick("include")]
+    objdir = src / "build-vela-win"
+    objdir.mkdir(exist_ok=True)
+    if msvc:
+        return build_msvc(src, out, sources, resources, cflags, defs, incs, link_inputs, cfg, commit, objdir)
     sysdirs = [xwin / d for d in ("crt/include", "sdk/include/ucrt", "sdk/include/um",
                                   "sdk/include/shared", "sdk/include/winrt")]
     libdirs = [xwin / d for d in ("crt/lib/x86_64", "sdk/lib/um/x86_64", "sdk/lib/ucrt/x86_64")]
@@ -135,8 +149,6 @@ def main(argv: list[str]) -> int:
     for d in sysdirs:
         sysincs += ["/imsvc", str(d)]
 
-    objdir = src / "build-vela-win"
-    objdir.mkdir(exist_ok=True)
     overlay = objdir / "vfsoverlay.json"
     write_overlay([src, xwin], overlay)
 
@@ -148,9 +160,21 @@ def main(argv: list[str]) -> int:
         ok = subprocess.run(cmd, cwd=src).returncode == 0
         return rel, str(obj), ok
 
+    objs = compile_all(sources, compile_one, f"Neutralino {cfg['version']} @ {commit[:12]}")
+
+    out.parent.mkdir(parents=True, exist_ok=True)
+    libpaths = [f"/libpath:{d}" for d in libdirs]
+    link_inputs = [str(src / x) if "/" in x else x for x in link_inputs]
+    resources = [str(src / r) for r in resources]
+    run([lld_link, "/nologo", "/MACHINE:X64", f"/vfsoverlay:{overlay}", f"/OUT:{out}",
+         *libpaths, *objs, *resources, *link_inputs], src)
+    return check_pe(out)
+
+
+def compile_all(sources: list[str], compile_one, label: str) -> list[str]:
     # Every unit is tried, then all failures are listed together: one run shows
     # every compile error. The build still fails if any unit failed.
-    print(f"Compiling {len(sources)} units (Neutralino {cfg['version']} @ {commit[:12]}) …", flush=True)
+    print(f"Compiling {len(sources)} units ({label}) …", flush=True)
     objs, failed = [], []
     with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
         for i, (rel, obj, ok) in enumerate(pool.map(compile_one, sources), 1):
@@ -159,14 +183,29 @@ def main(argv: list[str]) -> int:
                 print(f"  {i}/{len(sources)}", flush=True)
     if failed:
         raise SystemExit("✗ compile failed:\n  " + "\n  ".join(failed))
+    return objs
 
+
+def build_msvc(src, out, sources, resources, cflags, defs, incs, link_inputs, cfg, commit, objdir) -> int:
+    """Native MSVC build: the same units, flags, defines and link inputs as the
+    xwin path. cl.exe and link.exe take the CRT/SDK paths from vcvars (INCLUDE,
+    LIB). No clang_compat.py: MSVC accepts that code as upstream wrote it."""
+    def compile_one(rel: str):
+        obj = objdir / (rel.replace("/", "__").replace(".", "_") + ".obj")
+        cmd = ["cl.exe", "/nologo", f"/std:{cfg['std']}", "/MT", "/c", "/w",
+               *cflags, *defs, *incs, str(src / rel), f"/Fo{obj}"]
+        ok = subprocess.run(cmd, cwd=src).returncode == 0
+        return rel, str(obj), ok
+
+    objs = compile_all(sources, compile_one, f"MSVC, Neutralino {cfg['version']} @ {commit[:12]}")
     out.parent.mkdir(parents=True, exist_ok=True)
-    libpaths = [f"/libpath:{d}" for d in libdirs]
     link_inputs = [str(src / x) if "/" in x else x for x in link_inputs]
-    resources = [str(src / r) for r in resources]
-    run([lld_link, "/nologo", "/MACHINE:X64", f"/vfsoverlay:{overlay}", f"/OUT:{out}",
-         *libpaths, *objs, *resources, *link_inputs], src)
+    run(["link.exe", "/nologo", "/MACHINE:X64", f"/OUT:{out}",
+         *objs, *[str(src / r) for r in resources], *link_inputs], src)
+    return check_pe(out)
 
+
+def check_pe(out: Path) -> int:
     data = out.read_bytes()
     if data[:2] != b"MZ":
         raise SystemExit(f"✗ {out} is not a PE file")
