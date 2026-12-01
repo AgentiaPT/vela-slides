@@ -7,7 +7,11 @@
 #
 # Run from the REPO ROOT (build context must include tools/ + skills/ for concat + sync):
 #
-#   docker build -f vela-neutralino/Dockerfile -o type=local,dest=vela-neutralino/dist .
+#   docker build -f vela-neutralino/Dockerfile --build-arg XWIN_ACCEPT_LICENSE=1 \
+#     -o type=local,dest=vela-neutralino/dist .
+#
+# XWIN_ACCEPT_LICENSE=1 accepts the Microsoft Visual Studio / Windows SDK
+# license (stage nlwin); without it the build stops.
 #
 # Output lands in vela-neutralino/dist/:
 #   vela/vela-{linux_x64,linux_arm64,mac_x64,mac_arm64,mac_universal,win_x64.exe}
