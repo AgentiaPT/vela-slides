@@ -64,7 +64,7 @@ def fetch(url: str, limit: int, accept: str) -> bytes:
 
 def current_binaries() -> list[str]:
     """Binary paths (bin/<name>) from the pin file of the current binaryVersion."""
-    config = json.loads((ROOT / "neutralino.config.json").read_text())
+    config = json.loads((ROOT / "neutralino.config.json").read_text(encoding="utf-8"))
     current = CHECKSUMS / f"runtime-v{config['cli']['binaryVersion']}.sha256"
     if not current.exists():
         # The config may already name the new version; fall back to the newest
@@ -74,7 +74,7 @@ def current_binaries() -> list[str]:
             raise FileNotFoundError("no checksums/runtime-v*.sha256 to take the binary list from")
         current = files[-1]
     paths = []
-    for line in current.read_text().splitlines():
+    for line in current.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
             continue
@@ -173,7 +173,9 @@ def main(argv: list[str]) -> int:
         "# Used by scripts/verify-runtime.py to fail the build if `neu update` ever\n"
         "# produces a binary that does not match these pins.\n"
     )
-    out.write_text(header + "\n".join(lines) + "\n")
+    # Explicit UTF-8 and LF: the default is the locale codec (cp1252 on Windows),
+    # which writes bytes that verify-runtime.py cannot decode in the Linux build.
+    out.write_text(header + "\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     print(f"\n✓ wrote {out.relative_to(ROOT)}")
     return 0
 

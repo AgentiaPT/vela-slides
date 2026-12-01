@@ -153,6 +153,172 @@ class NeutralinoConfigInvariants(unittest.TestCase):
         self.assertEqual(window_entries, expected)
 
 
+class RuntimePinFiles(unittest.TestCase):
+    """verify-runtime.py runs in the Linux build and reads checksums/*.sha256 as
+    UTF-8. A pin file written on Windows in the locale codec (cp1252) breaks the
+    desktop build, so every pin file must be UTF-8 with LF line ends, and the
+    pin for the configured runtime version must exist."""
+
+    def test_pin_files_are_utf8_lf(self):
+        files = sorted(glob.glob(os.path.join(NEU, "checksums", "*.sha256")))
+        self.assertTrue(files, "no checksums/*.sha256 found")
+        for path in files:
+            with open(path, "rb") as f:
+                data = f.read()
+            name = os.path.basename(path)
+            data.decode("utf-8")  # raises on a cp1252 byte
+            self.assertNotIn(b"\r", data, f"{name} must use LF line ends")
+
+    def test_pin_exists_for_binary_version(self):
+        version = json.loads(read("vela-neutralino", "neutralino.config.json"))["cli"]["binaryVersion"]
+        self.assertTrue(
+            os.path.exists(os.path.join(NEU, "checksums", f"runtime-v{version}.sha256")),
+            f"checksums/runtime-v{version}.sha256 missing (run scripts/pin-runtime.py {version})",
+        )
+
+
+def _load_focus_patch():
+    import importlib.util
+    path = os.path.join(NEU, "runtime-patch", "focus_on_activate.py")
+    spec = importlib.util.spec_from_file_location("focus_on_activate", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# Shape of the 6.4.0 lib/webview/webview.h regions the patch edits.
+WEBVIEW_H_FIXTURE = """\
+class edge_chromium {
+public:
+  void resize(HWND wnd) {
+    if (m_controller == nullptr) {
+      return;
+    }
+  }
+private:
+  ICoreWebView2Controller *m_controller = nullptr;
+};
+class win32_edge_engine {
+  win32_edge_engine() {
+        wc.lpfnWndProc =
+          (WNDPROC)(+[](HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) -> int {
+            auto w = (win32_edge_engine *)GetWindowLongPtr(hwnd, GWLP_USERDATA);
+            switch (msg) {
+            case WM_ACTIVATE:
+              if(!windowStateChange) break;
+              break;
+            default:
+              return DefWindowProc(hwnd, msg, wp, lp);
+            }
+            return 0;
+          });
+  }
+  std::unique_ptr<webview::edge_chromium> m_browser;
+};
+"""
+
+
+class RuntimeFocusPatch(unittest.TestCase):
+    """The 6.4.0 Windows runtime is rebuilt with the Alt+Tab focus fix
+    (runtime-patch/focus_on_activate.py). The patch must land in the right
+    places and must refuse any source it was not written for."""
+
+    def setUp(self):
+        self.mod = _load_focus_patch()
+
+    def test_patch_lands_in_both_places(self):
+        out = self.mod.patch(WEBVIEW_H_FIXTURE)
+        cls, engine = out.split("class win32_edge_engine", 1)
+        # focus() is a member of edge_chromium (owner of m_controller), before resize().
+        self.assertLess(cls.index("void focus()"), cls.index("void resize(HWND wnd)"))
+        self.assertIn("m_controller->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);", cls)
+        # The call runs first in WM_ACTIVATE, before the event-handler early break,
+        # only on a real (not minimized) activation, and null-guards the engine.
+        case = engine.split("case WM_ACTIVATE:", 1)[1]
+        self.assertLess(case.index("w->m_browser->focus();"), case.index("if(!windowStateChange) break;"))
+        self.assertIn("LOWORD(wp) != WA_INACTIVE && HIWORD(wp) == 0 && w && w->m_browser", case)
+
+    def test_refuses_patched_or_unknown_source(self):
+        once = self.mod.patch(WEBVIEW_H_FIXTURE)
+        for bad in (
+            once,  # already patched
+            WEBVIEW_H_FIXTURE.replace("case WM_ACTIVATE:", "case WM_ACTIVATEAPP:"),
+            WEBVIEW_H_FIXTURE.replace("void resize(HWND wnd)", "void resize(HWND hwnd)"),
+            WEBVIEW_H_FIXTURE + "\n  void resize(HWND wnd) {\n    if (m_controller == nullptr) {\n",
+            WEBVIEW_H_FIXTURE.replace("auto w = ", "auto win = "),
+            WEBVIEW_H_FIXTURE.replace("return;", "m_controller->MoveFocus(x); return;"),
+        ):
+            with self.assertRaises(ValueError):
+                self.mod.patch(bad)
+
+    def test_clang_compat_overload(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "clang_compat", os.path.join(NEU, "runtime-patch", "clang_compat.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        src = "namespace helpers {\n    string normalizePath(string &path);\n    string other();\n}\n"
+        out = mod.patch_helpers(src)
+        decl = out.index("string normalizePath(string &path);")
+        overload = out.index("inline string normalizePath(string &&path) { return normalizePath(path); }")
+        self.assertLess(decl, overload)
+        self.assertLess(overload, out.index("string other();"))
+        for bad in (out, src.replace("string &path", "string path"), src + src):
+            with self.assertRaises(ValueError):
+                mod.patch_helpers(bad)
+
+    def test_dockerfile_swaps_runtime_after_pin_check(self):
+        df = read("vela-neutralino", "Dockerfile")
+        verify = df.index("python3 scripts/verify-runtime.py")
+        swap = df.index("COPY --from=nlwin")
+        self.assertLess(verify, swap, "patched runtime must replace the upstream one only after the pin check")
+        self.assertLess(swap, df.index("neu build --release --embed-resources"))
+        self.assertRegex(df, r"ARG NL_COMMIT=[0-9a-f]{40}\n")
+        self.assertRegex(df, r"ARG XWIN_SHA256=[0-9a-f]{64}\n")
+        self.assertIn('sha256sum -c -', df)
+        self.assertIn('test "$(git rev-parse HEAD)" = "${NL_COMMIT}"', df)
+        # The Microsoft manifests are pinned; xwin gets the pinned channel file.
+        self.assertRegex(df, r"ARG XWIN_CHANNEL_URL=https://download\.visualstudio\.microsoft\.com/\S+\.chman\n")
+        self.assertRegex(df, r"ARG XWIN_CHANNEL_SHA256=[0-9a-f]{64}\n")
+        self.assertRegex(df, r"ARG XWIN_VSMAN_SHA256=[0-9a-f]{64}\n")
+        self.assertIn('echo "${XWIN_CHANNEL_SHA256}  channel.json" | sha256sum -c -', df)
+        self.assertIn('pkg_manifest_$2.vsman" | sha256sum -c -', df)
+        self.assertIn("--manifest channel.json splat", df)
+        # The patched source must match the pinned binaryVersion.
+        self.assertIn('NL_EXPECT_VERSION="$(python3 -c', df)
+        self.assertIn('["cli"]["binaryVersion"]', df)
+        self.assertIn('os.environ["NL_EXPECT_VERSION"]', read("vela-neutralino", "runtime-patch", "build_win_runtime.py"))
+        # Accepting the Microsoft license stays the user's explicit choice.
+        self.assertIn('if [ "$XWIN_ACCEPT_LICENSE" != "1" ]', df)
+
+
+class XwinManifestPin(unittest.TestCase):
+    def setUp(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "xwin_manifest", os.path.join(NEU, "runtime-patch", "xwin_manifest.py"))
+        self.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mod)
+
+    def channel(self, **payload):
+        p = {"url": "https://download.visualstudio.microsoft.com/download/pr/x/VisualStudio.vsman",
+             "sha256": "a" * 64, **payload}
+        return {"channelItems": [{"type": "Bootstrapper"}, {"type": "Manifest", "payloads": [p]}]}
+
+    def test_returns_url_and_cache_key(self):
+        url, sha = self.mod.vsman_payload(self.channel())
+        self.assertTrue(url.endswith("/VisualStudio.vsman"))
+        self.assertEqual(sha, "a" * 64)
+
+    def test_refuses_unexpected_manifest(self):
+        for bad in (self.channel(url="https://evil.example/VisualStudio.vsman"),
+                    self.channel(url="https://download.visualstudio.microsoft.com/a b"),
+                    self.channel(sha256="../../x"),
+                    {"channelItems": []}):
+            with self.assertRaises(ValueError):
+                self.mod.vsman_payload(bad)
+
+
 class WebviewNeverSpawns(unittest.TestCase):
     def test_no_spawn_in_bridge_or_boot(self):
         # Guard against an actual call (a "(" follows), not comment mentions of
