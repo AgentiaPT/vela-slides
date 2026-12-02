@@ -64,3 +64,4 @@ vela-neutralino/
 - `.npmrc` enforces `minimum-release-age=10080` (7-day cooldown) and `ignore-scripts=true`.
 - Only `@neutralinojs/neu` is installed (dev-only). Audited 2026-04-23: publisher `shalithasuranga` (Neutralino.js creator), MIT, 2.8k weekly downloads, 6-year history, clean transitive deps.
 - `nativeAllowList` in `neutralino.config.json` restricts which native APIs the webview can call.
+- The Windows binary uses a patched Neutralino 6.4.0 runtime (Alt+Tab keyboard-focus fix, `runtime-patch/`). It is built from a pinned source commit: by the Dockerfile stage `nlwin` (xwin cross-build) and by the CI job `win-runtime` in `.github/workflows/_build-desktop.yml` (native MSVC). In both builds, it replaces the upstream binary only after `scripts/verify-runtime.py` passes.

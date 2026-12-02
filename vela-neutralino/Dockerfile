@@ -2,8 +2,9 @@
 #
 # Produces the same single-file per-OS binaries CI ships, but locally via Docker
 # so a workstation needs neither Node/pnpm nor the `neu` CLI on PATH.
-# Exception: the Windows binary embeds a locally patched runtime (stage nlwin);
-# CI still ships the upstream one.
+# Both embed the same patched 6.4.0 Windows runtime (same source pin + patch):
+# here stage nlwin cross-builds it with xwin; CI job win-runtime builds it
+# natively with MSVC. The two binaries are not byte-identical.
 #
 # Run from the REPO ROOT (build context must include tools/ + skills/ for concat + sync):
 #

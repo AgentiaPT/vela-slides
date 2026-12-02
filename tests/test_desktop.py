@@ -292,6 +292,165 @@ class RuntimeFocusPatch(unittest.TestCase):
         self.assertIn('if [ "$XWIN_ACCEPT_LICENSE" != "1" ]', df)
 
 
+class CiPatchedWinRuntime(unittest.TestCase):
+    """CI (no Docker) ships the same patched 6.4.0 Windows runtime as the
+    Dockerfile: job win-runtime builds it natively with MSVC from the same
+    pinned source + patch, and the build job swaps it in only after the
+    upstream pins pass and only if its SHA256 matches."""
+
+    def setUp(self):
+        # Stdlib-only parse (no PyYAML in CI): split jobs at 2-space keys under
+        # `jobs:`, and steps at 6-space "- " items.
+        self.wf_text = read(".github", "workflows", "_build-desktop.yml")
+        body = self.wf_text.split("\njobs:\n", 1)[1]
+        parts = re.split(r"^  ([A-Za-z0-9_-]+):\n", body, flags=re.M)
+        self.jobs = dict(zip(parts[1::2], parts[2::2]))
+        self.win = self.jobs["win-runtime"]
+        self.build = self.jobs["build"]
+
+    @staticmethod
+    def steps(job):
+        return job.split("\n    steps:\n", 1)[1].split("\n      - ")
+
+    def step_index(self, steps, needle):
+        hits = [i for i, st in enumerate(steps) if needle in st]
+        self.assertEqual(len(hits), 1, f"step {needle!r} must appear exactly once")
+        return hits[0]
+
+    def test_source_pin_matches_dockerfile(self):
+        df = re.search(r"ARG NL_COMMIT=([0-9a-f]{40})\n", read("vela-neutralino", "Dockerfile")).group(1)
+        self.assertRegex(self.win, r"\n      NL_COMMIT: " + df + r"\n")
+        steps = self.steps(self.win)
+        run = steps[self.step_index(steps, "name: Fetch pinned Neutralino source")]
+        self.assertIn('git fetch -q --depth 1 origin "$NL_COMMIT"', run)
+        self.assertIn('test "$(git rev-parse HEAD)" = "$NL_COMMIT"', run)
+        # The runner sets core.autocrlf=true; CRLF would make the patch refuse.
+        self.assertLess(run.index("core.autocrlf false"), run.index("git fetch"))
+
+    def test_patch_then_msvc_build(self):
+        steps = self.steps(self.win)
+        fetch = self.step_index(steps, "name: Fetch pinned Neutralino source")
+        patch = self.step_index(steps, "runtime-patch/focus_on_activate.py")
+        build = self.step_index(steps, "runtime-patch/build_win_runtime.py")
+        upload = self.step_index(steps, "actions/upload-artifact@")
+        self.assertLess(fetch, patch)
+        self.assertLess(patch, build)
+        self.assertLess(build, upload)
+        run = steps[build]
+        self.assertIn("id: build", run)
+        self.assertIn("--msvc", run)
+        self.assertIn("$ErrorActionPreference = 'Stop'", run)
+        self.assertIn("$PSNativeCommandUseErrorActionPreference = $true", run)
+        self.assertIn("['cli']['binaryVersion']", run)
+        self.assertIn('PYTHONUTF8: "1"', self.win)
+        self.assertIn("runs-on: windows-2022", self.win)
+        self.assertIn("sha256: ${{ steps.build.outputs.sha256 }}", self.win)
+
+    def test_swap_after_pin_check_and_before_build(self):
+        self.assertIn("\n    needs: win-runtime\n", self.build)
+        steps = self.steps(self.build)
+        verify = self.step_index(steps, "python3 vela-neutralino/scripts/verify-runtime.py")
+        dl = self.step_index(steps, "actions/download-artifact@")
+        swap = self.step_index(steps, "name: Swap in patched Windows runtime")
+        neu_build = self.step_index(steps, "./node_modules/.bin/neu build --release --embed-resources")
+        self.assertLess(verify, dl)
+        self.assertLess(dl, swap)
+        self.assertLess(swap, neu_build)
+        run = steps[swap]
+        self.assertIn("EXPECT_SHA256: ${{ needs.win-runtime.outputs.sha256 }}", run)
+        checks = ["set -euo pipefail", "grep -Eqx '[0-9a-f]{64}'", "sha256sum -c -",
+                  'test "$(head -c 2 "$f")" = "MZ"', 'test -f "$dest"']
+        for c in checks:
+            self.assertIn(c, run)
+            self.assertLess(run.index(c), run.index('cp "$f" "$dest"'), f"{c} must run before the copy")
+
+    def test_least_privilege_and_pinned_actions(self):
+        self.assertIn("\npermissions:\n  contents: read\n\njobs:\n", self.wf_text)
+        for name, job in self.jobs.items():
+            self.assertNotIn("\n    permissions:", job, name)
+        for ref in re.findall(r"uses: (\S+)", self.wf_text):
+            self.assertRegex(ref, r"@[0-9a-f]{40}$")
+        # The Windows job downloads nothing from Microsoft (no xwin, no license step).
+        for bad in ("xwin", "XWIN_ACCEPT_LICENSE", "visualstudio.microsoft.com", "curl ", "Invoke-WebRequest"):
+            self.assertNotIn(bad, self.win)
+
+    def test_msvc_mode_end_to_end_with_fake_toolchain(self):
+        """Run build_win_runtime.py --msvc against a tiny source tree with stub
+        cl.exe / link.exe, and check it fails closed without vcvars."""
+        import shutil
+        import stat
+        import subprocess
+        import sys
+        import tempfile
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        src = os.path.join(tmp, "nl")
+        os.makedirs(os.path.join(src, "sub"))
+        for rel in ("a.cpp", "sub/b.cpp", "r.res"):
+            open(os.path.join(src, rel), "w").close()
+        cfg = {"std": "c++17", "version": "6.4.0",
+               "source": {"*": ["a.cpp", "sub/*.cpp"], "windows": ["r.res"]},
+               "include": {"*": ["."]},
+               "options": {"windows": ["/EHsc", "/Fobin/", "/link x/W.lib gdi32.lib"]},
+               "definitions": {"*": ['NEU_VERSION=\\\"${BZ_VERSION}\\\"']}}
+        with open(os.path.join(src, "buildzri.config.json"), "w") as f:
+            json.dump(cfg, f)
+        git = ["git", "-c", "user.email=t@t", "-c", "user.name=t"]
+        subprocess.run(git + ["init", "-q"], cwd=src, check=True)
+        subprocess.run(git + ["add", "-A"], cwd=src, check=True)
+        subprocess.run(git + ["commit", "-qm", "x"], cwd=src, check=True)
+        bindir = os.path.join(tmp, "bin")
+        os.makedirs(bindir)
+        log = os.path.join(tmp, "log")
+        stub = ("#!/usr/bin/env python3\nimport sys\n"
+                "open(%r, 'a').write(__file__.rsplit('/', 1)[1] + ' ' + ' '.join(sys.argv[1:]) + '\\n')\n"
+                "for a in sys.argv[1:]:\n"
+                "    if a.startswith('/Fo'): open(a[3:], 'w').close()\n"
+                "    if a.startswith('/OUT:'): open(a[5:], 'wb').write(b'MZ')\n") % log
+        for name in ("cl.exe", "link.exe"):
+            path = os.path.join(bindir, name)
+            with open(path, "w") as f:
+                f.write(stub)
+            os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
+        script = os.path.join(NEU, "runtime-patch", "build_win_runtime.py")
+        out = os.path.join(tmp, "out", "neutralino-win_x64.exe")
+        env = {**os.environ, "PATH": bindir + os.pathsep + os.environ["PATH"],
+               "NL_EXPECT_VERSION": "6.4.0", "PYTHONUTF8": "1"}
+        env.pop("INCLUDE", None)
+        env.pop("LIB", None)
+        r = subprocess.run([sys.executable, script, src, "--msvc", out], env=env,
+                           capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0, "must refuse without the vcvars environment")
+        self.assertIn("vcvars64.bat", r.stderr)
+        self.assertFalse(os.path.exists(log))
+        env.update(INCLUDE="x", LIB="y")
+        r = subprocess.run([sys.executable, script, src, "--msvc", out], env=env,
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with open(log) as f:
+            lines = f.read().splitlines()
+        cl = [l for l in lines if l.startswith("cl.exe ")]
+        link = [l for l in lines if l.startswith("link.exe ")]
+        self.assertEqual(len(cl), 2)
+        self.assertEqual(len(link), 1)
+        for l in cl:
+            self.assertIn("/std:c++17 /MT /c /w /EHsc", l)
+            self.assertIn('/DNEU_VERSION="6.4.0"', l)
+            self.assertNotIn("/Fobin/", l)
+        self.assertTrue(any("sub__b_cpp.obj" in l for l in cl))
+        self.assertIn("/MACHINE:X64", link[0])
+        self.assertIn("r.res", link[0])
+        self.assertIn(os.path.join(src, "x/W.lib"), link[0])
+        self.assertTrue(link[0].endswith("gdi32.lib"))
+        # A wrong source version is refused before anything compiles.
+        os.remove(log)
+        env["NL_EXPECT_VERSION"] = "6.5.0"
+        r = subprocess.run([sys.executable, script, src, "--msvc", out], env=env,
+                           capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse(os.path.exists(log))
+
+
 class XwinManifestPin(unittest.TestCase):
     def setUp(self):
         import importlib.util
