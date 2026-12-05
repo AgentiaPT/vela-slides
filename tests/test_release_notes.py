@@ -112,11 +112,11 @@ class WorkflowTriggerTests(unittest.TestCase):
     def test_input_not_interpolated_into_scripts(self):
         # The typed version reaches shell only through env, never `${{ inputs.* }}`
         # inside a run: block (script injection).
-        for block in re.findall(r"run: \|\n((?:\s{10,}.*\n)+)", self.wf):
+        for block in re.findall(r"run: \|\n((?:[ \t]{10}.*\n|\n)+)", self.wf):
             self.assertNotIn("inputs.", block)
 
     def test_write_permissions_scoped_to_publish(self):
-        top = re.search(r"(?m)^permissions:\n((?:\s+.*\n)+?)\n", self.wf).group(1)
+        top = re.search(r"(?m)^permissions:\n((?:[ \t]+\S.*\n)+)", self.wf).group(1)
         self.assertIn("contents: read", top)
         self.assertNotIn("write", top)
 
