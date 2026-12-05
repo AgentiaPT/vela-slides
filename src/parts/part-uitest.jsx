@@ -13,7 +13,7 @@
 // and the hook-dependent tests fail loudly rather than silently passing.
 let _hooks = () => ({});
 // VELA:DEV-ONLY:BEGIN
-_hooks = () => (typeof window !== "undefined" && window.__velaTestHooks) || {};
+_hooks = () => velaHostValue("__velaTestHooks", "object") || {};
 // VELA:DEV-ONLY:END
 
 // ── Test Primitives ──────────────────────────────────────────────────
@@ -29,7 +29,7 @@ const _wait = (ms) => new Promise((r) => setTimeout(r, ms));
 let _realSetTimeout = () => setTimeout;
 let _setTimeScaleOverride = () => {};
 // VELA:DEV-ONLY:BEGIN
-_realSetTimeout = () => (typeof window !== "undefined" && window.__velaRealSetTimeout) || setTimeout;
+_realSetTimeout = () => velaHostValue("__velaRealSetTimeout", "function") || setTimeout;
 // Speed-up factor the harness shim reads live (1 = real time; null = harness default).
 _setTimeScaleOverride = (v) => { if (typeof window !== "undefined") window.__velaTimeScaleOverride = v; };
 // VELA:DEV-ONLY:END

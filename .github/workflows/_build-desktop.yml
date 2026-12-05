@@ -76,6 +76,10 @@ jobs:
         shell: bash
         run: python vela-neutralino/runtime-patch/focus_on_activate.py "$RUNNER_TEMP/nl"
 
+      - name: Apply local-server hardening patch
+        shell: bash
+        run: python vela-neutralino/runtime-patch/server_auth.py "$RUNNER_TEMP/nl"
+
       - name: Build runtime with MSVC
         id: build
         shell: pwsh
@@ -103,9 +107,107 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # Patched Neutralino 6.4.0 Linux runtimes. Same pinned source as win-runtime,
+  # with the local-server hardening patch (runtime-patch/server_auth.py). Built
+  # with the upstream build script inside ubuntu:20.04, as upstream does, so the
+  # glibc floor of the shipped binary does not move. Each architecture builds on
+  # a native runner (the upstream script does not cross-compile).
+  linux-runtime:
+    name: Build patched Linux runtime (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: ubuntu:20.04
+      env:
+        DEBIAN_FRONTEND: noninteractive
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      NL_COMMIT: a46e622f34b0491e53e56591377952bf8a253f99
+    steps:
+      - name: Install build dependencies
+        run: |
+          set -eu
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git python3 g++ pkg-config \
+            libgtk-3-dev libwebkit2gtk-4.0-dev
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Fetch pinned Neutralino source
+        run: |
+          set -eu
+          git init -q "$RUNNER_TEMP/nl"
+          cd "$RUNNER_TEMP/nl"
+          git remote add origin https://github.com/neutralinojs/neutralinojs.git
+          git fetch -q --depth 1 origin "$NL_COMMIT"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$NL_COMMIT"
+
+      - name: Apply local-server hardening patch
+        run: python3 vela-neutralino/runtime-patch/server_auth.py "$RUNNER_TEMP/nl"
+
+      - name: Build runtime
+        run: |
+          set -eu
+          python3 vela-neutralino/runtime-patch/build_unix_runtime.py "$RUNNER_TEMP/nl" "$RUNNER_TEMP/unix-runtime" ${{ matrix.arch }}
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ inputs.artifact_name }}-unix-runtime-linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/unix-runtime/
+          if-no-files-found: error
+          retention-days: 1
+
+  # Patched Neutralino 6.4.0 macOS runtimes (x64, arm64, universal), from the
+  # same pinned source and patch, built with the upstream build script.
+  mac-runtime:
+    name: Build patched macOS runtime
+    runs-on: macos-15
+    env:
+      NL_COMMIT: a46e622f34b0491e53e56591377952bf8a253f99
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Fetch pinned Neutralino source
+        run: |
+          set -euo pipefail
+          git init -q "$RUNNER_TEMP/nl"
+          cd "$RUNNER_TEMP/nl"
+          git remote add origin https://github.com/neutralinojs/neutralinojs.git
+          git fetch -q --depth 1 origin "$NL_COMMIT"
+          git checkout -q FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$NL_COMMIT"
+
+      - name: Apply local-server hardening patch
+        run: python3 vela-neutralino/runtime-patch/server_auth.py "$RUNNER_TEMP/nl"
+
+      - name: Build runtime
+        run: |
+          set -euo pipefail
+          python3 vela-neutralino/runtime-patch/build_unix_runtime.py "$RUNNER_TEMP/nl" "$RUNNER_TEMP/unix-runtime" x64 arm64 universal
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ inputs.artifact_name }}-unix-runtime-mac
+          path: ${{ runner.temp }}/unix-runtime/
+          if-no-files-found: error
+          retention-days: 1
+
   build:
     name: Build desktop (unsigned)
-    needs: win-runtime
+    needs: [win-runtime, linux-runtime, mac-runtime]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -132,6 +234,9 @@ jobs:
         # vela-neutralino/Dockerfile use, so all three build identically.
         with:
           go-version: "1.26"
+          # No dependency cache: this job runs code from the checked-out ref,
+          # so it must not write a cache that a later run could restore.
+          cache: false
 
       - name: Install neu CLI
         # --ignore-workspace: repo root has a pnpm-workspace.yaml we must not
@@ -186,16 +291,19 @@ jobs:
           test -f "$dest"
           cp "$f" "$dest"
 
-      - name: Build desktop bundles
-        # --embed-resources injects resources.neu into each per-OS binary via
-        # the postject library, producing a true single-file executable per
-        # platform (no companion resources.neu needed). Requires neu CLI ≥
-        # 11.6.0 and framework ≥ 6.3.0 — both pinned in vela-neutralino/.
-        # If we ever add code-signing, sign AFTER this step: postject mutates
-        # the binary, so a signature applied to the un-embedded build would
-        # be invalidated.
-        working-directory: vela-neutralino
-        run: ./node_modules/.bin/neu build --release --embed-resources
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: ${{ inputs.artifact_name }}-unix-runtime-*
+          path: ${{ runner.temp }}/unix-runtime
+          merge-multiple: true
+
+      - name: Swap in patched Linux and macOS runtimes
+        # Runs after verify-runtime.py. Fail closed: every shipped Linux and
+        # macOS binary must come from a patched-source job, match the SHA256
+        # that job recorded next to it, carry the patch marker, and replace an
+        # upstream binary that is already there. No upstream runtime binary may
+        # reach `neu build`.
+        run: python3 vela-neutralino/scripts/swap-patched-runtime.py "$RUNNER_TEMP/unix-runtime" vela-neutralino/bin
 
       - name: Build agent gatekeeper (test + cross-compile)
         # Node-free hardened gatekeeper — the only process allowed to spawn the
@@ -221,6 +329,30 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/gatekeepers/mac_universal"
           cp "$GITHUB_WORKSPACE/gatekeepers/mac_arm64/vela-agent" \
              "$GITHUB_WORKSPACE/gatekeepers/mac_universal/vela-agent"
+
+      - name: Pin gatekeeper hashes into the config
+        # The patched runtime starts the gatekeeper only if its SHA256 is in
+        # the embedded config. Runs after the gatekeepers are built and before
+        # `neu build` embeds the config. Build artifact only: never committed.
+        run: python3 vela-neutralino/scripts/pin-extension-hash.py "$GITHUB_WORKSPACE/gatekeepers" vela-neutralino/neutralino.config.json
+
+      - name: Build desktop bundles
+        # --embed-resources injects resources.neu into each per-OS binary via
+        # the postject library, producing a true single-file executable per
+        # platform (no companion resources.neu needed). Requires neu CLI ≥
+        # 11.6.0 and framework ≥ 6.3.0 — both pinned in vela-neutralino/.
+        # If we ever add code-signing, sign AFTER this step: postject mutates
+        # the binary, so a signature applied to the un-embedded build would
+        # be invalidated.
+        working-directory: vela-neutralino
+        run: ./node_modules/.bin/neu build --release --embed-resources
+
+      - name: Check bundled static server
+        # Release check on the real embedded Linux binary: its static server
+        # must serve a bundled file and answer 404 for every path outside the
+        # document root. Headless (cloud mode on loopback), stdlib only. Fails
+        # the build before anything is packaged.
+        run: python3 vela-neutralino/scripts/check-bundle-static.py vela-neutralino/dist/vela/vela-linux_x64
 
       - name: Package per-OS ZIPs
         working-directory: vela-neutralino/dist/vela

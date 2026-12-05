@@ -908,13 +908,13 @@ function CostBadge() {
 
 function AgentStatusChip() {
   const [, rerender] = useReducer((x) => x + 1, 0);
-  const [info, setInfo] = useState(() => (typeof window !== "undefined" ? window.__velaAgentInfo : null));
+  const [info, setInfo] = useState(() => velaHostValue("__velaAgentInfo", "object") || null);
   const [trustState, setTrustState] = useState("unknown");
   const [showSettings, setShowSettings] = useState(false);
 
   useEffect(() => {
     function onUpdate() {
-      setInfo(window.__velaAgentInfo || null);
+      setInfo(velaHostValue("__velaAgentInfo", "object") || null);
       rerender();
     }
     window.addEventListener("vela-agent-update", onUpdate);
@@ -968,7 +968,7 @@ function AgentStatusChip() {
 }
 
 function AgentSettingsDialog({ onClose }) {
-  const [info, setInfo] = useState(() => (typeof window !== "undefined" ? window.__velaAgentInfo : null));
+  const [info, setInfo] = useState(() => velaHostValue("__velaAgentInfo", "object") || null);
   const [trusted, setTrusted] = useState([]);
   const [busy, setBusy] = useState(false);
   const [scanning, setScanning] = useState(false);
@@ -983,7 +983,7 @@ function AgentSettingsDialog({ onClose }) {
     catch {}
     finally {
       setScanning(false);
-      if (typeof window !== "undefined") setInfo(window.__velaAgentInfo || null);
+      if (typeof window !== "undefined") setInfo(velaHostValue("__velaAgentInfo", "object") || null);
     }
   }
 
@@ -996,7 +996,7 @@ function AgentSettingsDialog({ onClose }) {
   useEffect(() => { loadTrusted(); }, []);
 
   useEffect(() => {
-    function onUpdate() { setInfo(window.__velaAgentInfo || null); }
+    function onUpdate() { setInfo(velaHostValue("__velaAgentInfo", "object") || null); }
     window.addEventListener("vela-agent-update", onUpdate);
     return () => window.removeEventListener("vela-agent-update", onUpdate);
   }, []);

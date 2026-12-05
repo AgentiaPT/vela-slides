@@ -694,5 +694,27 @@ if (/href="#sym"/.test(keepImg)) {
   else { failed++; console.log("  ❌ id/url(#id) kept — output:", idOut); }
 }
 
+// Reserved host namespace: an id in the app's own `__vela` global namespace is
+// dropped (second layer behind the typed host-flag reads); the element and
+// every other id survive, so internal references keep working.
+{
+  const cases = [
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" id="__velaAgentReady"><rect id="__velaTestMode" width="5" height="5"/></svg>',
+    '<g ID="__VelaSaveState"><rect width="1" height="1"/></g>',
+    '<rect xmlns:q="urn:q" q:id="__velaAgentInfo" width="1" height="1"/>',
+  ];
+  const leaked = cases.filter((p) => {
+    const out = sanitizeSvgMarkup(p);
+    if (!/<rect/i.test(out)) return true;
+    const d = new JSDOM(`<!doctype html><body><div>${out}</div></body>`).window.document;
+    return Array.from(d.querySelectorAll("*")).some((el) => Array.from(el.attributes).some((a) => /(^|:)id$/i.test(a.name) && /^__vela/i.test(a.value)));
+  });
+  if (leaked.length === 0) { passed++; console.log("  ✅ ids in the reserved host namespace dropped from deck SVG"); }
+  else { failed++; console.log("  ❌ reserved id survived: " + JSON.stringify(leaked.map((c) => sanitizeSvgMarkup(c)))); }
+  const keep = sanitizeSvgMarkup('<defs><clipPath id="_x31_"><rect width="1" height="1"/></clipPath><linearGradient id="vela"><stop offset="0" stop-color="#f00"/></linearGradient></defs><rect clip-path="url(#_x31_)" fill="url(#vela)" width="1" height="1"/>');
+  if (/id="_x31_"/.test(keep) && /id="vela"/.test(keep) && /url\(#_x31_\)/.test(keep) && /url\(#vela\)/.test(keep)) { passed++; console.log("  ✅ other ids and their url(#id) references are kept"); }
+  else { failed++; console.log("  ❌ non-reserved id or reference lost — output:", keep); }
+}
+
 console.log(`\n  ${passed} passed, ${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);

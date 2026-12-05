@@ -5886,6 +5886,71 @@ uiSuite("session-sanitizer", [
   }},
 ]);
 
+// ━━━ Host flags (v13.91): typed reads, real DOM ━━━━━━━━━━━━━━━━━━━━
+// SECURITY: a host-published window value counts only when it has the exact
+// expected type. This suite puts SVG elements into the real document, WITHOUT
+// the sanitizer so the read layer is tested alone, and checks that page content
+// cannot stand in for a host flag. Names the host already set are skipped: a
+// real property wins the lookup. An empty own property (left by an earlier
+// suite's save/restore) also wins it, so it is removed for the test and put
+// back after. HF4 covers the sanitizer layer.
+const _hfWithSvg = async (names, fn) => {
+  const free = names.filter((n) => window[n] == null);
+  const parked = free.filter((n) => Object.prototype.hasOwnProperty.call(window, n)).map((n) => [n, window[n]]);
+  for (const [n] of parked) delete window[n];
+  const host = document.createElement("div");
+  host.style.cssText = "position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden";
+  host.innerHTML = `<svg viewBox="0 0 10 10">${free.map((n) => `<rect id="${n}" width="1" height="1"/>`).join("")}</svg>`;
+  document.body.appendChild(host);
+  try {
+    // Not blind: the page lookup must really resolve to the inserted element.
+    for (const n of free) if (!(window[n] instanceof Element)) throw new Error(`precondition: ${n} did not resolve to the element`);
+    return await fn(free);
+  } finally { host.remove(); for (const [n, v] of parked) window[n] = v; }
+};
+uiSuite("host-flag-types", [
+  { name: "HF1: velaHostValue accepts only the exact type, never a DOM object", fn: async () => {
+    const k = "__velaHfProbe";
+    try {
+      const cases = [[true, "boolean", true], [false, "boolean", true], [1, "boolean", false], ["true", "boolean", false],
+        [{}, "boolean", false], [{ a: 1 }, "object", true], [[], "object", false], [document.body, "object", false],
+        [document.body, "boolean", false], [document.getElementsByTagName("div"), "object", false],
+        [() => 1, "function", true], [document.body, "function", false], ["m", "string", true], [{}, "string", false]];
+      for (const [v, kind, want] of cases) {
+        window[k] = v;
+        const got = velaHostValue(k, kind);
+        if (want ? got !== v : got !== undefined) throw new Error(`${kind} read of ${Object.prototype.toString.call(v)} gave ${String(got)}`);
+      }
+    } finally { delete window[k]; }
+    if (velaHostValue("__velaHfMissing", "boolean") !== undefined) throw new Error("a missing name must read as not set");
+  }},
+  { name: "HF2: deck SVG in the document does not change the AI or host gates", fn: async () => {
+    const before = { ai: velaAIAvailable(), artifact: velaIsArtifactMode() };
+    await _hfWithSvg(["__velaAgentReady", "__velaAgentInfo"], async (free) => {
+      for (const n of free) {
+        if (velaHostValue(n, "boolean") !== undefined || velaHostValue(n, "object") !== undefined) throw new Error(`${n} was read from page content`);
+      }
+      if (velaAIAvailable() !== before.ai) throw new Error("AI gate changed");
+      if (velaIsArtifactMode() !== before.artifact) throw new Error("artifact-mode gate changed");
+    });
+  }},
+  { name: "HF3: deck SVG does not supply save state, agent label or callable hooks", fn: async () => {
+    const pairs = [["__velaSaveState", "object"], ["__velaSaveState", "boolean"], ["__velaAgentActive", "string"],
+      ["__velaForceSave", "function"], ["__velaSendDeckUpdate", "function"], ["__velaTestMode", "boolean"]];
+    await _hfWithSvg([...new Set(pairs.map((p) => p[0]))], async (free) => {
+      for (const [n, kind] of pairs) {
+        if (free.includes(n) && velaHostValue(n, kind) !== undefined) throw new Error(`${n} (${kind}) was read from page content`);
+      }
+    });
+  }},
+  { name: "HF4: sanitizer drops ids in the reserved host namespace and keeps other ids", fn: async () => {
+    const out = sanitizeSvgMarkup('<defs><linearGradient id="g1"><stop offset="0" stop-color="#f00"/></linearGradient></defs><rect id="__velaAgentReady" fill="url(#g1)" width="1" height="1"/><g ID="__VelaTestMode"><rect width="1" height="1"/></g>');
+    if (/id="__vela/i.test(out)) throw new Error("reserved id survived: " + out);
+    if (!/id="g1"/.test(out) || !/url\(#g1\)/.test(out) || (out.match(/<rect/g) || []).length !== 2) throw new Error("normal id, reference or element lost: " + out);
+  }},
+]);
+
+
 uiSuite("session-pace-math", [
   { name: "SP1: verdict thresholds at delta 61 / 60 / -60 / -61 / -180 / -181", fn: async () => {
     // est [60,60,60,820] = need 1000 s at idx 0, onSlide 0; a 2000 s session keeps

@@ -27,11 +27,15 @@ bash scripts/setup.sh          # pnpm install into ~/.local/vela-neutralino-tool
 bash scripts/run.sh            # neu run — opens a window with the placeholder page
 ```
 
+Directory mode (`neu run`, or the runtime flag `--load-dir-res`) is for development only. Do not use it to run Vela on real decks; use a release build.
+
 ## Build
 
 ```bash
 bash scripts/build.sh          # neu build --release — produces dist/vela/ per OS
 ```
+
+Release builds do not use the upstream runtime binaries. CI and the Dockerfile rebuild the runtime from the pinned 6.4.0 source with a hardening patch (`runtime-patch/server_auth.py`, see `SECURITY.md`). `scripts/build.sh` uses the upstream binaries: its output is for local tests only, not for distribution. The Docker build packages Windows x64 and the Linux architecture of the build machine; CI packages every target.
 
 ## Sleep and hibernate
 
