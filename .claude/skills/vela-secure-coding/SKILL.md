@@ -107,6 +107,7 @@ All in `src/parts/part-imports.jsx` unless noted.
 | Any text transform in a build step (minify, strip, patch, rewrite) | run it on the **template**, then inject; injection is the LAST step that touches the buffer | running a pattern over a buffer that already holds deck bytes |
 | Local HTTP auth compare | `hmac.compare_digest` | `==` |
 | Any secret written to disk | `secure_file.write_secret` (`tools/vela-dev/scripts/`) | `os.open(p, ..., 0o600)` + an `st_mode` check — both are no-ops on Windows and WSL `drvfs` |
+| Host-published `window.__vela*` flag / hook | `velaHostValue(name, kind)` — exact type, never a DOM object, fails closed | a direct `window.__vela*` read, or a presence/truthiness check |
 | Desktop filesystem path | go through `fs-guard` (`vela-neutralino/resources/js/fs-guard.js`) | a direct `Neutralino.filesystem.*` call |
 
 If you genuinely need a new encoder: put it next to its siblings, give it the
