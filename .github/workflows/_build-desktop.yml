@@ -1,9 +1,9 @@
 name: Build Desktop (reusable)
 
 # Reusable workflow that builds unsigned per-OS Neutralino desktop binaries
-# and uploads them as an artifact. The Windows binary embeds a patched 6.4.0
-# runtime (Alt+Tab focus fix) that job win-runtime builds with MSVC; the other
-# platforms ship the upstream pinned runtime. Called from both release.yml (push to main)
+# and uploads them as an artifact. Every binary embeds a patched 6.4.0 runtime
+# (local-server hardening; Windows also the Alt+Tab focus fix) that the jobs
+# win-runtime, linux-runtime and mac-runtime build from the pinned source. Called from both release.yml (push to main)
 # and release-preview.yml (PR preview). Centralising the build keeps the
 # stable release and the preview release bit-for-bit equivalent.
 
