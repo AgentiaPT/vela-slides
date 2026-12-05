@@ -1,31 +1,41 @@
 name: Release
 
-# Stable release on every push to main that touches skill or desktop sources.
-# Builds the skill ZIP and the unsigned desktop binaries in parallel, then a
-# single publish job uploads both (plus SHA256SUMS) to one GitHub Release tag
-# derived from VELA_VERSION. Idempotent — re-running on the same version is a
-# no-op.
+# Stable release, cut by hand. Nothing releases on push or merge.
+#
+#   Actions tab -> Release -> Run workflow (branch: main), or
+#   gh workflow run release.yml --ref main -f version=<VELA_VERSION>
+#
+# The tag is v<VELA_VERSION>, read from the code on main, and is created at
+# the exact commit that was built and tested (github.sha). The typed version
+# is a confirmation: it must equal VELA_VERSION. One release can hold several
+# version bumps; release-notes.py lists every VELA_CHANGELOG entry since the
+# previous release. Builds the skill ZIP and the unsigned desktop binaries in
+# parallel; publish runs only if both succeed, then uploads both (plus
+# SHA256SUMS) to one GitHub Release. Fails (never skips) if the tag or the
+# release already exists: bump VELA_VERSION first.
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'skills/vela-slides/**'
-      - 'vela-neutralino/**'
-      - '.github/workflows/release.yml'
-      - '.github/workflows/_build-desktop.yml'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'VELA_VERSION to release, e.g. 13.92 (must match src/parts/part-imports.jsx on main)'
+        required: true
+        type: string
 
+# Least privilege: read-only by default. Only the publish job can write.
 permissions:
-  contents: write
-  # Required for actions/attest-build-provenance — produces SLSA attestations
-  # bound to the workflow run that built the artefacts.
-  id-token: write
-  attestations: write
+  contents: read
+
+# One release at a time. Never cancel a run that may be mid-publish.
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
   # ─────────────────────────────────────────────────────────────────────
-  # prepare — single source of truth for the version + tag. Centralises
-  # the regex so build-skill and publish do not duplicate it.
+  # prepare — single source of truth for the version, tag, commit and
+  # release notes. Every guard here fails closed: a failed check stops
+  # the run before anything is built or published.
   # ─────────────────────────────────────────────────────────────────────
   prepare:
     name: Prepare metadata
@@ -33,58 +43,108 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
-      exists: ${{ steps.check.outputs.exists }}
+      sha: ${{ steps.version.outputs.sha }}
       notes: ${{ steps.changelog.outputs.notes }}
     steps:
+      - name: Require main
+        # workflow_dispatch can run on any branch. An official release must
+        # come from main, so a release never ships unreviewed branch code.
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::Releases are cut from main only (this run is on $REF)."
+            exit 1
+          fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
-      - name: Extract version
+      - name: Extract and confirm version
         id: version
+        env:
+          # The typed input reaches the shell only through env (no
+          # `${{ inputs.* }}` inside run:, which would be script injection).
+          INPUT_VERSION: ${{ inputs.version }}
+          SHA: ${{ github.sha }}
         run: |
           VERSION=$(python3 -c "
           import re
           content = open('src/parts/part-imports.jsx').read()
-          m = re.search(r'const VELA_VERSION\s*=\s*\"([^\"]+)\"', content)
-          print(m.group(1) if m else 'unknown')
+          m = re.search(r'const VELA_VERSION\s*=\s*\"([0-9]+\.[0-9]+)\"', content)
+          print(m.group(1) if m else '')
           ")
+          if [ -z "$VERSION" ]; then
+            echo "::error::VELA_VERSION not found in src/parts/part-imports.jsx."
+            exit 1
+          fi
+          if [ "$INPUT_VERSION" != "$VERSION" ]; then
+            echo "::error::Typed version does not match VELA_VERSION ${VERSION} on main. Nothing was released."
+            exit 1
+          fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
-          echo "Detected version: $VERSION"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "Releasing $VERSION from $SHA"
 
-      - name: Check if release already exists
-        id: check
+      - name: Require a new tag and release
+        # Fail, do not skip: a manual run that releases nothing must be
+        # visible. An existing tag would also make `gh release create` reuse
+        # it, possibly at a different commit than the one built here.
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
-          if gh release view "${{ steps.version.outputs.tag }}" &>/dev/null; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "Release ${{ steps.version.outputs.tag }} already exists — downstream jobs will skip."
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-            echo "Release ${{ steps.version.outputs.tag }} does not exist — will create."
+          if gh release view "$TAG" --repo "$REPO" &>/dev/null; then
+            echo "::error::Release $TAG already exists. Bump VELA_VERSION before you release again."
+            exit 1
+          fi
+          if gh api "repos/$REPO/git/ref/tags/$TAG" &>/dev/null; then
+            echo "::error::Tag $TAG already exists without a release. Remove or rename it first."
+            exit 1
           fi
 
-      - name: Extract changelog entry
-        if: steps.check.outputs.exists == 'false'
-        id: changelog
+      - name: Find previous release
+        id: previous
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
         run: |
-          NOTES=$(python3 -c "
-          import re
-          content = open('src/parts/part-imports.jsx').read()
-          m = re.search(r'const VELA_CHANGELOG\s*=\s*\[([^\]]+)\]', content, re.DOTALL)
-          if m:
-              entry = re.search(r'd:\s*\"([^\"]+)\"', m.group(1))
-              print(entry.group(1) if entry else 'New release')
-          else:
-              print('New release')
-          ")
-          echo "notes<<EOF" >> "$GITHUB_OUTPUT"
-          echo "$NOTES" >> "$GITHUB_OUTPUT"
-          echo "EOF" >> "$GITHUB_OUTPUT"
+          # releases/latest skips drafts and pre-releases (PR previews), so
+          # this is the last stable release. 404 = first release.
+          if OUT=$(gh api "repos/$REPO/releases/latest" --jq .tag_name 2>err.txt); then
+            PREV="${OUT#v}"
+          elif grep -q "HTTP 404" err.txt; then
+            PREV=""
+          else
+            cat err.txt >&2
+            exit 1
+          fi
+          echo "since=$PREV" >> "$GITHUB_OUTPUT"
+          echo "Previous release: ${PREV:-none}"
+
+      - name: Collect changelog since previous release
+        id: changelog
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          SINCE: ${{ steps.previous.outputs.since }}
+        run: |
+          python3 tools/vela-dev/scripts/release-notes.py --version "$VERSION" --since "$SINCE" > notes.md
+          # Random delimiter: changelog text can never end the output early.
+          DELIM="EOF_$(openssl rand -hex 16)"
+          {
+            echo "notes<<$DELIM"
+            cat notes.md
+            echo "$DELIM"
+          } >> "$GITHUB_OUTPUT"
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
 
   # ─────────────────────────────────────────────────────────────────────
   # build-skill — runs the full test suite, then packages the skill dir.
@@ -92,10 +152,12 @@ jobs:
   build-skill:
     name: Build skill ZIP
     needs: prepare
-    if: needs.prepare.outputs.exists == 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -149,25 +211,32 @@ jobs:
   build-desktop:
     name: Build desktop (unsigned)
     needs: prepare
-    if: needs.prepare.outputs.exists == 'false'
     uses: ./.github/workflows/_build-desktop.yml
     with:
-      ref: ${{ github.sha }}
+      ref: ${{ needs.prepare.outputs.sha }}
       tag: ${{ needs.prepare.outputs.tag }}
       artifact_name: desktop-zips
 
   # ─────────────────────────────────────────────────────────────────────
-  # publish — single release combining whatever artefacts succeeded.
+  # publish — one release with the skill AND desktop artefacts. Runs only
+  # if both builds succeed: an official release is all-or-nothing (after a
+  # failure, use "Re-run failed jobs" on the same run, same commit).
   # Generates SHA256SUMS and SLSA build-provenance attestations.
   # ─────────────────────────────────────────────────────────────────────
   publish:
     name: Publish release
     needs: [prepare, build-skill, build-desktop]
-    if: |
-      always() &&
-      needs.prepare.outputs.exists == 'false' &&
-      (needs.build-skill.result == 'success' || needs.build-desktop.result == 'success')
     runs-on: ubuntu-latest
+    # Settings -> Environments -> release: add yourself as a required
+    # reviewer and limit it to main for a final approval step. GitHub
+    # creates the environment, without rules, on the first run.
+    environment: release
+    # The only job that can write: create the tag/release and sign the
+    # build-provenance attestations.
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
       - name: Download skill artifact
         if: needs.build-skill.result == 'success'
@@ -276,6 +345,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare.outputs.tag }}
           VERSION: ${{ needs.prepare.outputs.version }}
+          SHA: ${{ needs.prepare.outputs.sha }}
           REPO: ${{ github.repository }}
         run: |
           shopt -s nullglob
@@ -284,7 +354,21 @@ jobs:
             echo "No release assets were produced." >&2
             exit 1
           fi
+          # Re-check just before the write: a tag pushed while the builds ran
+          # would be reused by `gh release create` at its own commit.
+          if gh api "repos/$REPO/git/ref/tags/$TAG" &>/dev/null; then
+            echo "::error::Tag $TAG appeared during the run. Nothing was published."
+            exit 1
+          fi
+          # --target pins the new tag to the commit that was built and tested,
+          # not to whatever main points at now.
           gh release create "$TAG" "${ASSETS[@]}" "SHA256SUMS-${TAG}.txt" \
             --repo "$REPO" \
+            --target "$SHA" \
             --title "Vela Slides ${VERSION}" \
             --notes-file release-notes.md
+          TAGGED=$(gh api "repos/$REPO/commits/$TAG" --jq .sha)
+          if [ "$TAGGED" != "$SHA" ]; then
+            echo "::error::Tag $TAG points at $TAGGED, expected $SHA. Check the release by hand."
+            exit 1
+          fi

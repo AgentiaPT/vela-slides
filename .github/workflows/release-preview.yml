@@ -155,7 +155,7 @@ jobs:
 
   # ─────────────────────────────────────────────────────────────────────
   # build-desktop — unsigned Neutralino binaries. Delegated to a reusable
-  # workflow shared with release.yml (push to main), so the preview ZIP
+  # workflow shared with release.yml (manual stable release), so the preview ZIP
   # and the stable ZIP are bit-for-bit equivalent. Failure here does not
   # block the skill publish.
   # ─────────────────────────────────────────────────────────────────────
