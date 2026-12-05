@@ -197,6 +197,13 @@ jobs:
         working-directory: vela-neutralino
         run: ./node_modules/.bin/neu build --release --embed-resources
 
+      - name: Check bundled static server
+        # Release check on the real embedded Linux binary: its static server
+        # must serve a bundled file and answer 404 for every path outside the
+        # document root. Headless (cloud mode on loopback), stdlib only. Fails
+        # the build before anything is packaged.
+        run: python3 vela-neutralino/scripts/check-bundle-static.py vela-neutralino/dist/vela/vela-linux_x64
+
       - name: Build agent gatekeeper (test + cross-compile)
         # Node-free hardened gatekeeper — the only process allowed to spawn the
         # whitelisted agent CLIs (see vela-neutralino/SECURITY.md). Uses the Go

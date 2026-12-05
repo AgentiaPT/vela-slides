@@ -364,6 +364,23 @@ class CiPatchedWinRuntime(unittest.TestCase):
             self.assertIn(c, run)
             self.assertLess(run.index(c), run.index('cp "$f" "$dest"'), f"{c} must run before the copy")
 
+    def test_bundle_static_check_runs_on_the_built_binary_before_packaging(self):
+        steps = self.steps(self.build)
+        neu_build = self.step_index(steps, "./node_modules/.bin/neu build --release --embed-resources")
+        check = self.step_index(steps, "name: Check bundled static server")
+        package = self.step_index(steps, "name: Package per-OS ZIPs")
+        self.assertLess(neu_build, check)
+        self.assertLess(check, package)
+        run = steps[check]
+        self.assertIn("run: python3 vela-neutralino/scripts/check-bundle-static.py "
+                      "vela-neutralino/dist/vela/vela-linux_x64\n", run)
+        # The step must be able to fail the build.
+        self.assertNotIn("continue-on-error", run)
+        self.assertNotIn("|| true", run)
+        src = read("vela-neutralino", "scripts", "check-bundle-static.py")
+        self.assertIn("status != 404 or size != 0", src)
+        self.assertIn("return 1", src)
+
     def test_least_privilege_and_pinned_actions(self):
         self.assertIn("\npermissions:\n  contents: read\n\njobs:\n", self.wf_text)
         for name, job in self.jobs.items():
