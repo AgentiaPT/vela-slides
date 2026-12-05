@@ -62,6 +62,9 @@ async function captureSlide(el, h2c) {
 // without screenshots. Returns a compact text report.
 function computeSlideLayoutStats(slideEl) {
   if (!slideEl) return null;
+  // A narrow (portrait) canvas is a view for a phone. The AI edits the 16:9
+  // slide, so it gets no layout data from that view.
+  if (slideEl.querySelector("[data-vela-narrow]")) return null;
   try {
     const canvasW = slideEl.offsetWidth || VIRTUAL_W;
     const canvasH = slideEl.offsetHeight || VIRTUAL_H;
@@ -121,15 +124,27 @@ function computeSlideLayoutStats(slideEl) {
 }
 
 // ━━━ Virtual Slide ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-function VirtualSlide({ slide, index, total, innerRef, branding, editable, onEdit, mode = "fit-width", onBlockEdit, blockEditing, fontScale, virtualW, virtualH, bordered, reviewMode, itemId, dispatch: externalDispatch, displayIndex, displayTotal, forceEdit }) {
+// A fill canvas at least this much taller than wide uses the narrow layout.
+const NARROW_FILL_RATIO = 1.2;
+function VirtualSlide({ slide, index, total, innerRef, branding, editable, onEdit, mode = "fit-width", onBlockEdit, blockEditing, fontScale, virtualW, virtualH, bordered, reviewMode, itemId, dispatch: externalDispatch, displayIndex, displayTotal, hideSlideNumber, forceEdit, story, storyAnimate, onStoryJump, onStoryZoomOut, flashBlock = -1 }) {
   const outerRef = useRef(null);
-  const isFill = mode === "fill";
+  // "fill-portrait" (the phone editor): the narrow canvas in a portrait
+  // container, and the fixed letterbox canvas (as fit-viewport) in any other.
+  const isFill = mode === "fill" || mode === "fill-portrait";
 
   // Compute fill dims eagerly from window size to avoid first-frame 16:9 flash
   // (fullscreen container is position:fixed inset:0, so window size = container size)
   const computeFillDims = (cw, ch) => {
     if (!cw || !ch) return null;
     const containerRatio = ch / cw;
+    // Portrait container (a phone): a narrow canvas close to real size (about
+    // 0.92 CSS px per virtual px). SlideContent stacks every layout in one
+    // column there (narrow), so text stays readable instead of one third size.
+    if (containerRatio >= NARROW_FILL_RATIO) {
+      const nw = Math.round(Math.min(620, Math.max(400, cw / 0.92)));
+      return { vw: nw, vh: Math.round(nw * containerRatio), narrow: true };
+    }
+    if (mode === "fill-portrait") return { vw: virtualW || VIRTUAL_W, vh: virtualH || VIRTUAL_H };
     const rh0 = Math.round(VIRTUAL_W * containerRatio);
     const heightRatio = rh0 / VIRTUAL_H;
     const zoom = heightRatio <= 1.05 ? 1 : Math.pow(heightRatio, 0.45);
@@ -182,6 +197,10 @@ function VirtualSlide({ slide, index, total, innerRef, branding, editable, onEdi
   const bg = cssColor(slide?.bg) || cssGradient(slide?.bgGradient) || T.slideBg;
   const isFullscreen = mode === "fit-viewport" || isFill;
   const aspectRatio = `${vw}/${vh}`;
+  // The Present surface (fullscreen, not the editor's bordered viewport). It
+  // stays a present surface with presentEdit on, so editor-only chrome such as
+  // the caption chip and tile drag never shows there.
+  const presentSurface = isFullscreen && !bordered;
 
   return (
     <div ref={outerRef} style={isFullscreen
@@ -194,7 +213,9 @@ function VirtualSlide({ slide, index, total, innerRef, branding, editable, onEdi
         transform: isFullscreen ? `translate(${offset.x}px, ${offset.y}px) scale(${scale})` : `scale(${scale})`,
         transformOrigin: "top left", background: bg, position: "absolute", top: 0, left: 0,
       }}>
-        {slide && <SlideContent key={`${index}-${vw}-${vh}`} slide={slide} index={index} total={total} branding={branding} editable={editable} onEdit={onEdit} presenting={((mode === "fit-viewport" || isFill) && !bordered) && !forceEdit} onBlockEdit={onBlockEdit} blockEditing={blockEditing} fontScale={fontScale} reviewMode={reviewMode} itemId={itemId} dispatch={externalDispatch} displayIndex={displayIndex} displayTotal={displayTotal} />}
+        {slide && <SlideContent key={`${index}-${vw}-${isFill && fillDims?.narrow ? "narrow" : vh}`} slide={slide} index={index} total={total} branding={branding} editable={editable} onEdit={onEdit} presenting={((mode === "fit-viewport" || isFill) && !bordered) && !forceEdit} onBlockEdit={onBlockEdit} blockEditing={blockEditing} fontScale={fontScale} reviewMode={reviewMode} itemId={itemId} dispatch={externalDispatch} displayIndex={displayIndex} displayTotal={displayTotal} hideSlideNumber={hideSlideNumber} flashBlock={flashBlock}
+          narrowW={isFill && fillDims?.narrow ? vw : 0}
+          story={story} storyAnimate={storyAnimate === undefined ? presentSurface : !!storyAnimate} onStoryJump={onStoryJump} onStoryZoomOut={onStoryZoomOut} presentSurface={presentSurface} />}
       </div>
     </div>
   );
@@ -219,7 +240,7 @@ function ScopeSelector({ icon, scope, setScope, concept, slideIndex, slides, cur
     </div>
   );
 }
-function BrandingPanel({ branding, guidelines, dispatch, isMobile }) {
+function BrandingPanel({ branding, guidelines, dispatch, isMobile, docked, onClose }) {
   const b = branding || defaultBranding;
   const [guidelinesOpen, setGuidelinesOpen] = useState(!!guidelines?.trim());
   const set = (patch) => {
@@ -245,19 +266,25 @@ function BrandingPanel({ branding, guidelines, dispatch, isMobile }) {
   const inp = (extra = {}) => ({ flex: 1, padding: "3px 6px", fontSize: 10, fontFamily: FONT.body, background: T.bgInput, border: `1px solid ${T.border}`, borderRadius: 3, color: T.text, outline: "none", minWidth: 0, ...extra });
 
   return (
-    <div data-testid="branding-panel" style={{ padding: "8px 12px", borderBottom: `1px solid ${T.border}`, background: T.accent + "08" }}>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
+    // docked: right-side properties pane (CR09) — fixed width, full editor
+    // height, own scroll, sticky header with a close control. Undocked (mobile)
+    // keeps the original full-width strip above the canvas.
+    <div data-testid="branding-panel" data-docked={docked ? "right" : undefined} style={docked
+      ? { width: 300, flexShrink: 0, height: "100%", overflowY: "auto", boxSizing: "border-box", padding: "0 14px 12px", borderLeft: `1px solid ${T.border}`, background: T.bgPanel }
+      : { padding: "8px 12px", borderBottom: `1px solid ${T.border}`, background: T.accent + "08" }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 8, ...(docked ? { position: "sticky", top: 0, zIndex: 1, background: T.bgPanel, padding: "10px 0 8px", borderBottom: `1px solid ${T.border}` } : {}) }}>
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
           <span style={{ fontSize: 13 }}>🎨</span>
           <span style={{ fontFamily: FONT.mono, fontSize: 10, fontWeight: 700, color: T.accent }}>BRANDING</span>
         </div>
-        <span style={{ fontFamily: FONT.mono, fontSize: 9, color: b.enabled ? T.accent : T.textDim }}>{b.enabled ? "● Active" : "○ Set values to activate"}</span>
+        <span style={{ fontFamily: FONT.mono, fontSize: 9, color: b.enabled ? T.accent : T.textDim, marginLeft: docked ? "auto" : undefined }}>{b.enabled ? "● Active" : "○ Set values to activate"}</span>
+        {onClose && <button data-testid="branding-panel-close" onClick={onClose} title="Close branding" aria-label="Close branding" style={{ background: "none", border: "none", color: T.textDim, cursor: "pointer", fontSize: 13, padding: "0 2px", lineHeight: 1 }}>✕</button>}
       </div>
         <div style={row}>
           <span style={lbl}>Header</span>
           <input type="color" value={b.accentColor || "#3B82F6"} onChange={(e) => set({ accentColor: e.target.value })} style={{ width: 22, height: 18, border: "none", padding: 0, cursor: "pointer", background: "transparent" }} />
-          <input type="range" min="0" max="8" value={b.accentHeight || 4} onChange={(e) => set({ accentHeight: parseInt(e.target.value) })} style={{ width: 50 }} />
-          <span style={{ fontFamily: FONT.mono, fontSize: 9, color: T.textDim }}>{b.accentHeight}px</span>
+          <input data-testid="branding-accent-height" type="range" min="0" max="8" value={b.accentHeight ?? 4} onChange={(e) => set({ accentHeight: parseInt(e.target.value) })} style={{ width: 50 }} />
+          <span style={{ fontFamily: FONT.mono, fontSize: 9, color: T.textDim }}>{b.accentHeight ?? 4}px</span>
         </div>
         <div style={row}>
           <span style={lbl}>Logo</span>
@@ -379,7 +406,470 @@ function getSlideSource(slide, idx) {
 }
 function getSlideTitle(slide, idx) { return getSlideSource(slide, idx).text; }
 
-function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dispatch }) {
+// Search text of one slide (shared by Present and the editor): every string in
+// the slide's blocks and in the column areas L / R (nested layouts too), each
+// flagged when it sits in a hidden block. Each entry: { text, hidden, area, block }
+// where area is "blocks" | "L" | "R" and block the TOP-LEVEL index in that area
+// (area null, block -1 for slide.title). Styling, media and id keys are skipped
+// so colours and data URIs never match. The walk only reads: own enumerable keys
+// (Object.keys), prototype-named keys skipped, depth cap 8 (a read walk emits
+// nothing at the cap, so returning there is correct). The text is only compared
+// and rendered as React text children, never as markup or a style/URL value.
+//
+// Key classes (search reads prose only). Every key of SAFE_BLOCK_KEYS is in
+// exactly one of SEARCH_PROSE_KEYS (text written to be read: searched) and
+// PRESENT_SEARCH_SKIP (markup, colours, sizes, enums, icon names, ids, media,
+// flags: never searched as raw strings; an svg block's `markup` gives only its
+// visible <text> content through svgSearchText); the search-engine suite (SE9) fails on a key in
+// neither set, so a new allowlisted field must get a class. Sub-objects (list
+// items, grid cells, sides, quadrants) keep any key (no allowlist at ingress),
+// so the walk skips by PRESENT_SEARCH_SKIP, which also lists the non-prose item
+// keys the renderers read (iconBg, status, gate, highlight, borderRadius).
+// Ambiguous keys: `alt` (not on the slide, but reader-facing text: searched);
+// `name` (the icon block's icon name: skipped); `lang` (code language: skipped).
+const SEARCH_PROSE_KEYS = new Set([
+  "text", "content", "title", "label", "value", "caption", "author", "alt", "items", "quadrants", "headers", "rows",
+  "gateLabel", "loopLabel", "centerLabel", "centerSub", "annotation", "leftLabel", "rightLabel",
+  "dividerLabel", "xLeft", "xRight", "yTop", "yBottom",
+  // sub-object prose keys: flow/steps sublabel, timeline date, funnel drop, grid cell blocks
+  "sublabel", "date", "drop", "blocks",
+]);
+const PRESENT_SEARCH_SKIP = new Set([
+  "type", "hidden", "style", "link", "markup", "src", "fit", "lang", "copy", "name", "cols",
+  "size", "align", "weight", "bold", "italic", "titleSize", "textSize", "labelSize", "sublabelSize", "captionSize",
+  "color", "bg", "border", "borderColor", "titleColor", "textColor", "labelColor", "sublabelColor", "captionColor",
+  "dateColor", "dotColor", "lineColor", "numberColor", "trackColor", "cellColor", "headerBg", "headerColor",
+  "arrowColor", "gateColor", "loopColor", "annotationColor", "iconColor", "iconBg",
+  "gap", "padding", "spacing", "maxWidth", "maxHeight", "height", "h", "rounded", "shadow", "bordered", "compact", "striped", "hideDivider",
+  "icon", "iconShape", "circle", "strokeWidth", "direction", "connectorStyle", "activeStep", "gateIcon", "loop", "loopStyle",
+  "showValue", "showIcons", "showLabels", "leftIcon", "rightIcon", "variant", "reveal",
+  // sub-object and legacy non-prose keys
+  "id", "image", "images", "svg", "bgGradient", "accent", "href", "url", "layout", "font", "comments",
+  "status", "gate", "highlight", "borderRadius",
+]);
+// Slide keys: the walk reads only title, blocks / L / R and (editor) notes.
+// Skipped: theme, layout, timing and flags; the legacy pre-block text fields
+// (subtitle, quote, author, bullets: not rendered on the slide); speakerNotes
+// and studyNotes (not in the search scope).
+const SEARCH_SLIDE_KEYS = {
+  prose: new Set(["title", "blocks", "L", "R", "notes"]),
+  skip: new Set(["layout", "subtitle", "quote", "author", "bullets", "bg", "bgGradient", "bgImage", "color", "mutedColor", "accent",
+    "align", "verticalAlign", "padding", "gap", "splitGap", "contentFlex", "imageFlex", "imageCols",
+    "duration", "timeLock", "hidden", "reviewed", "story", "speakerNotes", "studyNotes", "comments", "image"]),
+};
+// Visible text of SVG markup: the content of each <text> element (with its
+// <tspan>/<textPath> children), entities decoded. Tag names, attributes and
+// <title>/<desc> are not read. Linear indexOf scan (no backtracking regex) over
+// a capped prefix. The result is plain text for the search only (never a sink).
+const SVG_SEARCH_MAX = 200000;
+const SVG_ENTITIES = { lt: "<", gt: ">", amp: "&", quot: "\"", apos: "'", nbsp: " " };
+// Drop tags and comments from <text> content; </tspan> gives a space (tspans
+// are often separate lines). An unclosed tag or comment ends the text.
+function svgStripTags(s) {
+  let o = "", i = 0;
+  while (i < s.length) {
+    const lt = s.indexOf("<", i);
+    if (lt < 0) { o += s.slice(i); break; }
+    o += s.slice(i, lt);
+    if (s.startsWith("<!--", lt)) { const e = s.indexOf("-->", lt + 4); if (e < 0) break; i = e + 3; continue; }
+    const gt = s.indexOf(">", lt);
+    if (gt < 0) break;
+    if (s.slice(lt, lt + 7).toLowerCase() === "</tspan") o += " ";
+    i = gt + 1;
+  }
+  return o;
+}
+function svgSearchText(markup) {
+  if (typeof markup !== "string" || !markup) return "";
+  const src = markup.length > SVG_SEARCH_MAX ? markup.slice(0, SVG_SEARCH_MAX) : markup;
+  // ASCII-only lower case: same length as src, so an offset in `lower` is an
+  // offset in `src` (toLowerCase can change the length, e.g. U+0130).
+  const lower = src.replace(/[A-Z]+/g, (m) => m.toLowerCase());
+  const parts = [];
+  let pos = 0;
+  while (pos < src.length) {
+    const at = lower.indexOf("<text", pos);
+    if (at < 0) break;
+    const nx = lower.charAt(at + 5);
+    if (nx !== ">" && nx !== "/" && !/\s/.test(nx)) { pos = at + 5; continue; }
+    const open = lower.indexOf(">", at);
+    if (open < 0) break;
+    if (lower.charAt(open - 1) === "/") { pos = open + 1; continue; }
+    const close = lower.indexOf("</text", open);
+    if (close < 0) break;
+    parts.push(svgStripTags(src.slice(open + 1, close)));
+    pos = close + 6;
+  }
+  return parts.join(" ")
+    .replace(/&(#x[0-9a-f]{1,6}|#[0-9]{1,7}|[a-z]+);/gi, (m, e) => {
+      const n = e[0] !== "#" ? -1 : e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+      if (n < 0) return SVG_ENTITIES[e.toLowerCase()] ?? m;
+      return n > 0 && n <= 0x10FFFF && !(n >= 0xD800 && n <= 0xDFFF) ? String.fromCodePoint(n) : "";
+    })
+    .replace(/\s+/g, " ").trim();
+}
+// Search weight of a text by its field: heading text 6, a title / label (and
+// slide.title) 3, other prose 1. The shown slide title is also scored in searchScore.
+const SEARCH_KEY_WEIGHT = { title: 3, label: 3 };
+function slideSearchTexts(slide) {
+  const out = [];
+  if (typeof slide?.title === "string" && slide.title) out.push({ text: slide.title, hidden: false, area: null, block: -1, w: 3 });
+  const walk = (v, hidden, depth, area, block, w) => {
+    if (v == null || depth > 8) return;
+    if (typeof v === "string") { if (v && !v.startsWith("data:")) out.push({ text: v, hidden, area, block, w }); return; }
+    if (Array.isArray(v)) { for (const x of v) walk(x, hidden, depth + 1, area, block, w); return; }
+    if (typeof v === "object") {
+      const h = hidden || v.hidden === true;
+      if (v.type === "svg" && Object.prototype.hasOwnProperty.call(v, "markup")) {
+        const t = svgSearchText(v.markup);
+        if (t) out.push({ text: t, hidden: h, area, block, w: 1 });
+      }
+      for (const k of Object.keys(v)) {
+        if (PRESENT_SEARCH_SKIP.has(k) || k === "__proto__" || k === "constructor" || k === "prototype") continue;
+        const kw = v.type === "heading" && k === "text" ? 6 : Object.prototype.hasOwnProperty.call(SEARCH_KEY_WEIGHT, k) ? Math.max(w, SEARCH_KEY_WEIGHT[k]) : w;
+        walk(v[k], h, depth + 1, area, block, kw);
+      }
+    }
+  };
+  // Depth 1 for each top-level block: the same depth the old walk over the
+  // blocks array gave its items, so the depth cap does not change.
+  for (const area of ["blocks", "L", "R"]) {
+    const arr = Array.isArray(slide?.[area]) ? slide[area] : [];
+    arr.forEach((b, i) => walk(b, false, 1, area, i, 1));
+  }
+  return out;
+}
+// Query terms (q is lower case + trimmed). A query in double quotes is one
+// exact phrase. Else each word is a term, and a slide matches when it holds
+// every term, in any field. One word gives [q], so it acts as before. Max 8
+// distinct terms. indexOf only, never a RegExp from the query.
+const SEARCH_MAX_TERMS = 8;
+function searchTerms(q) {
+  if (typeof q !== "string") return [];
+  const s = q.trim();
+  if (s.length > 2 && s.startsWith("\"") && s.endsWith("\"")) {
+    const p = s.slice(1, -1).trim().replace(/\s+/g, " ");
+    if (p) return [p];
+  }
+  return [...new Set(s.split(/\s+/).filter(Boolean))].slice(0, SEARCH_MAX_TERMS);
+}
+// The exact phrase of a query (quotes removed, single spaces).
+function searchPhrase(q) {
+  const t = searchTerms(q);
+  return t.length === 1 ? t[0] : t.length ? String(q).trim().replace(/\s+/g, " ") : "";
+}
+// True when the text holds every term (case-insensitive).
+function searchHasAll(text, terms) {
+  if (typeof text !== "string" || !terms.length) return false;
+  const lower = text.toLowerCase();
+  return terms.every((t) => lower.includes(t));
+}
+// Relevance of one text: each hit (max 10 per text, indexOf only) counts 1,
+// x1.5 when it starts a word, x2 when it is a whole word.
+const _searchWordCh = /[\p{L}\p{N}_]/u;
+function searchHitScore(text, q) {
+  if (!q || typeof text !== "string") return 0;
+  const lower = text.toLowerCase();
+  let s = 0, from = 0;
+  for (let n = 0; n < 10; n++) {
+    const at = lower.indexOf(q, from);
+    if (at < 0) break;
+    const end = at + q.length;
+    const startW = at === 0 || !_searchWordCh.test(lower[at - 1]);
+    const endW = end >= lower.length || !_searchWordCh.test(lower[end]);
+    s += startW ? (endW ? 2 : 1.5) : 1;
+    from = end;
+  }
+  return s;
+}
+// Slide relevance for the editor result order. Slide title: 10 per hit, +20
+// when it is the whole title, +8 when it starts with the query. Block text by
+// field weight (heading 6, title / label 3, other 1); hidden block text x0.3;
+// notes (opts.notes) 0.4. Hits are summed over the terms. A query of 2+ terms
+// adds a tier bonus from the title and visible block text: +1000 when one
+// field holds the exact phrase, else +500 when one field holds all terms
+// (terms spread over fields: no bonus).
+function searchScore(slide, idx, q, opts) {
+  const terms = searchTerms(q);
+  if (!terms.length) return 0;
+  const phrase = searchPhrase(q);
+  const sum = (text) => terms.reduce((a, t) => a + searchHitScore(text, t), 0);
+  const title = getSlideTitle(slide, idx).toLowerCase().trim();
+  let s = sum(title) * 10;
+  if (title === phrase) s += 20; else if (title.startsWith(phrase)) s += 8;
+  const texts = slideSearchTexts(slide);
+  for (const t of texts) {
+    if (!t.w) continue;
+    const h = sum(t.text);
+    if (h) s += h * t.w * (t.hidden ? 0.3 : 1);
+  }
+  if (opts?.notes && typeof slide?.notes === "string") s += sum(slide.notes) * 0.4;
+  if (terms.length > 1) {
+    const fields = [title, ...texts.filter((t) => t.w && !t.hidden).map((t) => t.text.toLowerCase())];
+    if (fields.some((f) => f.replace(/\s+/g, " ").includes(phrase))) s += 1000;
+    else if (fields.some((f) => searchHasAll(f, terms))) s += 500;
+  }
+  return s;
+}
+// Render index of a matched top-level block: the `i` that the editor canvas
+// (SlideContent → renderBlockItem) gives it. blocks → i; column L → after the
+// blocks; column R → after blocks + L. Column areas render only on a "cols"
+// slide; else (or when the index is not exact) -1 = no block.
+function searchRenderIndex(slide, area, idx) {
+  if (typeof idx !== "number" || idx < 0) return -1;
+  const nB = Array.isArray(slide?.blocks) ? slide.blocks.length : 0;
+  if (area === "blocks") return idx;
+  const isCols = slide?.layout === "cols" && (Array.isArray(slide.L) || Array.isArray(slide.R));
+  if (!isCols || (area !== "L" && area !== "R")) return -1;
+  const nL = Array.isArray(slide.L) ? slide.L.length : 0;
+  return area === "L" ? nB + idx : nB + nL + idx;
+}
+// Snippet around the first hit (indexOf on lower-case text; no regex from the
+// query). A UTF-16 surrogate pair (emoji) is never cut at either end.
+// toLowerCase() can change the length (U+0130 "İ" -> 2 units): then an offset
+// in the lower-case text is not an offset in `flat`. In that case map the hit
+// [at, at + q.length) back to `flat` one code point at a time (per code point
+// the lower-case length is the same as in the whole string), start rounded
+// down and end rounded up to a code-point boundary, so the cut holds the hit.
+function searchSnippet(text, q) {
+  const flat = text.replace(/\s+/g, " ");
+  const lower = flat.toLowerCase();
+  const at = lower.indexOf(q);
+  let hitFrom = at, hitTo = at + q.length;
+  if (at >= 0 && lower.length !== flat.length) {
+    let o = 0, lo = 0;
+    hitFrom = -1;
+    while (o < flat.length) {
+      const ch = String.fromCodePoint(flat.codePointAt(o));
+      const n = ch.toLowerCase().length;
+      if (hitFrom < 0 && lo + n > at) hitFrom = o;
+      lo += n; o += ch.length;
+      if (lo >= at + q.length) break;
+    }
+    if (hitFrom < 0) hitFrom = o;
+    hitTo = o;
+  }
+  const low = (i) => { const c = flat.charCodeAt(i); return c >= 0xDC00 && c <= 0xDFFF; };
+  let from = Math.max(0, hitFrom - 24), to = Math.min(flat.length, hitTo + 36);
+  if (from > 0 && low(from)) from--;
+  if (to < flat.length && low(to)) to++;
+  return (from > 0 ? "…" : "") + flat.slice(from, to) + (to < flat.length ? "…" : "");
+}
+// One slide against a trimmed lower-case query: title first, then visible block
+// text, then hidden block text, then (opts.notes, editor only) slide.notes.
+// Returns null on no match, else { title, snippet, kind, area, block, hiddenBlock }.
+// kind: "title" | "block" | "hidden-block" | "notes". A title match carries no
+// block (no outline).
+// Several terms (searchTerms): first one field that holds all terms (same
+// order as above); else the terms spread over the title and fields: visible
+// block text, then + hidden block text, then + notes. The row then shows the
+// field of the last group used that holds the most terms not in the title.
+function matchSlide(slide, idx, q, opts) {
+  const title = getSlideTitle(slide, idx);
+  const terms = searchTerms(q);
+  if (!terms.length || searchHasAll(title, terms)) return { title, snippet: null, kind: "title", area: null, block: -1, hiddenBlock: false };
+  const texts = slideSearchTexts(slide).map((t) => ({ ...t, low: t.text.toLowerCase() }));
+  const notes = opts?.notes && typeof slide?.notes === "string" ? { text: slide.notes, low: slide.notes.toLowerCase(), notes: true } : null;
+  // Snippet at the first term hit in the field.
+  const snip = (f) => {
+    let at = -1, term = terms[0];
+    for (const t of terms) { const i = f.low.indexOf(t); if (i >= 0 && (at < 0 || i < at)) { at = i; term = t; } }
+    return searchSnippet(f.text, term);
+  };
+  const out = (f) => f.notes
+    ? { title, snippet: snip(f), kind: "notes", area: null, block: -1, hiddenBlock: false }
+    : { title, snippet: snip(f), kind: f.hidden ? "hidden-block" : "block", area: f.area, block: f.block, hiddenBlock: f.hidden };
+  const all = (f) => terms.every((t) => f.low.includes(t));
+  const one = texts.find((t) => !t.hidden && all(t)) || texts.find((t) => t.hidden && all(t)) || (notes && all(notes) ? notes : null);
+  if (one) return out(one);
+  if (terms.length < 2) return null;
+  const titleLow = title.toLowerCase();
+  const groups = [texts.filter((t) => !t.hidden), texts.filter((t) => t.hidden), notes ? [notes] : []];
+  const pool = [];
+  for (const g of groups) {
+    if (!g.length) continue;
+    pool.push(...g);
+    if (!terms.every((t) => titleLow.includes(t) || pool.some((f) => f.low.includes(t)))) continue;
+    // Most terms that the title does not hold, then most terms.
+    let best = null, bestN = 0;
+    for (const f of g) {
+      const n = terms.reduce((a, t) => a + (f.low.includes(t) ? (titleLow.includes(t) ? 1 : 100) : 0), 0);
+      if (n > bestN) { best = f; bestN = n; }
+    }
+    return best ? out(best) : null;
+  }
+  return null;
+}
+// Present scope: no notes.
+function matchPresentSlide(slide, idx, q) { return matchSlide(slide, idx, q, null); }
+// Flat result list over all lanes (editor). One row per matching slide, most
+// relevant first by section, then by slide (score, see searchScore); equal scores in tree order (lane
+// order, then item `order`, as ModuleList). opts.notes: also search
+// slide notes. opts.sections: a section whose NAME matches with no matching
+// slide gives one row for its first slide (kind "section"); an empty section
+// gives no row. renderIdx: canvas render index of the matched block, or -1.
+function searchDeck(lanes, query, opts) {
+  const q = String(query || "").toLowerCase().trim();
+  const terms = searchTerms(q);
+  if (!terms.length) return [];
+  const rows = [];
+  for (const lane of (Array.isArray(lanes) ? lanes : [])) {
+    const items = [...(Array.isArray(lane?.items) ? lane.items : [])].sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
+    for (const item of items) {
+      const slides = Array.isArray(item?.slides) ? item.slides : [];
+      const before = rows.length;
+      slides.forEach((s, i) => {
+        const m = matchSlide(s, i, q, opts);
+        if (m) rows.push({ key: item.id + ":" + i, sectionId: item.id, sectionTitle: item.title, laneId: lane.id, slideIdx: i,
+          title: m.title, snippet: m.snippet, kind: m.kind, block: m.block, renderIdx: m.area ? searchRenderIndex(s, m.area, m.block) : -1,
+          hiddenSlide: !!s?.hidden, collapsedLane: !!lane.collapsed, score: searchScore(s, i, q, opts) });
+      });
+      if (opts?.sections && rows.length === before && slides.length && searchHasAll(item.title, terms))
+        rows.push({ key: item.id + ":0", sectionId: item.id, sectionTitle: item.title, laneId: lane.id, slideIdx: 0,
+          title: getSlideTitle(slides[0], 0), snippet: searchSnippet(item.title, terms[0]), kind: "section", block: -1, renderIdx: -1,
+          hiddenSlide: !!slides[0]?.hidden, collapsedLane: !!lane.collapsed, score: terms.reduce((a, t) => a + searchHitScore(item.title, t), 0) * 2 });
+    }
+  }
+  // Most relevant first, grouped so each section header shows once: sections by
+  // their best slide score, slides in a section by score. Ties keep tree order
+  // (stable sort).
+  const best = new Map(), first = new Map();
+  rows.forEach((r, i) => { best.set(r.sectionId, Math.max(best.get(r.sectionId) ?? 0, r.score)); if (!first.has(r.sectionId)) first.set(r.sectionId, i); });
+  return rows.sort((a, b) => (best.get(b.sectionId) - best.get(a.sectionId)) || (first.get(a.sectionId) - first.get(b.sectionId)) || (b.score - a.score));
+}
+// Split text into [{ t, hit }] at each case-insensitive occurrence of a term of
+// q (searchTerms; q already lower-case + trimmed). indexOf only, never a RegExp from the query.
+// Non-overlapping, left to right, at most maxHits hits. toLowerCase() can change
+// the length of a string (for example U+0130): then lower-case offsets do not
+// map to the original, so that string gets no highlight (the match still
+// counts). A hit that would cut a surrogate pair is not highlighted.
+function splitHighlight(text, q, maxHits = 50) {
+  const s = typeof text === "string" ? text : "";
+  const terms = searchTerms(q);
+  if (!terms.length || !s) return [{ t: s, hit: false }];
+  const lower = s.toLowerCase();
+  if (lower.length !== s.length) return [{ t: s, hit: false }];
+  const hi = (i) => { const c = s.charCodeAt(i); return c >= 0xD800 && c <= 0xDBFF; };
+  const lo = (i) => { const c = s.charCodeAt(i); return c >= 0xDC00 && c <= 0xDFFF; };
+  const out = [];
+  let pos = 0, from = 0, n = 0;
+  while (n < maxHits) {
+    // Earliest hit of any term; on a tie the longest term.
+    let at = -1, len = 0;
+    for (const t of terms) { const i = lower.indexOf(t, from); if (i >= 0 && (at < 0 || i < at || (i === at && t.length > len))) { at = i; len = t.length; } }
+    if (at < 0) break;
+    const end = at + len;
+    if ((at > 0 && lo(at) && hi(at - 1)) || (end < s.length && lo(end) && hi(end - 1))) { from = at + 1; continue; }
+    if (at > pos) out.push({ t: s.slice(pos, at), hit: false });
+    out.push({ t: s.slice(at, end), hit: true });
+    pos = from = end; n++;
+  }
+  if (pos < s.length || !out.length) out.push({ t: s.slice(pos), hit: false });
+  return out;
+}
+// Highlighted text: React text children + a <span> with a static, code-authored
+// style (no deck value in any style). Min 13 px for the hit.
+function HighlightText({ text, q }) {
+  return <>{splitHighlight(text, q).map((p, i) => p.hit
+    ? <span key={i} data-testid="search-hit" style={{ background: T.amber + "55", color: "inherit", borderRadius: 2, fontSize: "max(13px, 1em)" }}>{p.t}</span>
+    : <React.Fragment key={i}>{p.t}</React.Fragment>)}</>;
+}
+// Keyboard selection over a flat result list. Up/Down stop at the ends (no wrap)
+// and act only when there are results (else the caret moves as usual). The
+// selection resets to the first result when resetKey (the query) changes.
+function useSearchNav(count, resetKey, { onOpen, onEscape }) {
+  const [sel, setSel] = useState(0);
+  useEffect(() => { setSel(0); }, [resetKey]);
+  const selRef = useRef(null); // DOM node of the selected row
+  useEffect(() => { selRef.current?.scrollIntoView?.({ block: "nearest" }); }, [sel, resetKey]);
+  const cur = Math.min(sel, Math.max(0, count - 1));
+  const onKey = (e) => { // from the input's onKeyDown; true when handled
+    if ((e.key === "ArrowDown" || e.key === "ArrowUp") && count > 0) {
+      e.preventDefault();
+      setSel(e.key === "ArrowDown" ? Math.min(count - 1, cur + 1) : Math.max(0, cur - 1));
+      return true;
+    }
+    if (e.key === "Enter") { e.preventDefault(); if (count > 0) onOpen(cur); return true; }
+    if (e.key === "Escape") { e.preventDefault(); onEscape(); return true; }
+    return false;
+  };
+  return { sel: cur, setSel, onKey, selRef };
+}
+// One search / TOC result row (PresenterTOC; the editor search reuses it).
+// selected = keyboard selection (accent outline, aria-selected); active = the
+// current slide (accent tint + left bar). The two looks differ on purpose.
+// size "present" keeps the Present panel sizes; "editor" uses 13 px text.
+function SearchResultRow({ title, snippet, kind, hiddenBlock, hiddenSlide, q, selected, active, dim, muted, num, onClick, rowRef, testid, size = "present" }) {
+  const ed = size === "editor";
+  const badge = (label, color, id) => <span data-testid={id} style={{ fontFamily: FONT.mono, fontSize: ed ? 13 : 8, fontWeight: 700, color, border: `1px solid ${color}60`, borderRadius: 3, padding: "0 3px", marginRight: 5, letterSpacing: "0.04em" }}>{label}</span>;
+  return (
+    <div
+      ref={rowRef}
+      data-testid={testid}
+      data-search-row={q ? "1" : undefined}
+      role={q ? "option" : undefined}
+      aria-selected={q ? !!selected : undefined}
+      onClick={onClick}
+      style={{
+        padding: "6px 16px 6px 24px", cursor: "pointer",
+        display: "flex", alignItems: "baseline", gap: 10,
+        background: active ? `${T.accent}18` : "transparent",
+        borderLeft: active ? `3px solid ${T.accent}` : "3px solid transparent",
+        outline: selected ? `2px solid ${T.accent}` : "none", outlineOffset: -2,
+        transition: "background 0.15s", opacity: dim && !active ? 0.6 : 1,
+      }}
+      onMouseEnter={(e) => { if (!active) e.currentTarget.style.background = T.isDark ? "rgba(255,255,255,0.04)" : "rgba(0,0,0,0.04)"; }}
+      onMouseLeave={(e) => { if (!active) e.currentTarget.style.background = "transparent"; }}
+    >
+      <span style={{ fontFamily: FONT.mono, fontSize: ed ? 13 : 9, color: active ? T.accent : T.textDim, minWidth: 14, textAlign: "right", flexShrink: 0 }}>{num}</span>
+      <span style={{ display: "flex", flexDirection: "column", minWidth: 0, gap: 2 }}>
+        <span style={{
+          fontFamily: FONT.display, fontSize: 13, fontWeight: active ? 600 : 400,
+          color: active ? T.text : muted ? T.textMuted : T.textDim,
+          lineHeight: 1.4, overflow: "hidden", textOverflow: "ellipsis",
+          display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical",
+        }}>{hiddenSlide && badge("HIDDEN", T.amber, "search-hidden-slide")}<HighlightText text={title} q={q} /></span>
+        {snippet && <span data-testid="toc-snippet" style={{ fontFamily: FONT.body, fontSize: ed ? 13 : 11, color: T.textDim, lineHeight: 1.35, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          {hiddenBlock && badge("HIDDEN BLOCK", T.amber, "toc-hidden-block")}
+          {kind === "notes" && badge("NOTES", T.textMuted, "search-notes-badge")}
+          {kind === "section" && badge("SECTION", T.textMuted, "search-section-badge")}
+          <HighlightText text={snippet} q={q} />
+        </span>}
+      </span>
+    </div>
+  );
+}
+// A Present detour return point (v13.84). `ret` holds the module id and the
+// slide object (`card: true` for the module's title card), so an insert or a
+// delete before it does not change which slide it is. Returns { item, raw, idx }
+// (raw deck index, Present index) or null when the slide is gone.
+function detourReturnFind(lanes, ret) {
+  if (!ret) return null;
+  for (const l of (lanes || [])) for (const it of ((l && l.items) || [])) {
+    if (!it || it.id !== ret.id) continue;
+    const off = it.presentCard ? 1 : 0;
+    if (ret.card) return off ? { item: it, raw: -1, idx: 0 } : null;
+    const raw = (it.slides || []).indexOf(ret.slide);
+    return raw < 0 ? null : { item: it, raw, idx: raw + off };
+  }
+  return null;
+}
+// Present index of a detour return point, or -1 when it is gone.
+function detourReturnIndex(lanes, ret) { const f = detourReturnFind(lanes, ret); return f ? f.idx : -1; }
+// Slide title of a detour return point (the module title for a title card).
+function detourReturnName(lanes, ret) {
+  const f = detourReturnFind(lanes, ret);
+  if (!f) return "";
+  return String((f.raw < 0 ? f.item.title : getSlideTitle(f.item.slides[f.raw], f.raw)) || "");
+}
+// "Module · slide title" for a detour's return point.
+function detourReturnTitle(lanes, ret) {
+  const f = detourReturnFind(lanes, ret);
+  if (!f) return "";
+  return f.raw < 0 ? f.item.title : `${f.item.title} · ${detourReturnName(lanes, ret)}`;
+}
+
+function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dispatch, onDetour }) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [pinned, setPinned] = useState(false);
@@ -391,6 +881,16 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
   const scheduleClose = () => { clearClose(); if (!pinned) closeTimer.current = setTimeout(() => setOpen(false), 400); };
 
   useEffect(() => { if (open && searchRef.current) setTimeout(() => searchRef.current?.focus(), 100); }, [open]);
+  // While open, register for SlidePanel's Esc order (VELA_OPEN_CHROME in
+  // part-blocks.jsx): Esc closes this panel first and Present stays.
+  useEffect(() => {
+    if (!open) return;
+    const t = {};
+    const close = () => { setOpen(false); setPinned(false); };
+    VELA_OPEN_CHROME.panels.add(t);
+    window.addEventListener("vela-close-panel", close);
+    return () => { VELA_OPEN_CHROME.panels.delete(t); window.removeEventListener("vela-close-panel", close); };
+  }, [open]);
   useEffect(() => {
     if (!open) {
       setSearch("");
@@ -427,11 +927,31 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
         // Hidden slides are not part of the presentation, so keep them out of the
         // presenter TOC/search entirely (but preserve their real slide index).
         const itemSlides = (item.slides || []).map((s, i) => {
-          const title = getSlideTitle(s, i);
-          return { title, slideIdx: i, hidden: !!s.hidden, visible: !s.hidden && (!q || title.toLowerCase().includes(q)) };
-        }).filter((s) => !s.hidden);
-        if (q && !itemSlides.some((s) => s.visible) && !item.title.toLowerCase().includes(q)) continue;
+          if (s.hidden) return null;
+          const m = matchPresentSlide(s, i, q);
+          return { title: m ? m.title : getSlideTitle(s, i), snippet: m?.snippet, hiddenBlock: !!m?.hiddenBlock, slideIdx: i, visible: !!m };
+        }).filter(Boolean);
+        if (q && !itemSlides.some((s) => s.visible) && !searchHasAll(item.title, searchTerms(q))) continue;
         groups.push({ id: item.id, title: item.title, laneTitle: lane.title, slides: itemSlides, isCurrent: item.id === currentConceptId });
+      }
+    }
+    return groups;
+  }, [lanes, search, currentConceptId]);
+  // Detour results: while a query is typed, matching hidden slides and slides
+  // in collapsed lanes, listed after the presentation's own matches.
+  const detourGroups = useMemo(() => {
+    const q = search.toLowerCase().trim();
+    if (!q) return [];
+    const groups = [];
+    for (const lane of (lanes || [])) {
+      for (const item of lane.items) {
+        const hits = [];
+        (item.slides || []).forEach((s, i) => {
+          if (!s.hidden && !lane.collapsed) return;
+          const m = matchPresentSlide(s, i, q);
+          if (m) hits.push({ ...m, slideIdx: i, visible: true });
+        });
+        if (hits.length) groups.push({ id: item.id, title: item.title, slides: hits, isCurrent: item.id === currentConceptId });
       }
     }
     return groups;
@@ -461,10 +981,13 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
   const activeRef = useRef(null);
   useEffect(() => { if (open) requestAnimationFrame(() => { activeRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }); }); }, [slideIndex, open, currentConceptId]);
 
-  const handleJump = (moduleId, slideIdx) => {
+  const handleJump = (moduleId, slideIdx, detour = false) => {
     // Add the target module's title-card offset so the jump lands on the intended
     // slide (not one early) in presentCard modules.
     const idx = slideIdx + (presentCardOf(moduleId) ? 1 : 0);
+    // Every jump opens the Back / Keep here bar (`detour`: a hidden slide or a
+    // collapsed lane, shown on purpose). See onDetour in part-slidepanel.jsx.
+    onDetour?.(detour, { id: moduleId, index: idx });
     if (moduleId === currentConceptId) {
       onJump(idx);
     } else {
@@ -477,12 +1000,37 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
     setOpen(false);
   };
 
-  // Enter in the search box jumps to the first slide that matches (CR: theme jump).
-  const jumpFirstMatch = () => {
-    for (const g of grouped) {
-      const first = g.slides.find((s) => s.visible);
-      if (first) { handleJump(g.id, first.slideIdx); return; }
-    }
+  // Search results in one keyboard order: the presentation's own matches, then
+  // the detour matches (hidden slides / collapsed lanes). Enter opens the
+  // selected one (the first by default, CR: theme jump); a detour row starts the
+  // detour as a click does.
+  const q = search.toLowerCase().trim();
+  const flat = q ? [
+    ...grouped.flatMap((g) => g.slides.filter((s) => s.visible).map((s) => ({ g, s, detour: false }))),
+    ...detourGroups.flatMap((g) => g.slides.map((s) => ({ g, s, detour: true }))),
+  ] : [];
+  const nav = useSearchNav(flat.length, q, {
+    onOpen: (i) => handleJump(flat[i].g.id, flat[i].s.slideIdx, flat[i].detour),
+    onEscape: () => { if (search) setSearch(""); else { setOpen(false); setPinned(false); } },
+  });
+  const selItem = flat[nav.sel];
+
+  const renderRow = (group, s, detour) => {
+    const { title, slideIdx, visible, snippet, hiddenBlock } = s;
+    if (!visible) return null;
+    const active = group.isCurrent && slideIdx === slideIndex - currentOffset;
+    const selected = !!selItem && selItem.g === group && selItem.s === s;
+    return (
+      <SearchResultRow
+        key={slideIdx}
+        rowRef={(el) => { if (active) activeRef.current = el; if (selected) nav.selRef.current = el; }}
+        testid={detour ? "toc-detour-row" : undefined}
+        onClick={() => handleJump(group.id, slideIdx, detour)}
+        title={title} snippet={snippet} hiddenBlock={hiddenBlock} q={q}
+        selected={selected} active={active} dim={detour} muted={group.isCurrent}
+        num={detour ? "🙈" : slideIdx + 1}
+      />
+    );
   };
 
   return (
@@ -521,8 +1069,7 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
               // Ctrl/Cmd+E must still bubble to the global toggle so it closes the pane.
               if ((e.ctrlKey || e.metaKey) && (e.key === "e" || e.key === "E")) return;
               e.stopPropagation();
-              if (e.key === "Enter") { e.preventDefault(); jumpFirstMatch(); }
-              if (e.key === "Escape") { if (search) setSearch(""); else { setOpen(false); setPinned(false); } }
+              nav.onKey(e);
             }}
             placeholder="Search slides… (Enter jumps)"
             style={{
@@ -532,9 +1079,13 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
             }}
           />
         </div>
+        {q && <div data-testid="search-count" style={{ display: "flex", justifyContent: "space-between", padding: "0 14px 6px", fontFamily: FONT.mono, fontSize: 13, color: T.textDim }}>
+          <span data-testid="search-count-pos">{flat.length ? nav.sel + 1 : 0} / {flat.length}</span>
+          <span data-testid="search-count-total">{flat.length} {flat.length === 1 ? "slide" : "slides"}</span>
+        </div>}
 
         {/* Grouped slide list */}
-        <div data-scroll-container style={{ flex: 1, overflowY: "auto", padding: "4px 0" }}>
+        <div data-scroll-container role={q ? "listbox" : undefined} aria-label={q ? "Search results" : undefined} style={{ flex: 1, overflowY: "auto", padding: "4px 0" }}>
           {grouped.map((group) => (
             <div key={group.id}>
               {/* Module header */}
@@ -550,38 +1101,24 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
                 <span style={{ fontFamily: FONT.mono, fontSize: 9, color: T.textDim }}>{group.slides.length}</span>
               </div>
               {/* Slides */}
-              {group.slides.map(({ title, slideIdx, visible }) => {
-                if (!visible) return null;
-                const active = group.isCurrent && slideIdx === slideIndex - currentOffset;
-                return (
-                  <div
-                    key={slideIdx}
-                    ref={active ? activeRef : null}
-                    onClick={() => handleJump(group.id, slideIdx)}
-                    style={{
-                      padding: "6px 16px 6px 24px", cursor: "pointer",
-                      display: "flex", alignItems: "baseline", gap: 10,
-                      background: active ? `${T.accent}18` : "transparent",
-                      borderLeft: active ? `3px solid ${T.accent}` : "3px solid transparent",
-                      transition: "background 0.15s",
-                    }}
-                    onMouseEnter={(e) => { if (!active) e.currentTarget.style.background = T.isDark ? "rgba(255,255,255,0.04)" : "rgba(0,0,0,0.04)"; }}
-                    onMouseLeave={(e) => { if (!active) e.currentTarget.style.background = "transparent"; }}
-                  >
-                    <span style={{ fontFamily: FONT.mono, fontSize: 9, color: active ? T.accent : T.textDim, minWidth: 14, textAlign: "right", flexShrink: 0 }}>{slideIdx + 1}</span>
-                    <span style={{
-                      fontFamily: FONT.display, fontSize: 13, fontWeight: active ? 600 : 400,
-                      color: active ? T.text : group.isCurrent ? T.textMuted : T.textDim,
-                      lineHeight: 1.4, overflow: "hidden", textOverflow: "ellipsis",
-                      display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical",
-                    }}>{title}</span>
-                  </div>
-                );
-              })}
+              {group.slides.map((s) => renderRow(group, s, false))}
             </div>
           ))}
-          {grouped.length === 0 && search && (
-            <div style={{ padding: "20px 16px", fontFamily: FONT.body, fontSize: 13, color: T.textDim, textAlign: "center" }}>No matches</div>
+          {detourGroups.length > 0 && (
+            <div data-testid="toc-detour-section" style={{ marginTop: 6, borderTop: `1px dashed ${T.border}` }}>
+              <div style={{ padding: "8px 16px 2px", display: "flex", alignItems: "center", gap: 6, fontFamily: FONT.mono, fontSize: 9, fontWeight: 700, letterSpacing: "0.06em", textTransform: "uppercase", color: T.textDim }}>
+                🙈 Hidden · detour
+              </div>
+              {detourGroups.map((group) => (
+                <div key={group.id}>
+                  <div style={{ padding: "6px 16px 2px", fontFamily: FONT.mono, fontSize: 9, fontWeight: 700, letterSpacing: "0.06em", textTransform: "uppercase", color: T.textDim, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{group.title}</div>
+                  {group.slides.map((s) => renderRow(group, s, true))}
+                </div>
+              ))}
+            </div>
+          )}
+          {grouped.length === 0 && detourGroups.length === 0 && search && (
+            <div data-testid="search-no-matches" style={{ padding: "20px 16px", fontFamily: FONT.body, fontSize: 13, color: T.textDim, textAlign: "center" }}>No matches</div>
           )}
         </div>
 
@@ -604,7 +1141,7 @@ function _ensureGalleryShimmer() {
   style.textContent = `@keyframes velaGalleryShimmer{0%{background-position:-200% 0}100%{background-position:200% 0}}`;
   document.head.appendChild(style);
 }
-function GalleryThumb({ slide, slideIdx, total, branding }) {
+function GalleryThumb({ slide, slideIdx, total, branding, story }) {
   const [loaded, setLoaded] = useState(false);
   useEffect(() => {
     _ensureGalleryShimmer();
@@ -616,7 +1153,7 @@ function GalleryThumb({ slide, slideIdx, total, branding }) {
     : "linear-gradient(90deg, rgba(0,0,0,0.03) 25%, rgba(0,0,0,0.07) 50%, rgba(0,0,0,0.03) 75%)";
   return (
     <div style={{ width: "100%", aspectRatio: "16/9", position: "relative", overflow: "hidden" }}>
-      <VirtualSlide slide={slide} index={slideIdx} total={total} branding={branding} editable={false} mode="fit-width" bordered />
+      <VirtualSlide slide={slide} index={slideIdx} total={total} branding={branding} editable={false} mode="fit-width" bordered story={story} storyAnimate={false} />
       {!loaded && (
         <div style={{ position: "absolute", inset: 0, zIndex: 2, background: cssColor(slide?.bg) || T.slideBg, display: "flex", alignItems: "center", justifyContent: "center", borderRadius: 6, transition: "opacity 0.3s ease" }}>
           <div style={{ width: "60%", height: 6, borderRadius: 3, backgroundImage: shimmerBg, backgroundSize: "200% 100%", animation: "velaGalleryShimmer 1.4s ease-in-out infinite" }} />
@@ -677,48 +1214,151 @@ function fmtElapsed(totalSeconds) {
   const r = s % 60;
   return `${m}:${String(r).padStart(2, "0")}`;
 }
-function PresenterView({ current, next, index, total, duration, elapsed, branding, onClose }) {
+// Session card (v13.80, layout "C"): NOW clock; with a live session also time
+// left, time bar, pace verdict and pace track. Every value is a number or a
+// code-built string from the pace helpers; colours come from the static
+// SESSION_PACE_COLORS map; widths/lefts are clamped fractions. A label on the
+// pace track uses left:X% + translateX(-X%), so it stays inside the track at
+// 0 % and 100 %. YOU sits above and SHOULD BE below, so they never overlap.
+function PresenterSessionCard({ nowMs, session, pace, estimated, youNum, shouldNum, onEditSession }) {
+  const lab = { display: "block", fontFamily: FONT.mono, fontSize: 13, color: "#94a3b8", letterSpacing: "0.06em" };
+  const clock = <span data-testid="presenter-clock" style={{ display: "block", fontFamily: FONT.mono, fontSize: 56, fontWeight: 700, color: "#fff", lineHeight: 1.05 }}>{fmtClock(nowMs)}</span>;
+  const card = { flexShrink: 0, background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.12)", borderRadius: 10 };
+  if (!session || !pace) return (
+    <div data-testid="presenter-session-panel" style={{ ...card, padding: "14px 18px" }}>
+      <span style={lab}>NOW</span>
+      {clock}
+      <button type="button" data-testid="presenter-session-set" onClick={onEditSession} title="Set session end" aria-label="Set session end" style={{ marginTop: 12, width: "100%", padding: "8px 12px", fontFamily: FONT.mono, fontSize: 14, fontWeight: 600, color: "#e2e8f0", background: "rgba(255,255,255,0.08)", border: "1px solid rgba(255,255,255,0.2)", borderRadius: 6, cursor: "pointer" }}>{"🕒"} Set session end</button>
+    </div>
+  );
+  const pc = (f) => `${(Math.max(0, Math.min(1, f)) * 100).toFixed(2)}%`;
+  const paceColor = SESSION_PACE_COLORS[pace.paceKey] || SESSION_PACE_COLORS.white;
+  const leftColor = SESSION_PACE_COLORS[pace.timeLeftKey] || SESSION_PACE_COLORS.white;
+  const leftText = `${pace.over ? "+" : ""}${fmtCountdown(pace.timeLeftSec)}`;
+  // Pace track: same geometry as the fullscreen edge bar (sessionBarGeom).
+  const geom = sessionBarGeom(pace);
+  const barColor = SESSION_PACE_COLORS[geom.key];
+  const you = `${geom.you}%`, should = `${geom.should}%`;
+  const tag = (frac, extra) => ({ position: "absolute", left: frac, transform: `translateX(-${frac})`, whiteSpace: "nowrap", fontFamily: FONT.mono, fontSize: 13, fontWeight: 700, ...extra });
+  return (
+    <div data-testid="presenter-session-panel" style={card}>
+      <button type="button" onClick={onEditSession} title="Edit session end" aria-label={`Session: ${leftText} ${pace.over ? "over" : "left"}, ${pace.verdict}. Edit session end`}
+        style={{ display: "block", width: "100%", textAlign: "left", padding: "14px 18px", background: "none", border: "none", color: "#e2e8f0", cursor: "pointer", font: "inherit" }}>
+        <span style={lab}>NOW</span>
+        {clock}
+        <span style={{ ...lab, marginTop: 10 }}>TIME LEFT</span>
+        <span data-testid="presenter-time-left" style={{ display: "block", fontFamily: FONT.mono, fontSize: 34, fontWeight: 700, color: leftColor, lineHeight: 1.15 }}>{leftText}</span>
+        <span data-testid="presenter-time-bar" style={{ display: "block", position: "relative", height: 8, marginTop: 8, borderRadius: 4, background: "rgba(255,255,255,0.12)", overflow: "hidden" }}>
+          <span style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: pace.over ? "100%" : pc(pace.elapsedFrac), background: leftColor, borderRadius: 4 }} />
+        </span>
+        <span style={{ display: "flex", justifyContent: "space-between", marginTop: 6, fontFamily: FONT.mono, fontSize: 13, color: "#94a3b8" }}>
+          <span>started {fmtClock(session.start)}</span><span>ends {fmtClock(session.end)}</span>
+        </span>
+        <span style={{ ...lab, marginTop: 12 }}>PACE</span>
+        <span data-testid="presenter-pace" style={{ display: "block", fontFamily: FONT.mono, fontSize: 22, fontWeight: 700, color: paceColor, lineHeight: 1.25 }}>{pace.verdict}</span>
+        <span style={{ display: "block", position: "relative", height: 18, marginTop: 8 }}>
+          <span style={tag(you, { top: 0, color: "#fff" })}>YOU · slide {youNum ?? "–"}</span>
+        </span>
+        <span data-testid="presenter-pace-track" style={{ display: "block", position: "relative", height: 8, marginTop: 4, borderRadius: 4, background: "rgba(255,255,255,0.12)" }}>
+          <span style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: `${geom.lo}%`, background: "rgba(255,255,255,0.45)", borderRadius: 4 }} />
+          <span data-testid="presenter-pace-gap" style={{ position: "absolute", top: 0, bottom: 0, left: `min(${geom.lo}%, calc(100% - 6px))`, width: `max(6px, ${geom.gap}%)`, background: barColor, borderRadius: 4 }} />
+          <span data-testid="presenter-pace-should" style={{ position: "absolute", top: -5, bottom: -5, width: 3, left: should, transform: `translateX(-${should})`, background: barColor, borderRadius: 1 }} />
+          <span data-testid="presenter-pace-you" style={{ position: "absolute", top: -5, bottom: -5, width: 3, left: you, transform: `translateX(-${you})`, background: "#fff", borderRadius: 1 }} />
+        </span>
+        <span style={{ display: "block", position: "relative", height: 18, marginTop: 6 }}>
+          <span style={tag(should, { top: 0, color: paceColor })}>SHOULD BE · slide {shouldNum ?? "–"}</span>
+        </span>
+        <span style={{ display: "block", marginTop: 8, fontFamily: FONT.mono, fontSize: 13, color: "#94a3b8", lineHeight: 1.4 }}>slides left need {fmtCountdown(pace.need)} · you have {fmtCountdown(Math.max(0, pace.have))}</span>
+        {estimated > 0 && <span style={{ display: "block", marginTop: 4, fontFamily: FONT.mono, fontSize: 13, color: "#64748b", fontStyle: "italic" }}>~ {estimated} slides estimated (no duration)</span>}
+      </button>
+    </div>
+  );
+}
+function PresenterView({ current, next, index, total, duration, elapsed, branding, onClose, currentStory, nextStory, detourReturn, sessionCard, aiBox, aiThinking, onAiEdit, toasts }) {
   const notes = (current?.notes || "").trim();
+  // AI Edit box (v13.85): it takes its height from the notes panel, so the NOW
+  // preview keeps its size. zoneH: the notes height before the box opened.
+  const notesRef = useRef(null);
+  const rootRef = useRef(null);
+  const boxWrapRef = useRef(null);
+  const [zoneH, setZoneH] = useState(null);
+  // boxH: the box's own height (the zone never clips it). toastLift: px that
+  // lift the toasts to just above the box, so a toast never covers the box.
+  const [boxH, setBoxH] = useState(0);
+  const [toastLift, setToastLift] = useState(0);
+  useLayoutEffect(() => {
+    if (!aiBox) { if (zoneH !== null) setZoneH(null); if (toastLift) setToastLift(0); return; }
+    if (zoneH === null && notesRef.current) setZoneH(notesRef.current.offsetHeight);
+    const measure = () => {
+      const box = boxWrapRef.current, root = rootRef.current;
+      if (!box || !root) return;
+      setBoxH(box.offsetHeight);
+      // The toasts sit at bottom 20 in their layer: put their bottom 8 px over the box.
+      setToastLift(Math.max(0, Math.round(root.getBoundingClientRect().bottom - box.getBoundingClientRect().top - 20 + 8)));
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  });
+  const boxOn = !!aiBox && zoneH !== null;
+  // Story slide: the NEXT step can still be on this slide (nextStory set), so
+  // NEXT then shows the current slide at that step, labelled "image k/N" or
+  // "overview". Without nextStory, NEXT is the next slide as before.
+  const nextInSlide = !!(nextStory && current);
+  const nextStoryN = nextInSlide ? storyImageList(current, true).length : 0;
+  const nextStoryLabel = nextInSlide ? (nextStory.zoomed ? `image ${nextStory.k}/${nextStoryN}` : "overview") : "";
   const studyNotes = (current?.studyNotes?.text || "").trim();
   return (
-    <div data-testid="presenter-view" onClick={(e) => e.stopPropagation()} style={{ position: "fixed", inset: 0, zIndex: 10000, background: "#0a0d14", color: "#e2e8f0", display: "flex", flexDirection: "column", overflow: "hidden" }}>
+    <div ref={rootRef} data-testid="presenter-view" onClick={(e) => e.stopPropagation()} style={{ position: "fixed", inset: 0, zIndex: 10000, background: "#0a0d14", color: "#e2e8f0", display: "flex", flexDirection: "column", overflow: "hidden" }}>
       <div style={{ padding: "10px 20px", display: "flex", alignItems: "center", gap: 14, borderBottom: "1px solid rgba(255,255,255,0.1)", flexShrink: 0 }}>
-        <span style={{ fontSize: 16 }}>🖥️</span>
-        <span style={{ fontFamily: FONT.mono, fontSize: 13, fontWeight: 700, color: "#60a5fa", letterSpacing: "0.05em" }}>PRESENTER VIEW</span>
-        <span data-testid="presenter-timer" style={{ fontFamily: FONT.mono, fontSize: 15, fontWeight: 700, color: "#fff", background: "rgba(255,255,255,0.08)", padding: "3px 12px", borderRadius: 6 }}>⏱ {fmtElapsed(elapsed)}</span>
-        <span style={{ fontFamily: FONT.mono, fontSize: 12, color: "#94a3b8" }}>Slide {index + 1} / {total}</span>
-        {duration > 0 && <span style={{ fontFamily: FONT.mono, fontSize: 12, color: "#facc15" }}>budget {fmtElapsed(duration)}</span>}
-        <span style={{ marginLeft: "auto", fontFamily: FONT.mono, fontSize: 11, color: "#64748b" }}>← → to advance · S or Esc to close</span>
-        <button onClick={onClose} title="Close presenter view" style={{ background: "none", border: "none", color: "#94a3b8", cursor: "pointer", fontSize: 18, padding: 4 }}>✕</button>
+        <span style={{ fontSize: 16, flexShrink: 0 }}>🗒️</span>
+        <span style={{ fontFamily: FONT.mono, fontSize: 13, fontWeight: 700, color: "#60a5fa", letterSpacing: "0.05em", whiteSpace: "nowrap", flexShrink: 0 }}>PRESENTER VIEW</span>
+        <span data-testid="presenter-timer" style={{ fontFamily: FONT.mono, fontSize: 15, fontWeight: 700, color: "#fff", background: "rgba(255,255,255,0.08)", padding: "3px 12px", borderRadius: 6, whiteSpace: "nowrap", flexShrink: 0 }}>⏱ {fmtElapsed(elapsed)}</span>
+        {detourReturn != null
+          ? <span data-testid="presenter-detour" style={{ fontFamily: FONT.mono, fontSize: 12, fontWeight: 700, color: "#0a0d14", background: "#f59e0b", padding: "3px 10px", borderRadius: 6, maxWidth: "40%", minWidth: 0, flexShrink: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>↪ DETOUR · B back to {detourReturn} · K keep here</span>
+          : <span style={{ fontFamily: FONT.mono, fontSize: 12, color: "#94a3b8", whiteSpace: "nowrap", flexShrink: 0 }}>Slide {index + 1} / {total}</span>}
+        {duration > 0 && <span style={{ fontFamily: FONT.mono, fontSize: 12, color: "#facc15", whiteSpace: "nowrap", flexShrink: 0 }}>budget {fmtElapsed(duration)}</span>}
+        {onAiEdit && <button type="button" data-testid="presenter-ai-edit" onClick={onAiEdit} title="AI edit this slide (E)" style={{ whiteSpace: "nowrap", flexShrink: 0, fontFamily: FONT.mono, fontSize: 13, background: aiBox ? "rgba(96,165,250,0.2)" : "rgba(255,255,255,0.08)", border: "none", borderRadius: 6, padding: "3px 12px", color: "#60a5fa", cursor: "pointer" }}>✨ AI Edit (E)</button>}
+        <span style={{ marginLeft: "auto", fontFamily: FONT.mono, fontSize: 11, color: "#64748b", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0, flexShrink: 1 }}>← → to advance · S or Esc to close</span>
+        <button onClick={onClose} title="Close presenter view" style={{ flexShrink: 0, background: "none", border: "none", color: "#94a3b8", cursor: "pointer", fontSize: 18, padding: 4 }}>✕</button>
       </div>
       <div style={{ flex: 1, display: "flex", gap: 18, padding: 20, minHeight: 0 }}>
         <div style={{ flex: 2, display: "flex", flexDirection: "column", gap: 10, minWidth: 0 }}>
           <div style={{ fontFamily: FONT.mono, fontSize: 10, color: "#64748b", letterSpacing: "0.05em" }}>NOW</div>
-          <div style={{ flex: 1, minHeight: 0, borderRadius: 10, overflow: "hidden", border: "2px solid #3b82f6", boxShadow: "0 0 24px rgba(59,130,246,0.25)", display: "flex", alignItems: "center" }}>
-            {current ? <GalleryThumb slide={current} slideIdx={index} total={total} branding={branding} /> : <div style={{ width: "100%", padding: 40, textAlign: "center", color: "#64748b" }}>No slide</div>}
+          <div data-testid="presenter-current" className={aiThinking ? "vera-thinking" : undefined} style={{ flex: 1, minHeight: 0, borderRadius: 10, overflow: "hidden", border: "2px solid #3b82f6", boxShadow: "0 0 24px rgba(59,130,246,0.25)", display: "flex", alignItems: "center" }}>
+            {current ? <GalleryThumb slide={current} slideIdx={index} total={total} branding={branding} story={currentStory} /> : <div style={{ width: "100%", padding: 40, textAlign: "center", color: "#64748b" }}>No slide</div>}
           </div>
-          <div data-testid="presenter-notes" style={{ flexShrink: 0, maxHeight: "38%", overflowY: "auto", background: "rgba(255,255,255,0.05)", borderRadius: 8, padding: 14 }}>
-            <div style={{ fontFamily: FONT.mono, fontSize: 10, color: "#64748b", letterSpacing: "0.05em", marginBottom: 6 }}>📝 SPEAKER NOTES</div>
-            {notes ? <div style={{ fontSize: 14, lineHeight: 1.6, whiteSpace: "pre-wrap" }}>{notes}</div> : <div style={{ fontSize: 13, color: "#64748b", fontStyle: "italic" }}>No notes</div>}
-            {studyNotes && <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid rgba(255,255,255,0.08)" }}>
-              <div style={{ fontFamily: FONT.mono, fontSize: 10, color: "#64748b", letterSpacing: "0.05em", marginBottom: 6 }}>🎓 STUDY NOTES</div>
-              <div style={{ fontSize: 13, lineHeight: 1.6, color: "#94a3b8", whiteSpace: "pre-wrap" }}>{studyNotes}</div>
-            </div>}
-          </div>
+          {(() => {
+            const notesEl = (
+              <div ref={notesRef} data-testid="presenter-notes" data-scroll-container style={{ ...(boxOn ? { flex: "1 1 0", minHeight: 0 } : { flexShrink: 0, maxHeight: "38%" }), overflowY: "auto", background: "rgba(255,255,255,0.05)", borderRadius: 8, padding: 14 }}>
+                <div style={{ fontFamily: FONT.mono, fontSize: 10, color: "#64748b", letterSpacing: "0.05em", marginBottom: 6 }}>📝 SPEAKER NOTES</div>
+                {notes ? <div style={{ fontSize: 14, lineHeight: 1.6, whiteSpace: "pre-wrap" }}>{notes}</div> : <div style={{ fontSize: 13, color: "#64748b", fontStyle: "italic" }}>No notes</div>}
+                {studyNotes && <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid rgba(255,255,255,0.08)" }}>
+                  <div style={{ fontFamily: FONT.mono, fontSize: 10, color: "#64748b", letterSpacing: "0.05em", marginBottom: 6 }}>🎓 STUDY NOTES</div>
+                  <div style={{ fontSize: 13, lineHeight: 1.6, color: "#94a3b8", whiteSpace: "pre-wrap" }}>{studyNotes}</div>
+                </div>}
+              </div>
+            );
+            return boxOn ? <div data-testid="presenter-ai-zone" style={{ flexShrink: 0, height: Math.max(zoneH, boxH), minHeight: 0, display: "flex", flexDirection: "column", gap: 10, overflow: "hidden" }}><div ref={boxWrapRef} style={{ flexShrink: 0 }}>{aiBox}</div>{notesEl}</div> : notesEl;
+          })()}
         </div>
-        <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 8, minWidth: 180, maxWidth: 320 }}>
-          <div style={{ fontFamily: FONT.mono, fontSize: 10, color: "#64748b", letterSpacing: "0.05em" }}>NEXT ▸</div>
-          <div data-testid="presenter-next" style={{ borderRadius: 8, overflow: "hidden", border: "1px solid rgba(255,255,255,0.15)", opacity: 0.85 }}>
-            {next ? <GalleryThumb slide={next} slideIdx={index + 1} total={total} branding={branding} /> : <div style={{ aspectRatio: "16/9", display: "flex", alignItems: "center", justifyContent: "center", color: "#64748b", fontFamily: FONT.mono, fontSize: 13, background: "rgba(255,255,255,0.03)", borderRadius: 8 }}>End</div>}
+        <div data-scroll-container style={{ flex: 1, display: "flex", flexDirection: "column", gap: 8, minWidth: 180, maxWidth: 320, minHeight: 0, overflowY: "auto" }}>
+          <div style={{ fontFamily: FONT.mono, fontSize: 10, color: "#64748b", letterSpacing: "0.05em" }}>NEXT ▸{nextInSlide && <span data-testid="presenter-next-story"> {nextStoryLabel}</span>}</div>
+          <div data-testid="presenter-next" style={{ flexShrink: 0, borderRadius: 8, overflow: "hidden", border: "1px solid rgba(255,255,255,0.15)", opacity: 0.85 }}>
+            {/* One key for both NEXT thumbs: no remount (shimmer) when the story ends. */}
+            {nextInSlide ? <GalleryThumb key="next" slide={current} slideIdx={index} total={total} branding={branding} story={nextStory} />
+              : next ? <GalleryThumb key="next" slide={next} slideIdx={index + 1} total={total} branding={branding} /> : <div style={{ aspectRatio: "16/9", display: "flex", alignItems: "center", justifyContent: "center", color: "#64748b", fontFamily: FONT.mono, fontSize: 13, background: "rgba(255,255,255,0.03)", borderRadius: 8 }}>End</div>}
           </div>
+          {sessionCard && <PresenterSessionCard {...sessionCard} />}
         </div>
       </div>
+      {toasts && <div data-testid="presenter-toast-layer" style={{ position: "absolute", left: 0, right: 0, bottom: toastLift, height: 0, pointerEvents: "none" }}>{toasts}</div>}
     </div>
   );
 }
 
 const GALLERY_MODULE_COLORS = ["#60a5fa","#a78bfa","#f472b6","#34d399","#f59e0b","#38bdf8","#fb7185","#818cf8","#2dd4bf","#e879f9","#fbbf24","#67e8f9"];
-function GalleryView({ lanes, currentConceptId, slideIndex, dispatch, onClose, branding }) {
+function GalleryView({ lanes, currentConceptId, slideIndex, dispatch, onClose, branding, headerExtra }) {
   const gridRef = useRef(null);
   const activeRef = useRef(null);
   const ZOOM_SIZES = [140, 180, 224, 300, 400, 560, 800];
@@ -867,6 +1507,7 @@ function GalleryView({ lanes, currentConceptId, slideIndex, dispatch, onClose, b
         <span style={{ fontFamily: FONT.mono, fontSize: 14, fontWeight: 700, color: T.accent, letterSpacing: "0.05em" }}>GALLERY</span>
         <span style={{ fontFamily: FONT.mono, fontSize: 13, color: T.textMuted }}>{allSlides.filter((s) => !s.isTitleCard).length} slides</span>
         <span style={{ marginLeft: "auto", fontFamily: FONT.mono, fontSize: 13, color: T.textDim }}>+/− zoom · drag to reorder · G or ESC to close</span>
+        {headerExtra}
         <button data-testid="gallery-close" onClick={onClose} style={{ background: "none", border: "none", color: T.textMuted, cursor: "pointer", fontSize: 18, padding: 4 }}>✕</button>
       </div>
       <div ref={gridRef} onClick={(e) => e.stopPropagation()} onWheel={(e) => e.stopPropagation()} style={{ flex: 1, overflowY: "auto", padding: "20px 32px", userSelect: dragActive ? "none" : "auto" }}>
@@ -905,12 +1546,15 @@ function GalleryView({ lanes, currentConceptId, slideIndex, dispatch, onClose, b
                 <div style={{ borderRadius: "0 0 8px 8px", border: cardBorder, borderTop: "none", boxShadow: cardShadow, background: T.bgCard, overflow: "hidden" }}
                   onMouseEnter={(e) => { if (!isCurrent && !dragSrc) { e.currentTarget.style.borderColor = T.borderLight; } }}
                   onMouseLeave={(e) => { if (!isCurrent) { e.currentTarget.style.borderColor = T.border; } }}>
-                  <GalleryThumb slide={s.slide} slideIdx={s.slideIdx} total={realSlideTotal} branding={branding} />
+                  {/* CR04: a hidden slide's thumbnail is dimmed, as the TOC strikes it through. */}
+                  <div data-hidden-overlay={s.slide?.hidden ? "1" : undefined} style={{ opacity: s.slide?.hidden ? 0.45 : 1 }}><GalleryThumb slide={s.slide} slideIdx={s.slideIdx} total={realSlideTotal} branding={branding} /></div>
                   <div style={{ padding: "6px 10px", background: isCurrent ? T.accent + "15" : T.isDark ? "rgba(255,255,255,0.04)" : "rgba(0,0,0,0.03)", display: "flex", alignItems: "center", gap: 6 }}>
                     <span title={s.isTitleCard ? "Section title card" : undefined} style={{ fontFamily: FONT.mono, fontSize: 10, color: isCurrent ? T.accent : T.textDim, fontWeight: 700 }}>{s.isTitleCard ? "🎬" : s.slideIdx + 1}</span>
                     {(() => { const oc = (s.slide.comments || []).filter((c) => c.status === "open").length; return oc > 0 ? <span style={{ width: 8, height: 8, borderRadius: 4, background: T.amber, flexShrink: 0 }} title={`${oc} comment${oc > 1 ? "s" : ""}`} /> : null; })()}
                     {s.slide?.studyNotes?.text ? <span title="Has offline study notes" data-study-marker style={{ fontSize: 11, lineHeight: 1, flexShrink: 0, filter: `drop-shadow(0 0 2px ${T.accent}80)` }}>🎓</span> : null}
                     <span style={{ fontSize: 13, color: isCurrent ? T.text : T.textMuted, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, fontFamily: FONT.body }}>{getSlideTitle(s.slide, s.slideIdx)}</span>
+                    {/* CR04: hide/unhide beside delete — same TOGGLE_SLIDE_HIDDEN as the TOC eye. */}
+                    {!s.isTitleCard && <button data-testid="gallery-hide-toggle" data-hidden={s.slide?.hidden ? "1" : "0"} onClick={(e) => { e.stopPropagation(); dispatch({ type: "TOGGLE_SLIDE_HIDDEN", id: s.itemId, index: s.slideIdx }); }} title={s.slide?.hidden ? "Hidden — click to show (excluded from presentation & counts)" : "Hide slide (excludes it from presentation & counts)"} style={{ background: "none", border: "none", cursor: "pointer", padding: "2px 4px", fontSize: 12, lineHeight: 1, borderRadius: 3, opacity: s.slide?.hidden ? 0.9 : 0.4, transition: "opacity 0.15s" }} onMouseEnter={(e) => { e.currentTarget.style.opacity = "1"; }} onMouseLeave={(e) => { e.currentTarget.style.opacity = s.slide?.hidden ? "0.9" : "0.4"; }}>{s.slide?.hidden ? "🙈" : "👁"}</button>}
                     {!s.isTitleCard && <button onClick={(e) => { e.stopPropagation(); dispatch({ type: "REMOVE_SLIDE", id: s.itemId, index: s.slideIdx }); }} title="Delete slide" style={{ background: "none", border: "none", cursor: "pointer", padding: "2px 4px", fontSize: 13, color: T.textDim, borderRadius: 3, opacity: 0.4, transition: "opacity 0.15s, color 0.15s" }} onMouseEnter={(e) => { e.currentTarget.style.opacity = "1"; e.currentTarget.style.color = "#ef4444"; }} onMouseLeave={(e) => { e.currentTarget.style.opacity = "0.4"; e.currentTarget.style.color = T.textDim; }}>✕</button>}
                   </div>
                 </div>

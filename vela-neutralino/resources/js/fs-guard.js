@@ -5,10 +5,17 @@
 // same realm as this shell and could call `Neutralino.filesystem.*` directly
 // to read or overwrite arbitrary files on the user's machine. This guard
 // wraps those methods so every path argument must resolve inside an
-// explicitly-allowed root — the user's decks folder and ~/.vela. It caps the
-// *file* blast radius; it is not a full sandbox (same-realm JS can never be
-// fully contained), but combined with the CSP and the minimal nativeAllowList
-// (no os.spawnProcess) it removes the "arbitrary file read/write" capability.
+// explicitly-allowed root — the user's decks folder and ~/.vela.
+//
+// What this guard is and is not: it wraps the client-side
+// `Neutralino.filesystem.*` object only. It is enforced in the webview's
+// JavaScript, not by the native runtime, so it is defense in depth and NOT a
+// sandbox: script that runs in the same realm can never be reliably contained
+// by it. Containment rests on the invariant that no deck value reaches a
+// script context (the deck sanitizers and the CSP). The guard, together with
+// the minimal nativeAllowList (no os.spawnProcess), reduces the file reach of
+// a mistake in shell code and of a partial bypass; do not rely on it to stop
+// same-realm script.
 //
 // Roots are registered at-source by the modules that own them
 // (config-store → ~/.vela, deck-io → the decks folder) so a root is always
