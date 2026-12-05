@@ -1,0 +1,25 @@
+# Neutralino runtime v6.10.0 — pinned per-binary SHA256
+#
+# Source: https://github.com/neutralinojs/neutralinojs/releases/tag/v6.10.0
+# Upstream ZIP digest:
+#   sha256:e633f480737f229f582d8ec6165a52d789340950aef062560702122389f08329
+#   asset: neutralinojs-v6.10.0.zip
+#
+# Provenance: the ZIP was downloaded from the release download URL over TLS.
+# The GitHub release API was not reachable, so the digest was not read from
+# its `digest` field; the repository owner compared it with the digest on
+# the release page. CI re-checks the binaries through `neu update`.
+#
+# Per-binary hashes were extracted from that ZIP (same steps as
+# scripts/pin-runtime.py).
+#
+# Format: <sha256>  <relative path under vela-neutralino/>
+# Used by scripts/verify-runtime.py to fail the build if `neu update` ever
+# produces a binary that does not match these pins.
+45adf8cb979c3ea6b1a305c2a81ab742f44170370aada0e34940b8a8ecf6f36f  bin/neutralino-linux_arm64
+c0c506806a635fe202d23e124178bf018b3f4db0f0a0411a30028e9e1c2982f9  bin/neutralino-linux_armhf
+fc55bf46b51eaadcaea589654b0b25772b5922c9a287fd4031681759f5dae69d  bin/neutralino-linux_x64
+465df1dff561716efaecc9e20e481825adf135a0e1587608928820199ce8ae9b  bin/neutralino-mac_arm64
+14edc29d1d7452724073d1221e5ea0fa1d867f37ec9fed53428063562c648668  bin/neutralino-mac_universal
+8267ce6e607da9cf2b230b3fd8f1157fa700782888740e8579c90235895de998  bin/neutralino-mac_x64
+1b3f87c0dd1b53015f8b33aae17ea2fa806cceba18afe2737b9f522438ed043d  bin/neutralino-win_x64.exe

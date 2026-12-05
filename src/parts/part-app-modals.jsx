@@ -1,6 +1,8 @@
 // © 2025-present Rui Quintino. Vela Slides — licensed under ELv2. See LICENSE.
 // ━━━ Modal Backdrop (shared) ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 function ModalBackdrop({ onClose, onEnter, extraKeys, children }) {
+  // Registered for SlidePanel's Esc check (see VELA_OPEN_CHROME in part-blocks.jsx).
+  useEffect(() => { const t = {}; VELA_OPEN_CHROME.modals.add(t); return () => { VELA_OPEN_CHROME.modals.delete(t); }; }, []);
   useEffect(() => {
     const h = (e) => {
       if (e.key === "Escape") { e.preventDefault(); onClose(); return; }
@@ -17,7 +19,7 @@ function ModalBackdrop({ onClose, onEnter, extraKeys, children }) {
     return () => window.removeEventListener("keydown", h);
   }, [onClose, onEnter, extraKeys]);
   return (
-    <div onClick={onClose} style={{ position: "fixed", inset: 0, zIndex: 10001, background: "rgba(0,0,0,0.75)", backdropFilter: "blur(8px)", display: "flex", alignItems: "center", justifyContent: "center" }}>
+    <div data-vela-modal="" onClick={onClose} style={{ position: "fixed", inset: 0, zIndex: 10001, background: "rgba(0,0,0,0.75)", backdropFilter: "blur(8px)", display: "flex", alignItems: "center", justifyContent: "center" }}>
       <div onClick={(e) => e.stopPropagation()} style={{ background: T.bgPanel, border: `1px solid ${T.border}`, borderRadius: 12, padding: "24px 28px", maxWidth: 520, width: "90vw", maxHeight: "85vh", overflowY: "auto", boxSizing: "border-box", boxShadow: "0 24px 64px rgba(0,0,0,0.5)" }}>
         {children}
       </div>
@@ -35,7 +37,7 @@ function ModalBackdrop({ onClose, onEnter, extraKeys, children }) {
 // then buildPptx() emits the OOXML+ZIP Blob. The artifact sandbox blocks blob:
 // URLs, so the bytes are base64-encoded into a data: URI for the <a download>
 // (same pattern the PDF modal uses for its own bytes).
-function PptxExportModal({ slides, branding, deckTitle, onClose }) {
+function PptxExportModal({ slides: allSlides, branding, deckTitle, onClose }) {
   const [phase, setPhase] = useState("choose"); // choose | exporting | done | error
   const [progress, setProgress] = useState(0);
   const [errorMsg, setErrorMsg] = useState("");
@@ -48,6 +50,11 @@ function PptxExportModal({ slides, branding, deckTitle, onClose }) {
   const [showBranding, setShowBranding] = useState(false);
   const showBrandingRef = useRef(showBranding);
   showBrandingRef.current = showBranding;
+  // Story slides (slide.story with 2+ images) optionally expand to one page per image.
+  const [expandStory, setExpandStory] = useState(true);
+  const storyExpanded = useMemo(() => expandStorySlides(allSlides), [allSlides]);
+  const storyPageCount = useMemo(() => storyExpanded.filter((s) => s._storyPage).length, [storyExpanded]);
+  const slides = expandStory ? storyExpanded : allSlides;
 
   const startExport = useCallback(() => {
     setPhase("exporting");
@@ -181,6 +188,23 @@ function PptxExportModal({ slides, branding, deckTitle, onClose }) {
                 }} />
               </button>
             </div>
+            {storyPageCount > 0 && <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 20, padding: "10px 12px", background: "rgba(255,255,255,0.03)", border: `1px solid ${T.border}`, borderRadius: 8 }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                <span style={{ fontFamily: FONT.body, fontSize: 13, color: T.text }}>Expand story slides</span>
+                <span style={{ fontFamily: FONT.mono, fontSize: 9, color: T.textDim }}>{"🖼"} {storyPageCount} extra image page{storyPageCount !== 1 ? "s" : ""} (one per story image)</span>
+              </div>
+              <button data-testid="pptx-export-expand-story" aria-pressed={expandStory} onClick={() => setExpandStory(b => !b)} style={{
+                width: 40, height: 22, borderRadius: 11, border: "none", cursor: "pointer",
+                background: expandStory ? T.accent : "rgba(255,255,255,0.12)",
+                position: "relative", transition: "background .2s", flexShrink: 0,
+              }}>
+                <div style={{
+                  width: 16, height: 16, borderRadius: 8, background: "#fff",
+                  position: "absolute", top: 3, left: expandStory ? 21 : 3,
+                  transition: "left .2s", boxShadow: "0 1px 3px rgba(0,0,0,0.3)",
+                }} />
+              </button>
+            </div>}
             <button data-testid="pptx-export-start" onClick={startExport} style={{
               width: "100%", padding: "10px", fontFamily: FONT.mono, fontSize: 12, fontWeight: 700,
               background: T.accent, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer",
@@ -297,10 +321,11 @@ function PptxExportModal({ slides, branding, deckTitle, onClose }) {
 
       {/* Off-screen slide renderer — one slide at a time, fixed 960×540 (16:9). */}
       {phase === "exporting" && currentSlide && (() => {
-        const displayTotal = slides.reduce((n, s) => n + (s._virtual ? 0 : 1), 0);
+        const displayTotal = slides.reduce((n, s) => n + (s._storyPage ? 0 : s._virtual ? 0 : 1), 0);
         let nonVirtualBefore = 0;
-        for (let i = 0; i < renderIdx; i++) if (!slides[i]._virtual) nonVirtualBefore++;
-        const displayIndex = currentSlide._virtual ? nonVirtualBefore - 1 : nonVirtualBefore;
+        for (let i = 0; i < renderIdx; i++) if (!(slides[i]._virtual || slides[i]._storyPage)) nonVirtualBefore++;
+        // A story page shares the number of its grid slide (the one just before it).
+        const displayIndex = (currentSlide._virtual || currentSlide._storyPage) ? nonVirtualBefore - 1 : nonVirtualBefore;
         return (
           <div style={{ position: "fixed", left: -9999, top: -9999, width: VIRTUAL_W, height: VIRTUAL_H, overflow: "hidden", zIndex: -1 }}>
             <style>{`.no-anim, .no-anim * { animation: none !important; transition: none !important; }`}</style>
@@ -559,6 +584,135 @@ function NewDeckDialog({ onClose, onSubmit }) {
   );
 }
 
+// ━━━ Session End Dialog (v13.80) ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// Sets the deck-level session { start, end } (epoch ms). Start / End are
+// "HH:MM" (input type=time); Minutes and the chips set End = Start + N.
+// The result always goes through resolveSessionTimes (-> sanitizeSession), so
+// onSet only ever gets a sanitized 2-key object. All text is code-built.
+// Props: session = the LIVE session or null (prefills the fields); stored =
+// a valid session is in the deck, also a stale one (shows Clear; default
+// !!session); lanes = for the "deck needs" pre-check; onSet(session),
+// onClear(), onClose(). The parent dispatches SET_SESSION and closes.
+// Key isolation: this dialog can open over Present / Presenter view, whose
+// shortcuts are window keydown listeners. Keys typed in the dialog stop at
+// its wrapper (React stopPropagation = native, before window listeners).
+// Keys whose target is OUTSIDE the dialog (focus fell back to the Present
+// root after a click on the padding) are stopped by a window CAPTURE trap
+// while the dialog is open. Esc closes the dialog only, never Present.
+const SESSION_CHIPS = [15, 30, 45, 60, 90];
+function SessionEndDialog({ session, stored, lanes, onSet, onClear, onClose }) {
+  const live = sanitizeSession(session);
+  const hasStored = stored === undefined ? !!live : !!stored;
+  const [openNow] = useState(() => Date.now());
+  // 1 s tick while the dialog is open: it re-renders the summary countdown
+  // (the render reads the clock). It sets only this state, so the fields the
+  // user edits and the focus do not change. Cleared on unmount.
+  const [, setNow] = useState(openNow);
+  useEffect(() => { const id = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(id); }, []);
+  const [start, setStart] = useState(() => fmtClock(live ? live.start : openNow));
+  const [end, setEnd] = useState(() => (live ? fmtClock(live.end) : ""));
+  const [minutes, setMinutes] = useState(() => (live ? String(Math.round((live.end - live.start) / 60000)) : ""));
+  const rootRef = useRef(null);
+  const endRef = useRef(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  // Base date: the start date of the live session (a session that crosses
+  // midnight keeps its date when edited), else today. A session that is all
+  // in the past moves to the next day (resolveSessionTimes with openNow).
+  const base = sessionDialogBase(live, openNow);
+  const startMs = (hhmm) => { const r = resolveSessionTimes(hhmm, hhmm, base); return r ? r.start : null; };
+  const resolved = resolveSessionTimes(start, end, base, openNow);
+  const parseMin = (v) => (/^\d{1,4}$/.test(v) && +v >= 1 && +v <= 1440 ? +v : null);
+  const endFor = (st, n) => { const s0 = startMs(st); return s0 == null || n == null ? null : fmtClock(s0 + n * 60000); };
+  const minFor = (st, en) => { const r = resolveSessionTimes(st, en, base, openNow); return r ? String(Math.round((r.end - r.start) / 60000)) : ""; };
+  const onStart = (v) => {
+    setStart(v);
+    const n = parseMin(minutes);
+    if (n != null) { const e = endFor(v, n); if (e) setEnd(e); } else setMinutes(minFor(v, end));
+  };
+  const onEnd = (v) => { setEnd(v); setMinutes(minFor(start, v)); };
+  const onMinutes = (v) => { setMinutes(v); const e = endFor(start, parseMin(v)); if (e) setEnd(e); };
+  // Set needs a valid End AND a valid Minutes field (1..1440): an invalid
+  // Minutes value (0, 1441) leaves End unchanged, so End alone is not enough.
+  const canSet = !!resolved && parseMin(minutes) != null;
+  // Fields unchanged from the live session: keep it (no day shift, no state change).
+  const set = () => { const r = resolveSessionDialogSet(start, end, base, openNow, live); if (!r || parseMin(minutes) == null) return; if (r.keep) onClose(); else onSet(r.session); };
+  // Summary: the session that Set would store (the same pure function), so
+  // unchanged fields of a live session show it as it is, also after its end.
+  const shown = canSet ? resolveSessionDialogSet(start, end, base, openNow, live) : null;
+  const shownSes = shown ? shown.session : null;
+  const needMin = Math.round(sessionEstimates(presentSequence(lanes)).total / 60);
+  const lenMin = resolved ? Math.round((resolved.end - resolved.start) / 60000) : null;
+  // Summary state of the session against now: before, during or after it.
+  const sessionWhen = (r, now) => now < r.start ? `starts in ${fmtCountdown((r.start - now) / 1000)}`
+    : now < r.end ? `${fmtCountdown((r.end - now) / 1000)} left`
+    : `ended ${fmtCountdown((now - r.end) / 1000)} ago`;
+  useEffect(() => {
+    const prev = document.activeElement;
+    endRef.current?.focus();
+    const trap = (e) => {
+      const root = rootRef.current;
+      if (root && e.target instanceof Node && root.contains(e.target)) return; // the wrapper handles it
+      e.stopImmediatePropagation();
+      if (e.key === "Escape") { e.preventDefault(); onCloseRef.current(); }
+    };
+    window.addEventListener("keydown", trap, true);
+    return () => {
+      window.removeEventListener("keydown", trap, true);
+      // Focus back to the opener when it is still on the page.
+      if (prev && prev !== document.body && prev.isConnected && typeof prev.focus === "function") prev.focus({ preventScroll: true });
+    };
+  }, []);
+  const stop = (e) => e.stopPropagation();
+  const onKeyDown = (e) => {
+    e.stopPropagation();
+    if (e.key === "Escape") { e.preventDefault(); onClose(); return; }
+    // Enter = Set; on a focused button Enter keeps its normal click.
+    if (e.key === "Enter" && !e.shiftKey && !(e.target && e.target.tagName === "BUTTON")) { e.preventDefault(); if (canSet) set(); }
+  };
+  const lbl = { fontFamily: FONT.mono, fontSize: 13, fontWeight: 600, color: T.textMuted, display: "block", marginBottom: 5 };
+  const inp = { width: "100%", padding: "8px 10px", fontSize: 15, fontFamily: FONT.mono, color: T.text, background: T.bgInput, border: `1px solid ${T.border}`, borderRadius: 8, outline: "none", boxSizing: "border-box" };
+  const curMin = parseMin(minutes);
+  return (
+    <ModalBackdrop onClose={onClose}>
+      <div ref={rootRef} data-testid="session-dialog" role="dialog" aria-modal="true" aria-label="Session end" tabIndex={-1} onKeyDown={onKeyDown} onKeyUp={stop} onKeyPress={stop} style={{ outline: "none" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 16 }}>
+          <span style={{ fontFamily: FONT.display, fontSize: 18, fontWeight: 700, color: T.text }}>{"🕒"} Session end</span>
+          <button type="button" onClick={onClose} aria-label="Close" title="Close" style={{ background: "none", border: "none", color: T.textDim, cursor: "pointer", fontSize: 18, padding: 4 }}>✕</button>
+        </div>
+        <div style={{ display: "flex", gap: 12, marginBottom: 14 }}>
+          <label style={{ flex: 1, minWidth: 0 }}><span style={lbl}>Start</span>
+            <input data-testid="session-start-input" type="time" value={start} onChange={(e) => onStart(e.target.value)} style={inp} /></label>
+          <label style={{ flex: 1, minWidth: 0 }}><span style={lbl}>End</span>
+            <input ref={endRef} data-testid="session-end-input" type="time" value={end} onChange={(e) => onEnd(e.target.value)} style={inp} /></label>
+          <label style={{ flex: 1, minWidth: 0 }}><span style={lbl}>Minutes</span>
+            <input data-testid="session-minutes-input" type="number" min={1} max={1440} step={1} value={minutes} onChange={(e) => onMinutes(e.target.value)} style={inp} /></label>
+        </div>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 14 }}>
+          {SESSION_CHIPS.map((n) => (
+            <button key={n} type="button" data-testid={`session-chip-${n}`} aria-pressed={curMin === n} onClick={() => onMinutes(String(n))}
+              style={{ padding: "6px 12px", fontSize: 13, fontFamily: FONT.mono, fontWeight: 600, color: curMin === n ? "#fff" : T.textMuted, background: curMin === n ? T.accent : T.bgInput, border: `1px solid ${curMin === n ? T.accent : T.border}`, borderRadius: 6, cursor: "pointer" }}>{n} min</button>
+          ))}
+        </div>
+        <div data-testid="session-summary" style={{ fontFamily: FONT.mono, fontSize: 13, color: canSet ? T.text : T.red, marginBottom: 6 }}>
+          {shownSes ? `${fmtClock(shownSes.start)} → ${fmtClock(shownSes.end)} (${Math.round((shownSes.end - shownSes.start) / 60000)} min) · ${sessionWhen(shownSes, Date.now())}` : "Enter a start and an end (1 min to 24 h)"}
+        </div>
+        <div data-testid="session-file-note" style={{ fontFamily: FONT.mono, fontSize: 13, color: T.textMuted, marginBottom: 6 }}>Saved in the deck file (also in exports of the deck).</div>
+        <div data-testid="session-precheck" style={{ fontFamily: FONT.mono, fontSize: 13, color: T.textMuted, marginBottom: 18 }}>
+          {`Deck needs ~${needMin} min`}{canSet ? ` · session is ${lenMin} min` : ""}
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          {hasStored && <button type="button" data-testid="session-clear" onClick={onClear} style={S.btn({ padding: "8px 14px", fontSize: 14, color: T.red, borderRadius: 6 })}>Clear</button>}
+          <span style={{ flex: 1 }} />
+          <button type="button" data-testid="session-cancel" onClick={onClose} style={S.btn({ padding: "8px 16px", fontSize: 14, color: T.textMuted, borderRadius: 6 })}>Cancel</button>
+          <button type="button" data-testid="session-set" onClick={set} disabled={!canSet}
+            style={{ padding: "8px 20px", fontSize: 14, fontFamily: FONT.body, fontWeight: 600, color: "#fff", background: T.accent, border: "none", borderRadius: 6, cursor: canSet ? "pointer" : "not-allowed", opacity: canSet ? 1 : 0.45 }}>Set</button>
+        </div>
+      </div>
+    </ModalBackdrop>
+  );
+}
+
 // ━━━ Keyboard Shortcuts Overlay ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 const _questionKey = (e) => e.key === "?";
 function ShortcutHelp({ onClose }) {
@@ -569,12 +723,23 @@ function ShortcutHelp({ onClose }) {
       ["↑ ↓", "Previous / next module"],
       ["", "Auto-crosses lane boundaries"],
       ["[", "Toggle navigator panel"],
+      ["Ctrl+E", "Search slides (again: hide navigator)"],
+      ["/", "Search slides"],
+      ["↑ ↓ Enter", "Move through / open search results"],
+      ["Esc", "Clear search, then leave the field"],
       ["G", "Toggle gallery view"],
     ]},
     { title: "Presentation", items: [
       ["F", "Toggle fullscreen"],
       ["F5", "Enter fullscreen (blocks reload)"],
+      ["Esc", "Exit fullscreen"],
       ["Ctrl+E", "Toggle slides TOC / search (fullscreen)"],
+      ["C", "Clock on slide (fullscreen)"],
+      ["T", "Pace bar (fullscreen, with a session end)"],
+      ["Del / ⌫", "Delete slide (fullscreen, with undo)"],
+      ["H", "Hide / show slide (fullscreen, with undo)"],
+      ["B / Alt+←", "Back to the slide before a TOC jump (fullscreen)"],
+      ["K", "Keep the slide of a TOC jump, close the Back bar (fullscreen)"],
       ["D", "Toggle dark / light theme"],
       ["+ / −", "Scale font up / down"],
       ["0", "Reset font scale"],
@@ -593,6 +758,7 @@ function ShortcutHelp({ onClose }) {
     { title: "AI Tools", items: [
       ["Shift+I", "Quick improve slide via Vera"],
       ["E", "Quick edit slide by prompt"],
+      ["E", "AI edit slide (Present / Presenter)"],
       ["N", "New slide by prompt"],
       ["1 – 4", "Apply variant (preview stays open)"],
       ["0", "Back to original"],
@@ -742,13 +908,13 @@ function CostBadge() {
 
 function AgentStatusChip() {
   const [, rerender] = useReducer((x) => x + 1, 0);
-  const [info, setInfo] = useState(() => (typeof window !== "undefined" ? window.__velaAgentInfo : null));
+  const [info, setInfo] = useState(() => velaHostValue("__velaAgentInfo", "object") || null);
   const [trustState, setTrustState] = useState("unknown");
   const [showSettings, setShowSettings] = useState(false);
 
   useEffect(() => {
     function onUpdate() {
-      setInfo(window.__velaAgentInfo || null);
+      setInfo(velaHostValue("__velaAgentInfo", "object") || null);
       rerender();
     }
     window.addEventListener("vela-agent-update", onUpdate);
@@ -802,7 +968,7 @@ function AgentStatusChip() {
 }
 
 function AgentSettingsDialog({ onClose }) {
-  const [info, setInfo] = useState(() => (typeof window !== "undefined" ? window.__velaAgentInfo : null));
+  const [info, setInfo] = useState(() => velaHostValue("__velaAgentInfo", "object") || null);
   const [trusted, setTrusted] = useState([]);
   const [busy, setBusy] = useState(false);
   const [scanning, setScanning] = useState(false);
@@ -817,7 +983,7 @@ function AgentSettingsDialog({ onClose }) {
     catch {}
     finally {
       setScanning(false);
-      if (typeof window !== "undefined") setInfo(window.__velaAgentInfo || null);
+      if (typeof window !== "undefined") setInfo(velaHostValue("__velaAgentInfo", "object") || null);
     }
   }
 
@@ -830,7 +996,7 @@ function AgentSettingsDialog({ onClose }) {
   useEffect(() => { loadTrusted(); }, []);
 
   useEffect(() => {
-    function onUpdate() { setInfo(window.__velaAgentInfo || null); }
+    function onUpdate() { setInfo(velaHostValue("__velaAgentInfo", "object") || null); }
     window.addEventListener("vela-agent-update", onUpdate);
     return () => window.removeEventListener("vela-agent-update", onUpdate);
   }, []);
