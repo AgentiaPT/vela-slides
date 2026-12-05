@@ -9,7 +9,7 @@ that symbol in the named part for the line. No line numbers here — they rot.
 
 ### part-imports.jsx
 - (untitled): __DEBUG dbg VELA_LOCAL_MODE VELA_CHANNEL_PORT VELA_CHANNEL_TOKEN VELA_PRESENTATION_MODE
-- AI Capability Detection: velaAIAvailable VELA_AI_UNAVAILABLE_MSG velaIsArtifactMode useAIAvailable velaClipboard velaClipboardWriteSlide velaClipboardReadSlide velaClipboardWriteSlides velaClipboardReadSlides VELA_VERSION VELA_CHANGELOG
+- AI Capability Detection: velaHostValue velaAIAvailable VELA_AI_UNAVAILABLE_MSG velaIsArtifactMode useAIAvailable velaClipboard velaClipboardWriteSlide velaClipboardReadSlide velaClipboardWriteSlides velaClipboardReadSlides VELA_VERSION VELA_CHANGELOG
 - Session Cost Tracker: VELA_PRICING velaSessionStats MASTER_KEY MOD_PREFIX uid
 - Startup Patch System: STARTUP_PATCH VELA_TEST_STARTUP_PATCH levenshtein extractSlideText applyStartupPatch
 - Distributed Storage: dirty tracking: _dirtyMods _deletedMods _loadedMods _autoEditItemId _fullRewrite now
@@ -139,6 +139,7 @@ that symbol in the named part for the line. No line numbers here — they rot.
 - WP5b: story steps by wheel and swipe, Preview, phone layout, large images: _wp5bFsEl _wp5bWheel _wp5bState _wp5bWheelStep _wp5bTouch _wp5bSwipe _wp5bSwipeStep _wp5bHold _wp5bPhone _wp5bInside _wp5bOverlap _wp5bBox _wp5bBig _wp5bLayerImg _tbEl _tbButtons _tbOneRow _tbAtWidth _pdSel _pdOnSlide _pdSame _pdPrepare _pdEnterPresent _pdJump _seEq _seLoneSurrogate _seH _seT _sePick _psnInput _psnRows _psnSelIdx _psnCount _psnPrepare _psnOpen _esInput _esRows _esSelIdx _esCount _esTreeShown _esFocused _esPast _esType _esPress _esClear _esShowToc _esStart _esEnd
 - Editor search: amber outline on the matched block (flashBlock): _esfFlashed _esfPrep _esfOpen
 - Session end (v13.80): sanitizer, pace math, deck ingress: _SS_T0 _ssEq _ssNoNaN _ssSeq _ssSes
+- Host flags (v13.91): typed reads, real DOM: _hfWithSvg
 - Session end: Present-side UI (v13.80, P2): _sesUiRoot _sesUiPresent _sesUiLeave _sesUiSet _sesUiOpenPresenter _sesUiNeedHooks
 - Session end: editor toolbar, dialog, live ingress, bar geometry (v13.80, P3): _sesTbBtn _sesTbIs _sesTbDesc _sesTbOpen _sesSecs _sesShape _sesRgb _sesImport
 - Session end: review fixes (v13.80): _sesSig _sesWheel _sesSwipe
@@ -341,7 +342,7 @@ add_lane add_item batch_add_items remove_item remove_lane rename_item rename_lan
 
 ## Navigability debt (WARN — candidates for banners or splits)
 
-- part-imports.jsx: 929-line unbannered stretch after line 528
+- part-imports.jsx: 935-line unbannered stretch after line 555
 - part-blocks.jsx: 828-line unbannered stretch after line 1422
 - part-canvas.jsx: 688-line unbannered stretch after line 153
 - part-canvas.jsx: 358-line unbannered stretch after line 856
@@ -355,7 +356,7 @@ add_lane add_item batch_add_items remove_item remove_lane rename_item rename_lan
 - part-uitest2.jsx: 858-line unbannered stretch after line 2376
 - part-uitest2.jsx: 376-line unbannered stretch after line 4162
 - part-uitest2.jsx: 1160-line unbannered stretch after line 4538
-- part-uitest2.jsx: 1049-line unbannered stretch after line 7133
+- part-uitest2.jsx: 1049-line unbannered stretch after line 7198
 - part-demo.jsx: 407-line unbannered stretch after line 510
 - part-demo.jsx: 373-line unbannered stretch after line 917
 - part-pdf.jsx: 414-line unbannered stretch after line 582
@@ -363,4 +364,4 @@ add_lane add_item batch_add_items remove_item remove_lane rename_item rename_lan
 - part-pdf-vector.jsx: 490-line unbannered stretch after line 459
 - part-pdf-vector.jsx: 551-line unbannered stretch after line 1214
 - part-pptx.jsx: no level-1 banners (1191 lines)
-- part-app.jsx: 358-line unbannered stretch after line 1076
+- part-app.jsx: 358-line unbannered stretch after line 1078

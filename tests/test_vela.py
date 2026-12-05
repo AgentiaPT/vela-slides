@@ -115,6 +115,7 @@ NODE_LIFEBOAT_SUITES = [
     ("tests/test_deck_id_stable.cjs",     "Deck open keeps lane/module ids + timestamps (meridian CR01)"),
     ("tests/test_ai_cancel_owner.cjs",    "AI-op cancel owner-token aiWork clearing (timing + Alternatives)"),
     ("tests/test_ai_slide_selection.cjs", "AI slide adder selection race (atomic SELECT + stale-deck isolation)"),
+    ("tests/test_host_flags.cjs",         "Host flags are read by exact type (never a DOM object)"),
 ]
 
 def prefetch_node_suites():

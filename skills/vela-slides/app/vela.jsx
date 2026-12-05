@@ -27,13 +27,39 @@ const VELA_PRESENTATION_MODE = false; // overridden to true for read-only viewer
 // Centralized flag: true when an AI backend is reachable (artifact proxy or channel).
 // In local mode the channel port must be configured; in artifact mode we optimistically
 // assume the Anthropic proxy is available (Claude.ai injects it).
+//
+// SECURITY (host flags): every host-published `window.__vela*` value is read
+// through velaHostValue, which returns the value only when it has the exact
+// expected type and is not a DOM object. The page's global object can resolve
+// a name to something the host never assigned, so presence or truthiness of a
+// global is not proof that a trusted shell or harness set it. Fail closed:
+// anything else reads as "not set". Do not add a direct `window.__vela*` read.
+function velaHostValue(name, kind) {
+  if (typeof window === "undefined") return undefined;
+  let v;
+  try { v = window[name]; } catch (_) { return undefined; }
+  if (v == null) return undefined;
+  if (kind === "boolean") return typeof v === "boolean" ? v : undefined;
+  if (kind === "string") return typeof v === "string" ? v : undefined;
+  try {
+    if (typeof Node === "function" && v instanceof Node) return undefined;
+    if (kind === "function") return typeof v === "function" ? v : undefined;
+    if (kind === "object") {
+      if (typeof v !== "object") return undefined;
+      const proto = Object.getPrototypeOf(v);
+      return (proto === Object.prototype || proto === null) ? v : undefined;
+    }
+  } catch (_) {}
+  return undefined;
+}
 const velaAIAvailable = () => {
   if (typeof window !== "undefined" && typeof document !== "undefined" &&
       document.documentElement.dataset.velaDemoRunning === "true" &&
       typeof window.__velaDemoAI?.nextStep === "function") return true;
   // Neutralino desktop runtime: the shell installs a CLI-backed sender;
   // AI availability follows whether that probe succeeded.
-  if (typeof window !== "undefined" && window.__velaAgentReady != null) return !!window.__velaAgentReady;
+  const agentReady = velaHostValue("__velaAgentReady", "boolean");
+  if (agentReady !== undefined) return agentReady;
   return VELA_LOCAL_MODE ? !!VELA_CHANNEL_PORT : (typeof window !== "undefined" && window.self !== window.top);
 };
 const VELA_AI_UNAVAILABLE_MSG = "AI features not enabled — no API channel detected";
@@ -43,7 +69,7 @@ const VELA_AI_UNAVAILABLE_MSG = "AI features not enabled — no API channel dete
 // artifact proxy, so token/cost stats are meaningless there and are hidden. (CR)
 const velaIsArtifactMode = () => {
   if (typeof window === "undefined") return false;
-  if (window.__velaAgentReady != null || window.__velaAgentInfo != null) return false; // Neutralino desktop
+  if (velaHostValue("__velaAgentReady", "boolean") !== undefined || velaHostValue("__velaAgentInfo", "object")) return false; // Neutralino desktop
   if (VELA_LOCAL_MODE) return false; // serve.py local preview
   return window.self !== window.top; // Claude.ai renders artifacts inside an iframe
 };
@@ -138,8 +164,9 @@ const velaClipboardReadSlides = async () => {
   return [];
 };
 
-const VELA_VERSION = "13.90";
+const VELA_VERSION = "13.91";
 const VELA_CHANGELOG = [
+  { v: "13.91", d: ["Security (hardening, low): host-published state flags are now read by exact type through one shared helper, so page content cannot stand in for a host signal.", "Deck SVG: element ids in the app's reserved name space are dropped; other ids and their references stay.", "Regression tests added."] },
   { v: "13.90", d: ["Search: finds the visible text inside SVG blocks.", "Editor search: results sort by relevance (title and headings weigh more, then hit count).", "Search: several words find a slide that has all of them, in any block; \"quotes\" search an exact phrase.", "Present: the mouse wheel moves on from a section with no slides, and skips what the arrow keys skip."] },
   { v: "13.89", d: ["Dev: headless UI test battery runs about 2.5x faster (compressed page timers, same tests).", "Dev: security tests and waits on real file or image work keep real time.", "Dev: weekly real-time battery run in CI as a safety net.", "Dev: top-bar fit tests check each measured level edge instead of a full width sweep (faster, stricter)."] },
   { v: "13.88", d: ["Present: the Back / Keep here bar now sits above the branding footer, a bottom-left logo and the clock."] },
@@ -1049,6 +1076,11 @@ function sanitizeSvgMarkup(raw) {
             // Both spellings, as for data-* above.
             const chromeAttr = /^(?:class|role|tabindex|autofocus|aria-.*)$/;
             if (chromeAttr.test(name) || chromeAttr.test((a.localName || "").toLowerCase())) { child.removeAttribute(a.name); continue; }
+            // Reserved host namespace (second layer; velaHostValue is the primary
+            // control): the app's own `__vela` global names are never a diagram
+            // reference, so an id there is dropped. Every other id stays, so
+            // url(#id) / href="#id" references keep working.
+            if ((name === "id" || (a.localName || "").toLowerCase() === "id") && /^__vela/i.test(a.value)) { child.removeAttribute(a.name); continue; }
             // src/srcset never appear on legitimate SVG elements (SVG uses href/
             // xlink:href), so they survive the SVG parse inert — but the sanitized
             // string is later parsed in an HTML context (dangerouslySetInnerHTML into a
@@ -1334,7 +1366,8 @@ function scrubPaintFields(obj) {
 // so `concat.py --release` removes the gate and its callers together and the
 // release bundle carries no reference to the test-mode flag at all. (v13.25)
 function velaTestSurfaceEnabled() {
-  return !!(VELA_LOCAL_MODE || (typeof window !== "undefined" && window.__velaTestMode));
+  // window.__velaTestMode — read through velaHostValue: only a real `true` opts in.
+  return !!(VELA_LOCAL_MODE || velaHostValue("__velaTestMode", "boolean") === true);
 }
 // VELA:DEV-ONLY:END
 
@@ -7306,7 +7339,7 @@ async function callClaudeAPIActive(sysPrompt, messages, { temperature = 0, maxTo
     });
     velaSessionStats.add({
       type: _callType, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_create_tokens: 0,
-      model: window.__velaAgentActive || "cli-agent", tool_calls: 0,
+      model: velaHostValue("__velaAgentActive", "string") || "cli-agent", tool_calls: 0,
       duration_ms: Math.round(performance.now() - t0), stop_reason: "cli",
     });
     return text || "";
@@ -14967,7 +15000,7 @@ function VelaBatteryTest() {
 // and the hook-dependent tests fail loudly rather than silently passing.
 let _hooks = () => ({});
 // VELA:DEV-ONLY:BEGIN
-_hooks = () => (typeof window !== "undefined" && window.__velaTestHooks) || {};
+_hooks = () => velaHostValue("__velaTestHooks", "object") || {};
 // VELA:DEV-ONLY:END
 
 // ── Test Primitives ──────────────────────────────────────────────────
@@ -14983,7 +15016,7 @@ const _wait = (ms) => new Promise((r) => setTimeout(r, ms));
 let _realSetTimeout = () => setTimeout;
 let _setTimeScaleOverride = () => {};
 // VELA:DEV-ONLY:BEGIN
-_realSetTimeout = () => (typeof window !== "undefined" && window.__velaRealSetTimeout) || setTimeout;
+_realSetTimeout = () => velaHostValue("__velaRealSetTimeout", "function") || setTimeout;
 // Speed-up factor the harness shim reads live (1 = real time; null = harness default).
 _setTimeScaleOverride = (v) => { if (typeof window !== "undefined") window.__velaTimeScaleOverride = v; };
 // VELA:DEV-ONLY:END
@@ -23249,6 +23282,71 @@ uiSuite("session-sanitizer", [
     if (s2.session !== null) throw new Error("null did not clear");
   }},
 ]);
+
+// ━━━ Host flags (v13.91): typed reads, real DOM ━━━━━━━━━━━━━━━━━━━━
+// SECURITY: a host-published window value counts only when it has the exact
+// expected type. This suite puts SVG elements into the real document, WITHOUT
+// the sanitizer so the read layer is tested alone, and checks that page content
+// cannot stand in for a host flag. Names the host already set are skipped: a
+// real property wins the lookup. An empty own property (left by an earlier
+// suite's save/restore) also wins it, so it is removed for the test and put
+// back after. HF4 covers the sanitizer layer.
+const _hfWithSvg = async (names, fn) => {
+  const free = names.filter((n) => window[n] == null);
+  const parked = free.filter((n) => Object.prototype.hasOwnProperty.call(window, n)).map((n) => [n, window[n]]);
+  for (const [n] of parked) delete window[n];
+  const host = document.createElement("div");
+  host.style.cssText = "position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden";
+  host.innerHTML = `<svg viewBox="0 0 10 10">${free.map((n) => `<rect id="${n}" width="1" height="1"/>`).join("")}</svg>`;
+  document.body.appendChild(host);
+  try {
+    // Not blind: the page lookup must really resolve to the inserted element.
+    for (const n of free) if (!(window[n] instanceof Element)) throw new Error(`precondition: ${n} did not resolve to the element`);
+    return await fn(free);
+  } finally { host.remove(); for (const [n, v] of parked) window[n] = v; }
+};
+uiSuite("host-flag-types", [
+  { name: "HF1: velaHostValue accepts only the exact type, never a DOM object", fn: async () => {
+    const k = "__velaHfProbe";
+    try {
+      const cases = [[true, "boolean", true], [false, "boolean", true], [1, "boolean", false], ["true", "boolean", false],
+        [{}, "boolean", false], [{ a: 1 }, "object", true], [[], "object", false], [document.body, "object", false],
+        [document.body, "boolean", false], [document.getElementsByTagName("div"), "object", false],
+        [() => 1, "function", true], [document.body, "function", false], ["m", "string", true], [{}, "string", false]];
+      for (const [v, kind, want] of cases) {
+        window[k] = v;
+        const got = velaHostValue(k, kind);
+        if (want ? got !== v : got !== undefined) throw new Error(`${kind} read of ${Object.prototype.toString.call(v)} gave ${String(got)}`);
+      }
+    } finally { delete window[k]; }
+    if (velaHostValue("__velaHfMissing", "boolean") !== undefined) throw new Error("a missing name must read as not set");
+  }},
+  { name: "HF2: deck SVG in the document does not change the AI or host gates", fn: async () => {
+    const before = { ai: velaAIAvailable(), artifact: velaIsArtifactMode() };
+    await _hfWithSvg(["__velaAgentReady", "__velaAgentInfo"], async (free) => {
+      for (const n of free) {
+        if (velaHostValue(n, "boolean") !== undefined || velaHostValue(n, "object") !== undefined) throw new Error(`${n} was read from page content`);
+      }
+      if (velaAIAvailable() !== before.ai) throw new Error("AI gate changed");
+      if (velaIsArtifactMode() !== before.artifact) throw new Error("artifact-mode gate changed");
+    });
+  }},
+  { name: "HF3: deck SVG does not supply save state, agent label or callable hooks", fn: async () => {
+    const pairs = [["__velaSaveState", "object"], ["__velaSaveState", "boolean"], ["__velaAgentActive", "string"],
+      ["__velaForceSave", "function"], ["__velaSendDeckUpdate", "function"], ["__velaTestMode", "boolean"]];
+    await _hfWithSvg([...new Set(pairs.map((p) => p[0]))], async (free) => {
+      for (const [n, kind] of pairs) {
+        if (free.includes(n) && velaHostValue(n, kind) !== undefined) throw new Error(`${n} (${kind}) was read from page content`);
+      }
+    });
+  }},
+  { name: "HF4: sanitizer drops ids in the reserved host namespace and keeps other ids", fn: async () => {
+    const out = sanitizeSvgMarkup('<defs><linearGradient id="g1"><stop offset="0" stop-color="#f00"/></linearGradient></defs><rect id="__velaAgentReady" fill="url(#g1)" width="1" height="1"/><g ID="__VelaTestMode"><rect width="1" height="1"/></g>');
+    if (/id="__vela/i.test(out)) throw new Error("reserved id survived: " + out);
+    if (!/id="g1"/.test(out) || !/url\(#g1\)/.test(out) || (out.match(/<rect/g) || []).length !== 2) throw new Error("normal id, reference or element lost: " + out);
+  }},
+]);
+
 
 uiSuite("session-pace-math", [
   { name: "SP1: verdict thresholds at delta 61 / 60 / -60 / -61 / -180 / -181", fn: async () => {
@@ -33353,13 +33451,13 @@ function CostBadge() {
 
 function AgentStatusChip() {
   const [, rerender] = useReducer((x) => x + 1, 0);
-  const [info, setInfo] = useState(() => (typeof window !== "undefined" ? window.__velaAgentInfo : null));
+  const [info, setInfo] = useState(() => velaHostValue("__velaAgentInfo", "object") || null);
   const [trustState, setTrustState] = useState("unknown");
   const [showSettings, setShowSettings] = useState(false);
 
   useEffect(() => {
     function onUpdate() {
-      setInfo(window.__velaAgentInfo || null);
+      setInfo(velaHostValue("__velaAgentInfo", "object") || null);
       rerender();
     }
     window.addEventListener("vela-agent-update", onUpdate);
@@ -33413,7 +33511,7 @@ function AgentStatusChip() {
 }
 
 function AgentSettingsDialog({ onClose }) {
-  const [info, setInfo] = useState(() => (typeof window !== "undefined" ? window.__velaAgentInfo : null));
+  const [info, setInfo] = useState(() => velaHostValue("__velaAgentInfo", "object") || null);
   const [trusted, setTrusted] = useState([]);
   const [busy, setBusy] = useState(false);
   const [scanning, setScanning] = useState(false);
@@ -33428,7 +33526,7 @@ function AgentSettingsDialog({ onClose }) {
     catch {}
     finally {
       setScanning(false);
-      if (typeof window !== "undefined") setInfo(window.__velaAgentInfo || null);
+      if (typeof window !== "undefined") setInfo(velaHostValue("__velaAgentInfo", "object") || null);
     }
   }
 
@@ -33441,7 +33539,7 @@ function AgentSettingsDialog({ onClose }) {
   useEffect(() => { loadTrusted(); }, []);
 
   useEffect(() => {
-    function onUpdate() { setInfo(window.__velaAgentInfo || null); }
+    function onUpdate() { setInfo(velaHostValue("__velaAgentInfo", "object") || null); }
     window.addEventListener("vela-agent-update", onUpdate);
     return () => window.removeEventListener("vela-agent-update", onUpdate);
   }, []);
@@ -33788,7 +33886,7 @@ export default function App() {
   flushLocalStateRef.current = (request, allowIncoming = false) => {
     if (!loaded.current || demoSaveLocked() || (!allowIncoming && _localSyncIncoming.current)) return false;
     const source = request ? stateForPostDemoFlush(request) : _localSyncState.current;
-    if (!source || !window.__velaSendDeckUpdate) return false;
+    if (!source || !velaHostValue("__velaSendDeckUpdate", "function")) return false;
     const save = extractSave(source);
     // Never let an empty or transient deck overwrite the local source file.
     const totalSlides = (save.lanes || []).reduce((n, l) => n + (l.items || []).reduce((m, i) => m + (i.slides?.length || 0), 0), 0);
@@ -33883,7 +33981,7 @@ export default function App() {
   // a failed/stalled file write is NEVER silent (the reported Windows bug). Null
   // outside the desktop shell (artifact / serve.py never emit) → pill hidden.
   const [saveStatus, setSaveStatus] = useState(() => {
-    try { return (typeof window !== "undefined" && window.__velaSaveState) || null; } catch { return null; }
+    return velaHostValue("__velaSaveState", "object") || null;
   });
   const [saveFailToast, setSaveFailToast] = useState(false);
   const saveFailToastTimer = useRef(null);
@@ -34212,9 +34310,11 @@ export default function App() {
   // writable global that can push arbitrary UI state.
   useEffect(() => {
     if (typeof window === "undefined") return;
-    if (!(VELA_LOCAL_MODE || window.__velaSaveState != null)) return;
+    // Opt-in is a host-set status object or the harness's boolean seed only.
+    const published = velaHostValue("__velaSaveState", "object");
+    if (!(VELA_LOCAL_MODE || published || velaHostValue("__velaSaveState", "boolean") !== undefined)) return;
     window.__velaOnSaveStatus = (s) => setSaveStatus(s || null);
-    if (window.__velaSaveState) setSaveStatus(window.__velaSaveState);
+    if (published) setSaveStatus(published);
     return () => { if (window.__velaOnSaveStatus) window.__velaOnSaveStatus = null; };
   }, []);
 
@@ -34828,7 +34928,7 @@ export default function App() {
         {/* The desktop shell hands us {state, at, name} — a basename only, never an absolute path. */}
         <div style={{ fontSize: 12, color: T.textMuted }}>Vela couldn't write to {saveStatus && saveStatus.name ? <span style={{ fontFamily: FONT.mono }}>{saveStatus.name}</span> : "your file"}. Your work is safe in the app.</div>
         <div style={{ display: "flex", gap: 8, marginTop: 2 }}>
-          <button data-testid="save-failed-toast-retry" onClick={() => { try { if (window.__velaForceSave) window.__velaForceSave(); } catch {} setSaveFailToast(false); }} style={{ padding: "4px 12px", background: T.red, color: "#fff", border: "none", borderRadius: 5, fontFamily: FONT.mono, fontSize: 12, fontWeight: 700, cursor: "pointer" }}>Retry</button>
+          <button data-testid="save-failed-toast-retry" onClick={() => { try { velaHostValue("__velaForceSave", "function")?.(); } catch {} setSaveFailToast(false); }} style={{ padding: "4px 12px", background: T.red, color: "#fff", border: "none", borderRadius: 5, fontFamily: FONT.mono, fontSize: 12, fontWeight: 700, cursor: "pointer" }}>Retry</button>
         </div>
       </div>}
 
@@ -34854,7 +34954,7 @@ export default function App() {
           if (st === "unverified") return <span data-testid="save-status-pill" data-save-state="unverified" title={`Written to${forFile}, but Vela couldn't read it back to confirm. Keep a backup if this persists.`} style={{ ...base, color: T.amber, background: T.amber + "18", cursor: "default" }}>{"✓?"} Saved (unverified)</span>;
           if (st === "reconnecting") return <span data-testid="save-status-pill" data-save-state="reconnecting" title="Lost the connection to your file — reconnecting. Restart Vela if this persists." style={{ ...base, color: T.amber, background: T.amber + "18", cursor: "default" }}>{"◍"} Reconnecting…</span>;
           // failed
-          return <span data-testid="save-status-pill" data-save-state="failed" role="button" onClick={() => { try { if (window.__velaForceSave) window.__velaForceSave(); } catch {} }} title={`Vela couldn't write to${forFile} — click to retry`} style={{ ...base, color: T.red, background: T.red + "18", cursor: "pointer" }}><span style={{ fontFamily: FONT.mono, fontSize: 9, color: T.red }}>●</span> <span data-testid="save-status-retry">Couldn't save — Retry</span></span>;
+          return <span data-testid="save-status-pill" data-save-state="failed" role="button" onClick={() => { try { velaHostValue("__velaForceSave", "function")?.(); } catch {} }} title={`Vela couldn't write to${forFile} — click to retry`} style={{ ...base, color: T.red, background: T.red + "18", cursor: "pointer" }}><span style={{ fontFamily: FONT.mono, fontSize: 9, color: T.red }}>●</span> <span data-testid="save-status-retry">Couldn't save — Retry</span></span>;
         })()}
         {editingTitle ? (
           <input autoFocus value={titleDraft} onChange={(e) => setTitleDraft(e.target.value)}
