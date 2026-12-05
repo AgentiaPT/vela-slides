@@ -147,7 +147,7 @@ test('dev build keeps the test hooks behind a runtime gate', () => {
 });
 
 test('release build keeps the save-status channel gated', () => {
-  assert(release.includes('if (!(VELA_LOCAL_MODE || window.__velaSaveState != null)) return;'),
+  assert(release.includes('if (!(VELA_LOCAL_MODE || published || velaHostValue("__velaSaveState", "boolean") !== undefined)) return;'),
     'save-status channel is not gated in the release build');
 });
 

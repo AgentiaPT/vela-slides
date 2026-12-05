@@ -83,7 +83,7 @@ Download the matching binary from the **[latest release](https://github.com/Agen
 | macOS universal | `vela-desktop-v*-mac_universal.zip` |
 | Windows x64 | `vela-desktop-v*-win_x64.zip` |
 
-Unzip, then launch the `vela-*` binary alongside the bundled `resources.neu`. On first AI action per deck, the shell prompts for consent and stores trust under `<deck-folder>/.vela/trust.json`. Windows builds rely on the system [WebView2 runtime](https://developer.microsoft.com/microsoft-edge/webview2/) (shipped on Windows 10 1809+ and Windows 11).
+Unzip, then launch the `vela-*` binary (keep the `extensions/` folder next to it). Release builds embed the app resources in the binary; there is no separate `resources.neu`. On first AI action per deck, the shell prompts for consent and stores trust under `<deck-folder>/.vela/trust.json`. Windows builds rely on the system [WebView2 runtime](https://developer.microsoft.com/microsoft-edge/webview2/) (shipped on Windows 10 1809+ and Windows 11).
 
 > Desktop builds are **unsigned preview binaries** — macOS Gatekeeper and Windows SmartScreen will warn on first launch. Source and build scripts: [`vela-neutralino/`](vela-neutralino/).
 
