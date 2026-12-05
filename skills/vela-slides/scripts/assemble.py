@@ -14,6 +14,27 @@ Injects the deck into the prebuilt skills/vela-slides/app/vela.jsx monolith.
 
 import sys, json, os, re
 
+# ── Terminal-output funnel ──────────────────────────────────────────────
+# COMPLETE MEDIATION: every human-readable byte this script writes leaves
+# through emit(), which applies the canonical encoder in _safe_term.py (read
+# that module's header for the threat and the policy). Encoding at the SINK
+# rather than at each call site is what makes the mediation total: a new print
+# site cannot be added without either routing through emit() or failing the
+# lint gate (tools/vela-dev/scripts/lint.py, check_terminal_sink_gate).
+#
+# NOT applied to file writes, and never to deck data on its way back into a
+# deck — `deck extract-text` → `patch-text` is a round-trip edit that must stay
+# lossless, so the encoder belongs on the display path only.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _safe_term import term_text  # noqa: E402
+
+_write = print  # the only builtin-print reference; everything else uses emit()
+
+
+def emit(*parts, **kwargs):
+    """Write to the terminal with deck-supplied control sequences neutralized."""
+    _write(*(term_text(p) if isinstance(p, str) else p for p in parts), **kwargs)
+
 SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEMPLATE = os.path.join(SKILL_DIR, "app", "vela.jsx")
 
@@ -48,14 +69,27 @@ def escape_for_script_context(json_str):
     )
 
 
-def safe_minify(jsx_text):
-    """JSX-safe minification: strip comments, blanks, changelog. Never breaks ASI."""
-    # Phase 1: nuke multi-line const blocks (VELA_CHANGELOG) in one regex pass
+def safe_minify(template_text):
+    """JSX-safe minification: strip comments, blanks, changelog. Never breaks ASI.
+
+    SECURITY CONTRACT — call this on the RAW TEMPLATE ONLY, never on assembled
+    output. Every transform here rewrites trusted application source. Once deck
+    JSON has been injected the buffer holds untrusted bytes, and a pattern run
+    over that mixed buffer can be re-anchored by deck-chosen content, letting
+    deck data delete or rewrite trusted source. assemble() enforces the ordering;
+    verify_injection_integrity() is the fail-closed backstop if it ever regresses.
+    """
+    # Phase 1: nuke multi-line const blocks (VELA_CHANGELOG) in one regex pass.
+    # Anchored to start-of-line (MULTILINE): the declaration always sits at
+    # column 0 in the template, while injected deck JSON is always mid-line and
+    # can carry no real newline (json.dumps escapes them). The anchor is defence
+    # in depth — it denies the marker-forgery primitive even if the ordering
+    # guarantee above is ever broken.
     text = re.sub(
-        r'const VELA_CHANGELOG = \[.*?\];',
+        r'^const VELA_CHANGELOG = \[.*?\];',
         'const VELA_CHANGELOG = [];',
-        jsx_text,
-        flags=re.DOTALL
+        template_text,
+        flags=re.DOTALL | re.MULTILINE
     )
     # Phase 2: line-by-line strip
     out = []
@@ -69,6 +103,22 @@ def safe_minify(jsx_text):
             continue
         out.append(line)
     return '\n'.join(out)
+
+
+MARKER = "const STARTUP_PATCH = null;"
+
+
+def verify_injection_integrity(assembled, template, injected):
+    """Fail-closed gate: the deck may occupy the marker slot and nothing else.
+
+    Recomputes the only legal output from the trusted template and the single
+    injected value, and compares it to the bytes we are about to write. Any step
+    that runs after injection and rewrites trusted source — a minifier, a
+    patcher, a future post-processing pass whose pattern a hostile deck can
+    re-anchor — fails this check instead of shipping a silently corrupted
+    artifact. Invariant: attacker bytes never change template bytes.
+    """
+    return assembled == template.replace(MARKER, injected, 1)
 
 
 def slugify(text):
@@ -98,7 +148,7 @@ def assemble(deck_json_path, output_path=None, minify=False):
         }
 
     if 'lanes' not in deck:
-        print("ERROR: JSON must have 'lanes' or 'slides'", file=sys.stderr)
+        emit("ERROR: JSON must have 'lanes' or 'slides'", file=sys.stderr)
         sys.exit(1)
 
     deck_json_str = json.dumps(deck, ensure_ascii=False, separators=(',', ':'))
@@ -108,12 +158,18 @@ def assemble(deck_json_path, output_path=None, minify=False):
     with open(TEMPLATE, 'r', encoding="utf-8") as f:
         template = f.read()
 
-    marker = "const STARTUP_PATCH = null;"
-    if marker not in template:
-        print(f"ERROR: Marker not found in template. Was the app modified incorrectly?", file=sys.stderr)
+    # Step 2b: transform the TEMPLATE, then inject. Order is a security control,
+    # not a style choice — see safe_minify()'s contract. Injection must be the
+    # last operation that touches the output buffer.
+    if minify:
+        template = safe_minify(template)
+
+    if MARKER not in template:
+        emit(f"ERROR: Marker not found in template. Was the app modified incorrectly?", file=sys.stderr)
         sys.exit(1)
 
-    assembled = template.replace(marker, f"const STARTUP_PATCH = {deck_json_str};", 1)
+    injected = f"const STARTUP_PATCH = {deck_json_str};"
+    assembled = template.replace(MARKER, injected, 1)
 
     # Step 3: determine output path
     if not output_path:
@@ -121,8 +177,11 @@ def assemble(deck_json_path, output_path=None, minify=False):
         output_dir = os.environ.get("VELA_OUTPUT_DIR", os.getcwd())
         output_path = os.path.join(output_dir, f"{slug}.jsx")
 
-    if minify:
-        assembled = safe_minify(assembled)
+    # Fail closed before anything reaches disk.
+    if not verify_injection_integrity(assembled, template, injected):
+        emit("ERROR: assembled output failed the injection-integrity check — refusing to write.",
+             file=sys.stderr)
+        sys.exit(1)
 
     out_dir = os.path.dirname(output_path)
     if out_dir:
@@ -143,14 +202,14 @@ def assemble(deck_json_path, output_path=None, minify=False):
         for slide in item.get('slides', [])
     )
 
-    print(f"✅ Assembled: {output_path}")
-    print(f"   Slides: {total_slides} | Duration: {total_duration//60}m {total_duration%60}s | Size: {os.path.getsize(output_path)//1024}KB")
+    emit(f"✅ Assembled: {output_path}")
+    emit(f"   Slides: {total_slides} | Duration: {total_duration//60}m {total_duration%60}s | Size: {os.path.getsize(output_path)//1024}KB")
     return output_path
 
 
 if __name__ == "__main__":
     if '--help' in sys.argv or '-h' in sys.argv or len(sys.argv) < 2:
-        print(__doc__.strip())
+        emit(__doc__.strip())
         sys.exit(0)
     minify = '--minify' in sys.argv
     # Parse --output <path> flag
@@ -170,7 +229,7 @@ if __name__ == "__main__":
         i += 1
 
     if not filtered:
-        print("Usage: python3 assemble.py <deck.vela> [--output <path>] [output.jsx]", file=sys.stderr)
+        emit("Usage: python3 assemble.py <deck.vela> [--output <path>] [output.jsx]", file=sys.stderr)
         sys.exit(1)
 
     deck_path = filtered[0]

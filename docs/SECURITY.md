@@ -29,6 +29,19 @@ application chrome.** Every "image-loading" CSS/SVG/HTML construct is the
 regulated surface for (a)–(c); any construct that can inject *cascade-global*
 CSS (rather than element-local styling) is the regulated surface for (d).
 
+Clause (c) has one bounded, documented exception: the Neutralino desktop
+shell passes the deck title to `window.setTitle` so the native title bar can
+show it (`vela-neutralino/resources/js/window-glue.js`). The value is
+type-checked (a non-string never reaches the call), NFKC-normalized, filtered
+by Unicode property (control, format, private-use, unassigned, line/paragraph
+separator and default-ignorable characters are dropped; blank-rendering glyphs
+become a space), whitespace-collapsed and capped at 200 code points — the same
+identity-label policy as `skills/vela-slides/scripts/_safe_term.py`. It always
+carries the fixed `Vela Slides - ` prefix; only a title that is exactly the app
+name shows as the plain app name. The method takes only a string: no path,
+markup or command reaches native code. Any other deck value reaching the native
+bridge is a violation.
+
 Clause (d) is the **UI-integrity** invariant. It exists because untrusted
 deck-rendered markup shares one DOM and one CSS cascade with Vela's own UI, so
 a construct that injects a document-global stylesheet could restyle, hide,
@@ -133,6 +146,7 @@ Running `tools/vela-dev/scripts/serve.py <folder>` starts a local HTTP server fo
 | Payload limits | Save requests capped at 5 MB (`413 Payload too large` above the limit) |
 | Deck extension | Only `.vela` files are listed, served, or accepted for save |
 | Authentication | Per-session token + `HttpOnly`, `SameSite=Strict` session cookie |
+| Token at rest | The token is **not** persisted. It reaches the browser in the launch URL, or the operator supplies it via `VELA_TOKEN` / `--token`. `.vela.env` holds discovery data only (pid, port, host, mode) — nothing a local process cannot already read from `ps`/`netstat`. `--token-file` opts in to a separate `.vela.token`, written only through the canonical helper, which proves the file is owner-only before the token reaches disk and writes nothing when it cannot. Windows and WSL `drvfs` are refused outright — POSIX mode bits do not restrict a file there — so on those the token stays unpersisted and `VELA_TOKEN` is the supported route |
 | Cross-origin writes | Mutating requests must match the server's full origin (scheme/host/port); saves require `application/json` |
 | Host header check | DNS rebinding protection for localhost mode |
 
@@ -208,9 +222,9 @@ Vela Slides is a solo-maintained open-source project. We offer **symbolic bounti
 
 **Medium and above require crossing a security boundary.** A finding is eligible for Medium or higher *only if* it grants capability the attacker did not already hold — it must cross a trust boundary, not presuppose access that already grants equal-or-greater capability by a simpler path. If the precondition already yields as much, the finding is defense-in-depth and is capped at **Low or Informational**, regardless of how severe the isolated primitive sounds.
 
-**Total cash payouts are capped at $300 per calendar year.** Once the cap is reached, all subsequent valid findings receive Hall of Fame recognition only for the remainder of the year. Cash eligibility resets January 1.
+**Total cash payouts are capped per calendar year.** Once the cap is reached, all subsequent valid findings receive Hall of Fame recognition only for the remainder of the year. Cash eligibility resets January 1.
 
-**2026 remaining: $15 **
+**2026 remaining: $0 **
 
 This ceiling is non-negotiable. Reports submitted after the cap is hit are still triaged and credited — they simply do not receive cash that year. Final severity and reward are at maintainer discretion.
 
@@ -267,5 +281,5 @@ We gratefully acknowledge the following security researchers:
 
 | Researcher | Contribution | Date |
 |------------|-------------|------|
-| Mirochill | XSS Vuln., Beacon Vuln., Origin Checks, SymLink| 2026-May, 2026-Jul |
+| Mirochill | XSS Vuln., Beacon Vuln., Origin Checks, SymLink| 2026-May, 2026-Jul, 2026-Aug |
 

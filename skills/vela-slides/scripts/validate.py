@@ -8,7 +8,28 @@ Usage:
   python3 validate.py <deck.vela>
 """
 
-import sys, json, os
+import sys, json, os, re
+
+# ── Terminal-output funnel ──────────────────────────────────────────────
+# COMPLETE MEDIATION: every human-readable byte this script writes leaves
+# through emit(), which applies the canonical encoder in _safe_term.py (read
+# that module's header for the threat and the policy). Encoding at the SINK
+# rather than at each call site is what makes the mediation total: a new print
+# site cannot be added without either routing through emit() or failing the
+# lint gate (tools/vela-dev/scripts/lint.py, check_terminal_sink_gate).
+#
+# NOT applied to file writes, and never to deck data on its way back into a
+# deck — `deck extract-text` → `patch-text` is a round-trip edit that must stay
+# lossless, so the encoder belongs on the display path only.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _safe_term import term_text  # noqa: E402
+
+_write = print  # the only builtin-print reference; everything else uses emit()
+
+
+def emit(*parts, **kwargs):
+    """Write to the terminal with deck-supplied control sequences neutralized."""
+    _write(*(term_text(p) if isinstance(p, str) else p for p in parts), **kwargs)
 
 REQUIRED_SLIDE_KEYS = {"blocks", "duration"}
 VALID_BLOCK_TYPES = {
@@ -52,6 +73,65 @@ def check_slide_numerics(slide, loc, errors):
             errors.append(f"{loc}: '{key}' out of range — must be {lo}..{hi} (got {v})")
 
 
+# Solid-color-only background fields. The app renders each of these through
+# cssColor() (src/parts/part-imports.jsx), a fail-closed solid-color allowlist:
+# a gradient value there is dropped and the element falls back to its default
+# color. Only the slide has a gradient field (`bgGradient`, via cssGradient()).
+# Flag the mistake here so the author sees it before the deck renders wrong.
+SOLID_BG_KEYS = ("bg", "iconBg", "headerBg")
+_GRADIENT_TOKEN = re.compile(r"gradient\s*\(", re.I)
+
+
+def _is_gradient(v):
+    return isinstance(v, str) and bool(_GRADIENT_TOKEN.search(v))
+
+
+def check_block_gradients(node, loc, errors, path=""):
+    """Report a gradient in any solid-color-only bg field of a block tree."""
+    if isinstance(node, list):
+        for i, child in enumerate(node):
+            check_block_gradients(child, loc, errors, f"{path}[{i}]")
+    elif isinstance(node, dict):
+        for key, val in node.items():
+            here = f"{path}.{key}" if path else key
+            if key in SOLID_BG_KEYS and _is_gradient(val):
+                errors.append(
+                    f"{loc}: '{here}' contains a CSS gradient — this field is "
+                    f"solid-color only and the gradient is dropped (default "
+                    f"color shows). Use a solid color here; put slide "
+                    f"gradients in the slide's 'bgGradient'")
+            elif isinstance(val, (dict, list)):
+                check_block_gradients(val, loc, errors, here)
+
+
+# Optional deck-level `session` { start, end } (epoch ms). Same rule as the app's
+# sanitizeSession (part-imports.jsx): integers only (no bool/float/string),
+# 2000-01-01 <= start, end <= 2100-01-01, 1 min <= end - start <= 24 h. A bad
+# value is a WARNING, not an error: the app drops it fail-closed on load, and an
+# error would block `ship`.
+SESSION_EPOCH_MIN = 946684800000
+SESSION_EPOCH_MAX = 4102444800000
+
+
+def _check_session(deck, warnings):
+    if "session" not in deck:
+        return
+    v = deck["session"]
+    reason = None
+    if not isinstance(v, dict):
+        reason = "must be an object {start, end}"
+    elif type(v.get("start")) is not int or type(v.get("end")) is not int:
+        reason = "start and end must be whole-number epoch milliseconds"
+    elif not all(SESSION_EPOCH_MIN <= v[k] <= SESSION_EPOCH_MAX for k in ("start", "end")):
+        reason = "start or end out of range (years 2000-2100)"
+    elif v["end"] <= v["start"]:
+        reason = "end must be after start"
+    elif not (60000 <= v["end"] - v["start"] <= 86400000):
+        reason = "length must be 1 min to 24 h"
+    if reason:
+        warnings.append(f"session ignored by the app: {reason}")
+
+
 def validate(path):
     with open(path, 'r', encoding="utf-8") as f:
         deck = json.load(f)
@@ -66,12 +146,12 @@ def validate(path):
             # Save expanded version back so assembly works
             real_path = os.path.realpath(path)
             if real_path != os.path.abspath(path):
-                print(f"WARNING: refusing to write through symlink: {path}", file=sys.stderr)
+                emit(f"WARNING: refusing to write through symlink: {path}", file=sys.stderr)
             else:
                 with open(real_path, 'w', encoding="utf-8") as f:
                     json.dump(deck, f, ensure_ascii=False)
         except ImportError as e:
-            print(f"WARNING: could not expand compact/turbo deck ({e}); "
+            emit(f"WARNING: could not expand compact/turbo deck ({e}); "
                   f"validating the un-expanded form", file=sys.stderr)
 
     errors = []
@@ -80,6 +160,8 @@ def validate(path):
 
     if not deck.get("deckTitle"):
         errors.append("Missing 'deckTitle' — every deck needs a title")
+    if isinstance(deck, dict):
+        _check_session(deck, warnings)
 
     lanes = deck.get("lanes", [])
     if not lanes:
@@ -110,6 +192,11 @@ def validate(path):
                 # Background check
                 if not slide.get("bg") and not slide.get("bgGradient"):
                     errors.append(f"{loc}: Missing 'bg' or 'bgGradient'")
+                if _is_gradient(slide.get("bg")):
+                    errors.append(
+                        f"{loc}: 'bg' contains a CSS gradient — 'bg' is "
+                        f"solid-color only, so the slide shows the default "
+                        f"background. Move the gradient to 'bgGradient'")
 
                 # Color check + contrast auto-fix
                 if not slide.get("color"):
@@ -168,10 +255,24 @@ def validate(path):
                 has_cols_content = slide.get("layout") == "cols" and (bool(slide.get("L")) or bool(slide.get("R")))
                 if not blocks and not has_cols_content:
                     warnings.append(f"{loc}: Empty blocks array")
-                if len(blocks) > 7:
+                # A run of adjacent image blocks renders as ONE grid, so it
+                # counts as one block for the overflow hint.
+                eff_blocks = 0
+                prev_img = False
+                for _b in blocks:
+                    is_img = isinstance(_b, dict) and _b.get("type") == "image"
+                    if not (is_img and prev_img):
+                        eff_blocks += 1
+                    prev_img = is_img
+                if eff_blocks > 7:
                     warnings.append(f"{loc}: {len(blocks)} blocks — may overflow (max 7 recommended)")
 
+                # story (present the slide's images one by one) — strict boolean
+                if "story" in slide and not isinstance(slide["story"], bool):
+                    errors.append(f"{loc}: story must be a boolean (true or false)")
+
                 for bi, block in enumerate(blocks):
+                    check_block_gradients(block, f"{loc}/B{bi+1}", errors)
                     stats["blocks"] += 1
                     bt = block.get("type", "unknown")
                     stats["block_types"][bt] = stats["block_types"].get(bt, 0) + 1
@@ -185,6 +286,15 @@ def validate(path):
                             if not gitem.get("blocks"):
                                 errors.append(f"{loc}/B{bi+1}/Grid{gi+1}: Grid cell missing 'blocks'")
 
+                    # Check checklist item labels (custom status text)
+                    if bt == "checklist":
+                        for ci, citem in enumerate(block.get("items", [])):
+                            lb = citem.get("label") if isinstance(citem, dict) else None
+                            if lb is not None and not isinstance(lb, str):
+                                errors.append(f"{loc}/B{bi+1}/Item{ci+1}: checklist label must be a string")
+                            elif isinstance(lb, str) and len(lb) > 200:
+                                errors.append(f"{loc}/B{bi+1}/Item{ci+1}: checklist label exceeds 200 chars ({len(lb)})")
+
                     # Check flow items
                     if bt == "flow":
                         items = block.get("items", [])
@@ -194,6 +304,7 @@ def validate(path):
                 # L/R blocks (cols layout)
                 for col_key in ("L", "R"):
                     for bi, block in enumerate(slide.get(col_key, [])):
+                        check_block_gradients(block, f"{loc}/{col_key}{bi+1}", errors)
                         stats["blocks"] += 1
                         bt = block.get("type", "unknown")
                         stats["block_types"][bt] = stats["block_types"].get(bt, 0) + 1
@@ -214,23 +325,23 @@ def validate(path):
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print("Usage: python3 validate.py <deck.vela>", file=sys.stderr)
+        emit("Usage: python3 validate.py <deck.vela>", file=sys.stderr)
         sys.exit(1)
 
     errors, warnings, stats = validate(sys.argv[1])
 
-    print(f"📊 Deck Stats: {stats['slides']} slides | {stats['blocks']} blocks | {stats['duration']//60}m {stats['duration']%60}s")
-    print(f"   Block types: {', '.join(f'{k}({v})' for k,v in sorted(stats['block_types'].items(), key=lambda x: -x[1]))}")
+    emit(f"📊 Deck Stats: {stats['slides']} slides | {stats['blocks']} blocks | {stats['duration']//60}m {stats['duration']%60}s")
+    emit(f"   Block types: {', '.join(f'{k}({v})' for k,v in sorted(stats['block_types'].items(), key=lambda x: -x[1]))}")
 
     if warnings:
-        print(f"\n⚠️  {len(warnings)} warnings:")
+        emit(f"\n⚠️  {len(warnings)} warnings:")
         for w in warnings:
-            print(f"   • {w}")
+            emit(f"   • {w}")
 
     if errors:
-        print(f"\n❌ {len(errors)} errors:")
+        emit(f"\n❌ {len(errors)} errors:")
         for e in errors:
-            print(f"   • {e}")
+            emit(f"   • {e}")
         sys.exit(1)
     else:
-        print(f"\n✅ Deck is valid")
+        emit(f"\n✅ Deck is valid")

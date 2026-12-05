@@ -47,6 +47,92 @@ def skip(name, reason=""):
     print(f"  ⏭️  {name}{f' — {reason}' if reason else ''}")
 
 
+# ━━━ Node-suite prefetch (unit-gate wall time) ━━━━━━━━━━━━━━━━━━━━━
+# The unit gate runs ~25 independent `node tests/*.cjs` suites. Each one only
+# reads repo files and writes nothing that another test reads, so --unit starts
+# them in a small thread pool at the beginning, and each call site collects the
+# result of its own EXACT command (argv + env + kwargs). A command that was not
+# prefetched, or whose arguments differ, runs synchronously as before, so a
+# drift between this list and the call sites only costs time: it can never skip
+# a suite or change an assertion. Each prefetched result is used once.
+from concurrent.futures import ThreadPoolExecutor
+_PREFETCH = {}
+_PREFETCH_POOL = None
+
+def _prefetch_key(argv, kwargs):
+    env = kwargs.get("env")
+    rest = tuple(sorted((k, v) for k, v in kwargs.items() if k != "env"))
+    return (tuple(argv), tuple(sorted(env.items())) if env is not None else None, rest)
+
+def prefetch_run(argv, **kwargs):
+    global _PREFETCH_POOL
+    if _PREFETCH_POOL is None:
+        _PREFETCH_POOL = ThreadPoolExecutor(max_workers=max(2, min(4, os.cpu_count() or 2)))
+    key = _prefetch_key(argv, kwargs)
+    if key not in _PREFETCH:
+        _PREFETCH[key] = _PREFETCH_POOL.submit(subprocess.run, argv, **kwargs)
+
+def run_prefetched(argv, **kwargs):
+    """Drop-in for subprocess.run: returns the prefetched result of this exact
+    command if there is one (re-raising its exception), else runs it now."""
+    fut = _PREFETCH.pop(_prefetch_key(argv, kwargs), None)
+    if fut is None:
+        return subprocess.run(argv, **kwargs)
+    return fut.result()
+
+def jsdom_node_env():
+    """Env for the jsdom suites: CI installs jsdom at the repo root; local dev
+    may have it in /tmp."""
+    env = os.environ.copy()
+    env["NODE_PATH"] = os.pathsep.join(filter(None, [
+        env.get("NODE_PATH", ""),
+        os.path.join(REPO_ROOT, "node_modules"),
+        "/tmp/node_modules",
+    ]))
+    return env
+
+# Plain `node tests/<suite>.cjs` lifeboat suites (one per change request), run by
+# test_security(). Module level so prefetch_node_suites() uses the same list.
+NODE_LIFEBOAT_SUITES = [
+    ("tests/test_export_robustness.cjs",  "Export robustness (CR1 str.includes)"),
+    ("tests/test_modal_scroll.cjs",       "Modal scroll/overflow (CR3 release notes)"),
+    ("tests/test_storage_warning.cjs",    "Artifact storage warning (CR2)"),
+    ("tests/test_block_toolbar_clip.cjs", "Block toolbar clip (CR4)"),
+    ("tests/test_icon_picker_escape.cjs", "Icon picker Escape (CR5)"),
+    ("tests/test_deck_key_allowlist.cjs", "Deck-ingress key allowlist (drop/survive/clamp/depth)"),
+    ("tests/test_story_logic.cjs",        "Story images (state machine, drop filter, grid plans)"),
+    ("tests/test_narrow_layout.cjs",      "Narrow (portrait) layout rules (grid columns, flow direction, safe widths)"),
+    ("tests/test_reducer.cjs",            "Reducer state transitions (62 actions + UNDO/REDO)"),
+    ("tests/test_engine_tools.cjs",       "Vera engine tools + ReAct caps (G1/G3/G4)"),
+    ("tests/test_block_render.cjs",       "Block renderers (27 types via renderToStaticMarkup)"),
+    ("tests/test_underline.cjs",          "++underline++ inline format (strict delimiters, edit round trip)"),
+    ("tests/test_markdown_export.cjs",    "Markdown export deckToMarkdown (G7)"),
+    ("tests/test_fs_guard.cjs",           "Desktop fs-guard (frozen surface + root allowlist)"),
+    ("tests/test_deck_io_save.cjs",       "Desktop save state machine (CR3 no-swallow/retry/verify/echo-guard)"),
+    ("tests/test_nl_reconnect.cjs",       "Desktop save/file sync recovery after the native socket drops (sleep/hibernate)"),
+    ("tests/test_sync_conflict.cjs",      "Desktop sync-conflict dialog (modal, text-only, fixed errors)"),
+    ("tests/test_nl_window_agents.cjs",   "Desktop window title/refocus + agent probe retry (meridian CR16/CR18/CR19)"),
+    ("tests/test_deck_id_stable.cjs",     "Deck open keeps lane/module ids + timestamps (meridian CR01)"),
+    ("tests/test_ai_cancel_owner.cjs",    "AI-op cancel owner-token aiWork clearing (timing + Alternatives)"),
+    ("tests/test_ai_slide_selection.cjs", "AI slide adder selection race (atomic SELECT + stale-deck isolation)"),
+    ("tests/test_host_flags.cjs",         "Host flags are read by exact type (never a DOM object)"),
+]
+
+def prefetch_node_suites():
+    """Start the unit gate's plain node suites now; slowest first."""
+    t = lambda name: os.path.join(REPO_ROOT, "tests", name)
+    plain = dict(capture_output=True, text=True, timeout=60)
+    prefetch_run(["node", t("test_standalone_html.cjs")], **plain)
+    prefetch_run(["node", t("test_svg_mxss.cjs")], env=jsdom_node_env(), **plain)
+    prefetch_run(["node", t("test_data_image_uri.cjs")], env=jsdom_node_env(), **plain)
+    for fname, _label in sorted(NODE_LIFEBOAT_SUITES, key=lambda e: e[0] not in (
+            "tests/test_nl_window_agents.cjs", "tests/test_deck_io_save.cjs",
+            "tests/test_underline.cjs", "tests/test_block_render.cjs")):
+        prefetch_run(["node", os.path.join(REPO_ROOT, fname)], **plain)
+    for name in ("test_image_preserve.cjs", "test_ux_logic.cjs", "test_css_exfil.cjs"):
+        prefetch_run(["node", t(name)], **plain)
+
+
 # ━━━ Unit Tests ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 def test_unit():
@@ -409,15 +495,9 @@ def test_security():
     # runs the sanitizer and asserts no live handler materializes.
     mxss_script = os.path.join(REPO_ROOT, "tests", "test_svg_mxss.cjs")
     if os.path.exists(mxss_script):
-        env = os.environ.copy()
-        # CI installs jsdom at the repo root; local dev may have it in /tmp.
-        env["NODE_PATH"] = os.pathsep.join(filter(None, [
-            env.get("NODE_PATH", ""),
-            os.path.join(REPO_ROOT, "node_modules"),
-            "/tmp/node_modules",
-        ]))
+        env = jsdom_node_env()
         try:
-            r = subprocess.run(
+            r = run_prefetched(
                 ["node", mxss_script],
                 capture_output=True, text=True, timeout=60, env=env,
             )
@@ -443,14 +523,9 @@ def test_security():
     # routed through sanitizeSvgMarkup and non-image data: types are dropped.
     dimg_script = os.path.join(REPO_ROOT, "tests", "test_data_image_uri.cjs")
     if os.path.exists(dimg_script):
-        env = os.environ.copy()
-        env["NODE_PATH"] = os.pathsep.join(filter(None, [
-            env.get("NODE_PATH", ""),
-            os.path.join(REPO_ROOT, "node_modules"),
-            "/tmp/node_modules",
-        ]))
+        env = jsdom_node_env()
         try:
-            r = subprocess.run(
+            r = run_prefetched(
                 ["node", dimg_script],
                 capture_output=True, text=True, timeout=60, env=env,
             )
@@ -476,7 +551,7 @@ def test_security():
     imgpres_script = os.path.join(REPO_ROOT, "tests", "test_image_preserve.cjs")
     if os.path.exists(imgpres_script):
         try:
-            r = subprocess.run(["node", imgpres_script], capture_output=True, text=True, timeout=60)
+            r = run_prefetched(["node", imgpres_script], capture_output=True, text=True, timeout=60)
             if r.returncode == 0:
                 m = re.search(r'(\d+)\s+passed,\s+(\d+)\s+failed', r.stdout)
                 count = m.group(1) if m else "?"
@@ -496,7 +571,7 @@ def test_security():
     uxlogic_script = os.path.join(REPO_ROOT, "tests", "test_ux_logic.cjs")
     if os.path.exists(uxlogic_script):
         try:
-            r = subprocess.run(["node", uxlogic_script], capture_output=True, text=True, timeout=60)
+            r = run_prefetched(["node", uxlogic_script], capture_output=True, text=True, timeout=60)
             if r.returncode == 0:
                 m = re.search(r'(\d+)\s+passed,\s+(\d+)\s+failed', r.stdout)
                 count = m.group(1) if m else "?"
@@ -519,7 +594,7 @@ def test_security():
     standalone_script = os.path.join(REPO_ROOT, "tests", "test_standalone_html.cjs")
     if os.path.exists(standalone_script):
         try:
-            r = subprocess.run(["node", standalone_script], capture_output=True, text=True, timeout=60)
+            r = run_prefetched(["node", standalone_script], capture_output=True, text=True, timeout=60)
             if r.returncode == 0:
                 m = re.search(r'(\d+)\s+passed,\s+(\d+)\s+failed', r.stdout)
                 count = m.group(1) if m else "?"
@@ -542,26 +617,11 @@ def test_security():
     #   storage warning  (CR2): artifact-mode backup/local-storage notice + dismiss test-ids
     #   block toolbar    (CR4): hover-toolbar clipping containers no longer crop the tool circles
     #   icon picker esc  (CR5): IconPicker inputs let Escape reach the modal (don't swallow it)
-    for fname, label in [
-        ("tests/test_export_robustness.cjs",  "Export robustness (CR1 str.includes)"),
-        ("tests/test_modal_scroll.cjs",       "Modal scroll/overflow (CR3 release notes)"),
-        ("tests/test_storage_warning.cjs",    "Artifact storage warning (CR2)"),
-        ("tests/test_block_toolbar_clip.cjs", "Block toolbar clip (CR4)"),
-        ("tests/test_icon_picker_escape.cjs", "Icon picker Escape (CR5)"),
-        ("tests/test_deck_key_allowlist.cjs", "Deck-ingress key allowlist (drop/survive/clamp/depth)"),
-        ("tests/test_reducer.cjs",            "Reducer state transitions (62 actions + UNDO/REDO)"),
-        ("tests/test_engine_tools.cjs",       "Vera engine tools + ReAct caps (G1/G3/G4)"),
-        ("tests/test_block_render.cjs",       "Block renderers (27 types via renderToStaticMarkup)"),
-        ("tests/test_markdown_export.cjs",    "Markdown export deckToMarkdown (G7)"),
-        ("tests/test_fs_guard.cjs",           "Desktop fs-guard (frozen surface + root allowlist)"),
-        ("tests/test_deck_io_save.cjs",       "Desktop save state machine (CR3 no-swallow/retry/verify/echo-guard)"),
-        ("tests/test_ai_cancel_owner.cjs",    "AI-op cancel owner-token aiWork clearing (timing + Alternatives)"),
-        ("tests/test_ai_slide_selection.cjs", "AI slide adder selection race (atomic SELECT + stale-deck isolation)"),
-    ]:
+    for fname, label in NODE_LIFEBOAT_SUITES:
         script = os.path.join(REPO_ROOT, fname)
         if os.path.exists(script):
             try:
-                r = subprocess.run(["node", script], capture_output=True, text=True, timeout=60)
+                r = run_prefetched(["node", script], capture_output=True, text=True, timeout=60)
                 if r.returncode == 0:
                     m = re.search(r'(\d+)\s+passed,\s+(\d+)\s+failed', r.stdout)
                     count = m.group(1) if m else "?"
@@ -762,7 +822,7 @@ def test_css_color_exfil():
     css_script = os.path.join(REPO_ROOT, "tests", "test_css_exfil.cjs")
     if os.path.exists(css_script):
         try:
-            r = subprocess.run(["node", css_script], capture_output=True, text=True, timeout=60)
+            r = run_prefetched(["node", css_script], capture_output=True, text=True, timeout=60)
             if r.returncode == 0:
                 m = re.search(r'(\d+)\s+passed,\s+(\d+)\s+failed', r.stdout)
                 ok(f"CSS exfil behavioral round-trip ({m.group(1) if m else '?'} checks)")
@@ -2305,10 +2365,21 @@ def test_server_hardening():
         fail("--replace flag")
 
     # ── Token security ──
-    if 'see .vela.env' in serve_src or 'see {self.RUNTIME_FILE}' in serve_src:
-        ok("Token not printed to console (references .vela.env)")
+    # The token must never be echoed to the console, and the banner must not
+    # send the user to the discovery file for it — that file no longer has it.
+    if re.search(r'print\(f?"[^"]*\{self\._auth_token\}', serve_src):
+        fail("Token printed to console")
+    elif "'token'" in serve_src.split("def _write_runtime_info", 1)[-1].split("def _write_token_file", 1)[0] \
+            or '"token"' in serve_src.split("def _write_runtime_info", 1)[-1].split("def _write_token_file", 1)[0]:
+        fail("Runtime info writer still emits a token field")
     else:
-        fail("Token console display")
+        ok("Token neither printed to console nor written to .vela.env")
+
+    # The token may only reach disk through the canonical, verifying helper.
+    if "secure_file.write_secret" in serve_src and "InsecureFileError" in serve_src:
+        ok("Token persistence goes through secure_file.write_secret")
+    else:
+        fail("Token persistence bypasses the canonical secret-write helper")
 
     # ── subprocess import at module level ──
     if re.search(r'^import subprocess$', serve_src, re.MULTILINE):
@@ -3256,10 +3327,12 @@ def test_serve_auth():
                     ok("Runtime .vela.env has pid, port, host, mode fields")
                 else:
                     fail("Runtime file fields", f"keys={list(info.keys())}")
-                if "token" in info:
-                    ok("Runtime .vela.env includes auth token")
+                # The discovery file is written with a mode that is a no-op on
+                # Windows and on WSL drvfs, so it must never carry a secret.
+                if "token" not in info:
+                    ok("Runtime .vela.env carries no auth token")
                 else:
-                    fail("Runtime file token field")
+                    fail("Runtime file leaks the auth token")
             except json.JSONDecodeError:
                 fail("Runtime .vela.env is valid JSON")
         else:
@@ -3719,6 +3792,95 @@ def test_study_notes():
         fail("sanitizeStudyNotes not wired into sanitizeSlide")
 
 
+# ━━━ Deck-level session (v13.80) ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# validate.py warns (exit 0) on a session the app would drop (sanitizeSession).
+def test_deck_session():
+    print("\n── Deck Session ──")
+    T0 = 1700000000000
+
+    def deck_with(extra):
+        s = {"title": "S", "bg": "#0f172a", "color": "#e2e8f0", "accent": "#3b82f6",
+             "duration": 60, "blocks": [{"type": "heading", "text": "Hi", "size": "2xl"}]}
+        d = {"deckTitle": "Session Test",
+             "lanes": [{"title": "Main", "items": [{"title": "T", "status": "done", "slides": [s]}]}]}
+        d.update(extra)
+        return d
+
+    def run_validate(deck):
+        tmpdir = tempfile.mkdtemp()
+        try:
+            p = os.path.join(tmpdir, "s.vela")
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump(deck, f)
+            return subprocess.run([sys.executable, os.path.join(SCRIPTS, "validate.py"), p],
+                                  capture_output=True, text=True)
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    for extra, label in [
+        ({}, "absent"),
+        ({"session": {"start": T0, "end": T0 + 60000}}, "1 min"),
+        ({"session": {"start": T0, "end": T0 + 86400000}}, "24 h"),
+    ]:
+        r = run_validate(deck_with(extra))
+        if r.returncode == 0 and "session ignored" not in r.stdout:
+            ok(f"validate.py accepts session {label} without warning")
+        else:
+            fail(f"validate.py accepts session {label} without warning", r.stdout + r.stderr)
+
+    # Each warning states the real reason (static text, never deck text).
+    OBJ, TYPE, RANGE = "must be an object", "whole-number epoch milliseconds", "out of range"
+    ORDER, LEN = "end must be after start", "length must be 1 min to 24 h"
+    for val, label, why in [
+        ("x", "string", OBJ), (None, "null", OBJ), ([T0, T0 + 60000], "array", OBJ),
+        ({"start": str(T0), "end": T0 + 60000}, "numeric string", TYPE),
+        ({"start": T0 + 0.5, "end": T0 + 60000}, "float", TYPE),
+        ({"start": True, "end": T0 + 60000}, "bool", TYPE),
+        ({"start": T0, "end": T0}, "end == start", ORDER),
+        ({"start": T0, "end": T0 - 60000}, "end < start", ORDER),
+        ({"start": T0, "end": T0 + 59999}, "< 1 min", LEN),
+        ({"start": T0, "end": T0 + 86400001}, "> 24 h", LEN),
+        ({"start": 946684799999, "end": 946684799999 + 60000}, "before 2000", RANGE),
+        ({"start": 4102444800001 - 60000, "end": 4102444800001}, "after 2100", RANGE),
+        ({"start": 4102444800001, "end": T0}, "start after 2100, end in range", RANGE),
+        ({"start": T0, "end": 946684799999}, "end before 2000", RANGE),
+        ({"start": T0}, "missing end", TYPE),
+    ]:
+        r = run_validate(deck_with({"session": val}))
+        if r.returncode == 0 and "session ignored by the app" in r.stdout and why in r.stdout:
+            ok(f"validate.py warns (exit 0) on session {label}: {why}")
+        else:
+            fail(f"validate.py warns (exit 0) on session {label}", f"rc={r.returncode} " + r.stdout + r.stderr)
+
+    try:
+        with open(TEMPLATE, encoding="utf-8") as f:
+            mono = f.read()
+    except Exception as e:
+        fail("read monolith for session wiring", str(e))
+        return
+    for needle, label in [
+        ("function sanitizeSession(", "sanitizeSession in monolith"),
+        ('case "SET_SESSION"', "SET_SESSION reducer case in monolith"),
+        ("session: sanitizeSession(raw.session)", "validateAndSanitizeDeck always sets session"),
+        ("session: sanitized.session,", "local live update uses sanitized session"),
+        ("...(s.session ? { session: s.session } : {})", "local file payload carries session only when set"),
+    ]:
+        if needle in mono:
+            ok(label)
+        else:
+            fail(label)
+    n = mono.count("if (save.session) deck.session = save.session;")
+    if n == 2:
+        ok(".vela and standalone exports carry session only when set")
+    else:
+        fail(".vela and standalone exports carry session only when set", f"found {n}")
+    n = mono.count("resanitizeLoadedSession(data);") + mono.count("resanitizeLoadedSession(payload);")
+    if n == 3:
+        ok("storage reload re-sanitizes session on all 3 paths")
+    else:
+        fail("storage reload re-sanitizes session on all 3 paths", f"found {n}")
+
+
 # ━━━ Slide Numeric Layout Fields (imageCols & friends) ━━━━━━━━━━━━
 # The app clamps these at deck ingress (SLIDE_NUMERIC_BOUNDS in
 # part-imports.jsx). validate.py must flag the same bad values at author time so
@@ -3867,6 +4029,216 @@ def test_slide_numeric_fields():
         ok("imageCols re-clamped at the render sink")
     else:
         fail("imageCols sink clamp missing in part-canvas.jsx")
+
+
+# ━━━ Gradient in a solid-color bg field (meridian CR02) ━━━━━━━━━━━
+# The app renders slide `bg` (and block bg / iconBg / headerBg) through
+# cssColor(), a fail-closed solid-color allowlist, so a gradient there is
+# dropped and the default color shows. validate.py must report it and point
+# the author to `bgGradient`.
+def test_bg_gradient_validation():
+    print("\n── Gradient in solid-color bg fields (validate.py) ──")
+    G = "linear-gradient(135deg, #0f172a 0%, #1e3a5f 100%)"
+
+    def deck_with(slide_extra, blocks=None):
+        s = {"title": "S", "bg": "#0f172a", "color": "#e2e8f0", "accent": "#3b82f6",
+             "duration": 60, "blocks": blocks or [{"type": "heading", "text": "Hi", "size": "2xl"}]}
+        s.update(slide_extra)
+        return {"deckTitle": "Gradient Test",
+                "lanes": [{"title": "Main", "items": [{"title": "T", "status": "done", "slides": [s]}]}]}
+
+    def run_validate(deck):
+        tmpdir = tempfile.mkdtemp()
+        try:
+            p = os.path.join(tmpdir, "g.vela")
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump(deck, f)
+            r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "validate.py"), p],
+                               capture_output=True, text=True)
+            return r.returncode, r.stdout + r.stderr
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    # 1. Gradient in slide bg (no bgGradient) → error naming the slide + bgGradient
+    rc, out = run_validate(deck_with({"bg": G}))
+    if rc != 0 and "L1/I1/S1: 'bg' contains a CSS gradient" in out and "'bgGradient'" in out:
+        ok("validate.py rejects a gradient in slide bg and names the slide + bgGradient")
+    else:
+        fail("validate.py gradient in slide bg", f"rc={rc} out={out[:400]}")
+
+    # 2. Same, with a valid bgGradient beside it, other gradient functions, any case
+    for extra, label in [
+        ({"bg": G, "bgGradient": G}, "gradient in bg even when bgGradient is set"),
+        ({"bg": "radial-gradient(circle, #000, #fff)"}, "radial-gradient in bg"),
+        ({"bg": "repeating-linear-gradient(90deg, #000 0 10px, #fff 10px 20px)"}, "repeating gradient in bg"),
+        ({"bg": "LINEAR-GRADIENT (90deg, #000, #fff)"}, "upper-case gradient in bg"),
+    ]:
+        rc, out = run_validate(deck_with(extra))
+        if rc != 0 and "'bg' contains a CSS gradient" in out:
+            ok(f"validate.py rejects {label}")
+        else:
+            fail(f"validate.py rejects {label}", f"rc={rc} out={out[:300]}")
+
+    # 3. No false positives: solid bg, gradient correctly in bgGradient only
+    for extra, label in [
+        ({}, "solid hex bg"),
+        ({"bg": "rgb(15, 23, 42)"}, "solid rgb() bg"),
+        ({"bg": None, "bgGradient": G}, "gradient in bgGradient only"),
+        ({"bgGradient": G}, "solid bg + gradient in bgGradient"),
+    ]:
+        deck = deck_with(extra)
+        if extra.get("bg", 1) is None:
+            del deck["lanes"][0]["items"][0]["slides"][0]["bg"]
+        rc, out = run_validate(deck)
+        if rc == 0 and "gradient" not in out.lower():
+            ok(f"validate.py accepts {label}")
+        else:
+            fail(f"validate.py accepts {label}", f"rc={rc} out={out[:300]}")
+
+    # 4. Block-level solid-color bg fields (no gradient sibling exists there)
+    for blocks, where, label in [
+        ([{"type": "callout", "text": "x", "bg": G}], "L1/I1/S1/B1: 'bg'", "callout bg"),
+        ([{"type": "table", "headers": ["a"], "rows": [["b"]], "headerBg": G}], "'headerBg'", "table headerBg"),
+        ([{"type": "icon-row", "items": [{"icon": "Zap", "title": "t", "iconBg": G}]}], "'items[0].iconBg'", "icon-row item iconBg"),
+        ([{"type": "grid", "items": [{"bg": G, "blocks": [{"type": "text", "text": "x"}]}]}], "'items[0].bg'", "grid cell bg"),
+        ([{"type": "grid", "items": [{"blocks": [{"type": "callout", "text": "x", "bg": G}]}]}], "'items[0].blocks[0].bg'", "nested callout bg in a grid cell"),
+    ]:
+        rc, out = run_validate(deck_with({}, blocks))
+        if rc != 0 and where in out and "contains a CSS gradient" in out:
+            ok(f"validate.py rejects a gradient in {label}")
+        else:
+            fail(f"validate.py rejects a gradient in {label}", f"rc={rc} out={out[:400]}")
+
+    # cols layout (L/R) blocks are checked too
+    rc, out = run_validate(deck_with({"layout": "cols", "blocks": [],
+                                      "L": [{"type": "callout", "text": "x", "bg": G}],
+                                      "R": [{"type": "text", "text": "y"}]}))
+    if rc != 0 and "L1/I1/S1/L1: 'bg' contains a CSS gradient" in out:
+        ok("validate.py rejects a gradient in a cols-layout L block bg")
+    else:
+        fail("validate.py gradient in L block bg", f"rc={rc} out={out[:400]}")
+
+    # 5. Every shipped example deck still validates (no false positives in the wild)
+    tmpdir = tempfile.mkdtemp()
+    try:
+        bad = []
+        ex_dir = os.path.join(REPO_ROOT, "examples")
+        for src in sorted(os.path.join(ex_dir, n) for n in os.listdir(ex_dir) if n.endswith(".vela")):
+            dst = os.path.join(tmpdir, os.path.basename(src))  # validate.py may expand in place
+            shutil.copy(src, dst)
+            r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "validate.py"), dst],
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                bad.append(os.path.basename(src))
+        if not bad:
+            ok("all examples/*.vela still pass validate.py")
+        else:
+            fail("examples failing validate.py", ", ".join(bad))
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def test_story_slide_fields():
+    print("\n── Story Slide Field (validate + compact/turbo) ──")
+
+    sys.path.insert(0, SCRIPTS)
+    try:
+        from vela import expand_deck, compact_deck, turbo_deck, unturbo_deck
+    except Exception as e:
+        fail("Import vela.py helpers", str(e))
+        return
+
+    def deck_with(slide_extra, blocks=None):
+        s = {"title": "S", "bg": "#0f172a", "color": "#e2e8f0", "accent": "#3b82f6",
+             "duration": 60, "blocks": blocks or [{"type": "heading", "text": "Hi", "size": "2xl"}]}
+        s.update(slide_extra)
+        return {"deckTitle": "Story Test",
+                "lanes": [{"title": "Main", "items": [{"title": "T", "status": "done", "slides": [s]}]}]}
+
+    def run_validate(deck):
+        tmpdir = tempfile.mkdtemp()
+        try:
+            p = os.path.join(tmpdir, "n.vela")
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump(deck, f)
+            return subprocess.run([sys.executable, os.path.join(SCRIPTS, "validate.py"), p],
+                                  capture_output=True, text=True)
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def slide0(d):
+        return d["lanes"][0]["items"][0]["slides"][0]
+
+    # 1. validate: story must be a boolean
+    for extra, label in [({"story": True}, "story: true"), ({"story": False}, "story: false"), ({}, "story absent")]:
+        r = run_validate(deck_with(extra))
+        if r.returncode == 0:
+            ok(f"validate.py accepts {label}")
+        else:
+            fail(f"validate.py accepts {label}", r.stdout + r.stderr)
+    for val in ("true", 1, {}, None):
+        r = run_validate(deck_with({"story": val}))
+        out = r.stdout + r.stderr
+        if r.returncode != 0 and "story must be a boolean" in out:
+            ok(f"validate.py rejects story: {val!r}")
+        else:
+            fail(f"validate.py rejects story: {val!r}", f"rc={r.returncode} out={out[:300]}")
+
+    # 2. compact round-trip keeps story (unknown slide keys pass through)
+    deck = deck_with({"story": True})
+    rt = expand_deck(compact_deck(copy.deepcopy(deck)))
+    if slide0(rt).get("story") is True:
+        ok("compact → expand round-trip preserves story")
+    else:
+        fail("compact → expand round-trip story", f"got {slide0(rt).get('story')!r}")
+
+    # 3. turbo round-trips: story alone, story + imageCols, story + studyNotes, plain
+    for extra, label in [
+        ({"story": True}, "story"),
+        ({"story": True, "imageCols": 3}, "story + imageCols"),
+        ({"story": True, "studyNotes": {"text": "n"}}, "story + studyNotes"),
+        ({"story": True, "imageCols": 2, "studyNotes": {"text": "n"}}, "story + imageCols + studyNotes"),
+    ]:
+        d = deck_with(extra)
+        back = unturbo_deck(copy.deepcopy(turbo_deck(copy.deepcopy(d))))
+        b0 = slide0(back)
+        if b0.get("story") is True and b0.get("imageCols") == extra.get("imageCols") \
+                and b0.get("studyNotes") == extra.get("studyNotes"):
+            ok(f"turbo → unturbo round-trip preserves {label}")
+        else:
+            fail(f"turbo → unturbo round-trip {label}", f"got {b0!r}")
+    arr = turbo_deck(deck_with({"story": True}))[1][0][1][0][3][0]
+    if len(arr) == 13 and arr[10] is None and arr[11] is None and arr[12] is True:
+        ok("turbo story-only slide uses null placeholders at 10 and 11")
+    else:
+        fail("turbo story positional encoding", f"arr tail={arr[10:]!r}")
+    plain = turbo_deck(deck_with({}))[1][0][1][0][3][0]
+    if len(plain) == 10:
+        ok("turbo keeps length 10 for slides without story")
+    else:
+        fail("turbo plain slide length", f"len={len(plain)}")
+    off = turbo_deck(deck_with({"story": False}))[1][0][1][0][3][0]
+    if len(off) == 10:
+        ok("turbo omits story: false")
+    else:
+        fail("turbo story: false length", f"len={len(off)}")
+
+    # 4. overflow hint: a run of adjacent images counts as one block
+    def imgs(n):
+        return [{"type": "image", "src": "data:image/png;base64,AAAA"} for _ in range(n)]
+    r = run_validate(deck_with({}, blocks=imgs(10)))
+    if r.returncode == 0 and "may overflow" not in r.stdout + r.stderr:
+        ok("validate.py: 10 adjacent images do not trigger the >7 blocks warning")
+    else:
+        fail("validate.py 10-image run warning", (r.stdout + r.stderr)[:300])
+    mixed = []
+    for _ in range(8):
+        mixed += [{"type": "text", "text": "t"}]
+    r = run_validate(deck_with({}, blocks=mixed))
+    if "may overflow" in r.stdout + r.stderr:
+        ok("validate.py: 8 non-image blocks still warn")
+    else:
+        fail("validate.py 8-block warning kept", (r.stdout + r.stderr)[:300])
 
 
 # ━━━ Deck-Ingress Key Allowlist (structural) ━━━━━━━━━━━━━━━━━━━━━━
@@ -4019,6 +4391,24 @@ def test_deck_key_allowlist_structure():
 
 
 # ━━━ PDF Title-Card Export Tests (v12.57 / v12.58) ━━━━━━━━━━━━━━━
+def test_review_fix_title_and_shortcuts():
+    print("\n── Review-fix guards (receive-path title, Ctrl+E typing, accent 0) ──")
+    app = open(os.path.join(PARTS_DIR, "part-app.jsx"), encoding="utf-8").read()
+    eng = open(os.path.join(PARTS_DIR, "part-engine.jsx"), encoding="utf-8").read()
+    if re.search(r"deckTitle:\s*deck\.deckTitle\s*\?\s*sanitizeDeckTitle\(deck\.deckTitle\)", app):
+        ok("deck receive path sanitizes deckTitle")
+    else:
+        fail("deck receive path must pass deckTitle through sanitizeDeckTitle")
+    if re.search(r"const ctrlE = [^;\n]*&& !typing;", app):
+        ok("Ctrl/Cmd+E shortcut honours the typing guard")
+    else:
+        fail("Ctrl/Cmd+E shortcut must include && !typing")
+    if "branding.accentHeight ?? 4" in eng and "branding.accentHeight || 4" not in eng:
+        ok("Vera prompt respects accentHeight 0")
+    else:
+        fail("Vera prompt must use a nullish check for accentHeight")
+
+
 def test_pdf_title_cards():
     print("\n── PDF Title-Card Export Tests ──")
 
@@ -4104,6 +4494,65 @@ def test_pdf_title_cards():
 
 
 # ━━━ New Block Primitives Tests ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+def test_checklist_label_roundtrip():
+    print("\n── Checklist item.label round-trip (tideline C2) ──")
+    sys.path.insert(0, SCRIPTS)
+    try:
+        from vela import expand_deck, compact_deck, turbo_deck, unturbo_deck
+        import importlib
+        vmod = importlib.import_module("validate")
+    except Exception as e:
+        fail("C2: import helpers", str(e))
+        return
+    def chk(cond, name, detail):
+        ok(name) if cond else fail(name, detail)
+    items = [{"text": "A", "status": "done", "label": "Shipped"},
+             {"text": "B", "status": "blocked"}]
+    deck = {"v": 1, "title": "T", "lanes": [{"id": "l1", "title": "L", "items": [
+        {"id": "m1", "title": "M", "slides": [{"id": "s1", "title": "S", "blocks": [
+            {"type": "checklist", "items": copy.deepcopy(items)}]}]}]}]}
+    def cl(d):
+        return d["lanes"][0]["items"][0]["slides"][0]["blocks"][0]["items"]
+    got = cl(expand_deck(compact_deck(copy.deepcopy(deck))))
+    chk(got == items, "C2: compact round-trip keeps checklist label", str(got))
+    turbo = turbo_deck(copy.deepcopy(deck))
+    got = cl(unturbo_deck(json.loads(json.dumps(turbo))))
+    chk(got == items, "C2: turbo round-trip keeps checklist label", str(got))
+    # Old turbo item layout (no label slot) still loads
+    txt = json.dumps(turbo)
+    old_txt = txt.replace(', "Shipped"]', ']')
+    got = cl(unturbo_deck(json.loads(old_txt)))
+    chk(got[0] == {"text": "A", "status": "done"}, "C2: old turbo checklist items load", str(got))
+    # Plain-string items (valid in the app and validate.py) round-trip in every
+    # path, alone and mixed with dict items (hunt1 HC3: turbo crashed on them).
+    s_items = ["just text", {"text": "B", "status": "blocked", "label": "Waiting"}, "tail"]
+    s_deck = copy.deepcopy(deck)
+    cl(s_deck)[:] = copy.deepcopy(s_items)
+    for label, fn in (
+            ("compact", lambda d: expand_deck(compact_deck(d))),
+            ("turbo", lambda d: unturbo_deck(json.loads(json.dumps(turbo_deck(d))))),
+            ("compact->turbo", lambda d: unturbo_deck(json.loads(json.dumps(turbo_deck(compact_deck(d))))))):
+        try:
+            got = cl(fn(copy.deepcopy(s_deck)))
+        except Exception as e:
+            got = f"{type(e).__name__}: {e}"
+        chk(got == s_items, f"HC3: {label} round-trip keeps plain-string checklist items", str(got))
+    # validate.py
+    with tempfile.TemporaryDirectory() as td:
+        def run(label):
+            d = copy.deepcopy(deck)
+            cl(d)[0]["label"] = label
+            pth = os.path.join(td, "d.vela")
+            open(pth, "w").write(json.dumps(d))
+            return vmod.validate(pth)[0]
+        errs = run("Shipped")
+        chk(not any("checklist label" in e for e in errs), "C2: validate accepts string label", str(errs))
+        errs = run(5)
+        chk(any("checklist label must be a string" in e for e in errs), "C2: validate rejects non-string label", str(errs))
+        errs = run("x" * 201)
+        chk(any("exceeds 200" in e for e in errs), "C2: validate rejects over-long label", str(errs))
+
+
 def test_block_primitives():
     print("\n── Block Primitives Tests ──")
 
@@ -4355,6 +4804,180 @@ def test_block_primitives():
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+# ━━━ Build-Pipeline Trust Boundary ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+# The class this guards: a build step that rewrites trusted source must never
+# run over a buffer that already holds untrusted deck bytes. Deck content can
+# forge whatever anchor such a step keys on, re-aiming it at trusted code.
+# These tests are deliberately anchor-agnostic — they assert the invariant
+# (deck bytes never change template bytes), not any one pattern — so a future
+# post-injection transform keyed on some other token fails them too.
+
+DECK_LINE_RE = re.compile(r'(?m)^(?:const STARTUP_PATCH = ).*$')
+
+def _trusted_region(artifact_text):
+    """The artifact with the injected deck line collapsed to a sentinel."""
+    return DECK_LINE_RE.sub("<<DECK>>", artifact_text)
+
+
+def _deck_with_payload(payload_blocks):
+    return {
+        "deckTitle": "Trust Boundary",
+        "lanes": [{"title": "Main", "items": [{
+            "title": "Item", "status": "todo", "importance": "must",
+            "slides": [{
+                "title": "Slide", "duration": 60, "bg": "#101010", "color": "#ffffff",
+                "blocks": [{"type": "text", "content": c} for c in payload_blocks],
+            }],
+        }]}],
+    }
+
+
+# Anchors a hostile deck could forge. Each is paired with and without a closing
+# token, because the two shapes fail differently: one runs the match off the end
+# of the deck into trusted source, the other keeps it inside the deck and drops
+# whatever sits between. Both must be inert.
+_HOSTILE_PAYLOADS = {
+    "changelog-open":   ["const VELA_CHANGELOG = [", "tail"],
+    "changelog-closed": ["const VELA_CHANGELOG = [", "vanishes?", "];", "tail"],
+    "startup-marker":   ["const STARTUP_PATCH = null;", "tail"],
+    "local-mode":       ["const VELA_LOCAL_MODE = false;", "tail"],
+    "channel-port":     ["const VELA_CHANNEL_PORT = 0;", "tail"],
+    "console-line":     ["console.log('x')", "tail"],
+    "comment-line":     ["// dropped?", "tail"],
+}
+
+BENIGN_PAYLOAD = ["perfectly ordinary content", "tail"]
+
+
+def test_build_pipeline_trust_boundary():
+    print("\n── Build-Pipeline Trust Boundary ──")
+
+    sys.path.insert(0, SCRIPTS)
+    try:
+        import assemble as asm
+    except Exception as e:  # pragma: no cover
+        fail("Import assemble", str(e))
+        return
+
+    tmpdir = tempfile.mkdtemp(prefix="vela-trust-")
+    try:
+        def build(deck, name, minify=True):
+            deck_path = os.path.join(tmpdir, name + ".vela")
+            out_path = os.path.join(tmpdir, name + ".jsx")
+            with open(deck_path, "w", encoding="utf-8") as f:
+                json.dump(deck, f)
+            asm.assemble(deck_path, out_path, minify=minify)
+            with open(out_path, encoding="utf-8") as f:
+                return f.read()
+
+        # 1. THE INVARIANT — attacker bytes never change template bytes.
+        #    Minify is the path `vela deck ship` always takes, so it is the one
+        #    that matters; the plain path is checked too so neither can drift.
+        for minify in (True, False):
+            label = "minified" if minify else "plain"
+            baseline = _trusted_region(build(_deck_with_payload(BENIGN_PAYLOAD),
+                                             "benign-" + label, minify))
+            for pname, payload in _HOSTILE_PAYLOADS.items():
+                got = _trusted_region(build(_deck_with_payload(payload),
+                                            f"{pname}-{label}", minify))
+                if got == baseline:
+                    ok(f"{label}: trusted source unchanged by deck payload '{pname}'")
+                else:
+                    fail(f"{label}: deck payload '{pname}' altered trusted source",
+                         f"{len(baseline)} vs {len(got)} bytes outside the deck line")
+
+        # 2. The deck itself must survive intact — silent content loss is the
+        #    quieter half of this bug and leaves valid, wrong output.
+        for pname, payload in _HOSTILE_PAYLOADS.items():
+            deck = _deck_with_payload(payload)
+            art = build(deck, "roundtrip-" + pname)
+            m = re.search(r'(?m)^const STARTUP_PATCH = (\{.*\});$', art)
+            if not m:
+                fail(f"Deck round-trip '{pname}'", "STARTUP_PATCH not found")
+                continue
+            raw = m.group(1)
+            for esc, ch in (("\\u003c", "<"), ("\\u003e", ">"), ("\\u0026", "&")):
+                raw = raw.replace(esc, ch)
+            try:
+                back = json.loads(raw)
+            except Exception as e:
+                fail(f"Deck round-trip '{pname}'", f"unparseable: {e}")
+                continue
+            if back == deck:
+                ok(f"Deck round-trips byte-exact with payload '{pname}'")
+            else:
+                fail(f"Deck round-trip '{pname}'", "deck content was altered or dropped")
+
+        # 3. safe_minify's changelog pass must be start-of-line anchored, so it
+        #    cannot be re-anchored from inside any single-line value.
+        mid_line = 'const X = "const VELA_CHANGELOG = [";\nconst KEEP = 1;\n'
+        if asm.safe_minify(mid_line) == mid_line.rstrip("\n"):
+            ok("safe_minify: mid-line changelog anchor does not match")
+        else:
+            fail("safe_minify: mid-line changelog anchor", "pattern matched inside a value")
+
+        real = 'const VELA_CHANGELOG = [\n  { v: "1.0" },\n];\nconst KEEP = 1;\n'
+        if "const VELA_CHANGELOG = [];" in asm.safe_minify(real):
+            ok("safe_minify: real changelog block still collapsed")
+        else:
+            fail("safe_minify: real changelog block", "declaration was not collapsed")
+
+        # 4. The fail-closed gate must reject any post-injection mutation.
+        tpl = "a\n" + asm.MARKER + "\nb\n"
+        inj = "const STARTUP_PATCH = {};"
+        good = tpl.replace(asm.MARKER, inj, 1)
+        if asm.verify_injection_integrity(good, tpl, inj):
+            ok("verify_injection_integrity: accepts a clean assembly")
+        else:
+            fail("verify_injection_integrity: clean assembly", "rejected a valid build")
+        if not asm.verify_injection_integrity(good.replace("b", ""), tpl, inj):
+            ok("verify_injection_integrity: rejects a mutated assembly")
+        else:
+            fail("verify_injection_integrity: mutated assembly", "corruption passed the gate")
+
+        # 5. Same invariant on the local preview server, which builds its HTML
+        #    through a separate path with its own transforms.
+        try:
+            sys.path.insert(0, DEV_SCRIPTS)
+            import importlib
+            srv_mod = importlib.import_module("serve")
+
+            class _FakeServer:
+                channel_port = 0
+                ai_enabled = False
+                _channel_token = ""
+                _vendor_available = False
+
+            prep = srv_mod.VelaLocalServer._prepare_html
+            base = _trusted_region(prep(_FakeServer(),
+                                        _deck_with_payload(BENIGN_PAYLOAD), "deck"))
+            bad = 0
+            for pname, payload in _HOSTILE_PAYLOADS.items():
+                got = _trusted_region(prep(_FakeServer(),
+                                           _deck_with_payload(payload), "deck"))
+                if got != base:
+                    bad += 1
+                    fail(f"serve.py: deck payload '{pname}' altered trusted output")
+            if not bad:
+                ok("serve.py: trusted shell and app source unchanged by every deck payload")
+
+            # Escaping must still hold after the reorder: proven on the built
+            # HTML, not by grepping the source for a helper call.
+            html = prep(_FakeServer(),
+                        _deck_with_payload(["</script><img src=x>", "&amp;"]), "deck")
+            line = next((l for l in html.split("\n")
+                         if l.startswith("const STARTUP_PATCH = ")), "")
+            if line and "<" not in line and ">" not in line and "\\u003c" in line:
+                ok("serve.py: deck JSON reaches <script> with HTML tokens escaped")
+            else:
+                fail("serve.py deck JSON escaping", "raw HTML tokens survived into the script block")
+        except Exception as e:
+            fail("serve.py trust-boundary check", str(e))
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 # ━━━ Script-Context Injection Parity (Phase 5) ━━━━━━━━━━━━━━━━━━━
 
 def test_script_context_escape_parity():
@@ -4545,7 +5168,10 @@ def test_svg_style_recurrence_guards():
          '\nconst _dead = { name: "SECURITY: overlay app chrome deadcode", fn: async () => { const h = document.createElement("div"); sanitizeSvgMarkup("<rect/>"); getComputedStyle(h); return true; } };\n',
          "dead-code-token neuter (getComputedStyle present but return true)"),
     ]
-    for fname, needle, repl, label in idioms:
+    # Each idiom lints its own throwaway copy of the parts. The lint runs are
+    # independent processes, so they run in a small thread pool; results are
+    # still reported in idiom order, one ok/fail per idiom as before.
+    def lint_idiom(fname, needle, repl):
         tmp = tempfile.mkdtemp()
         try:
             dst = os.path.join(tmp, "parts")
@@ -4558,16 +5184,23 @@ def test_svg_style_recurrence_guards():
             elif needle in s:
                 mutated = s.replace(needle, repl, 1)
             else:
-                fail(f"recurrence guards: fixture needle missing for '{label}'")
-                continue
+                return None  # fixture needle missing
             with open(fp, "w", encoding="utf-8") as f:
                 f.write(mutated)
-            if not lint_clean(dst):
+            return lint_clean(dst)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    with ThreadPoolExecutor(max_workers=max(2, min(4, os.cpu_count() or 2))) as pool:
+        futures = [pool.submit(lint_idiom, fname, needle, repl) for fname, needle, repl, _label in idioms]
+        for (_fname, _needle, _repl, label), fut in zip(idioms, futures):
+            clean = fut.result()
+            if clean is None:
+                fail(f"recurrence guards: fixture needle missing for '{label}'")
+            elif not clean:
                 ok(f"recurrence guards: lint rejects {label}")
             else:
                 fail(f"recurrence guards: lint MUST reject {label}")
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
 
     # R7B: a decoy sanitizer (a clean copy — even inside a /* */ comment — so a
     # first-match extraction tests it while the real one re-admits <style>) must make
@@ -4623,6 +5256,7 @@ if __name__ == "__main__":
     print("⛵ Vela Slides Test Suite\n")
 
     if run_unit:
+        prefetch_node_suites()
         test_unit()
         test_security()
         test_css_color_exfil()
@@ -4637,11 +5271,17 @@ if __name__ == "__main__":
         test_channel_local()
         test_server_hardening()
         test_block_primitives()
+        test_checklist_label_roundtrip()
         test_study_notes()
         test_slide_numeric_fields()
+        test_deck_session()
+        test_story_slide_fields()
+        test_bg_gradient_validation()
         test_deck_key_allowlist_structure()
         test_pdf_title_cards()
+        test_review_fix_title_and_shortcuts()
         test_script_context_escape_parity()
+        test_build_pipeline_trust_boundary()
         test_svg_style_recurrence_guards()
     if run_integration:
         test_integration()
