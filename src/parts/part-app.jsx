@@ -82,7 +82,7 @@ export default function App() {
   flushLocalStateRef.current = (request, allowIncoming = false) => {
     if (!loaded.current || demoSaveLocked() || (!allowIncoming && _localSyncIncoming.current)) return false;
     const source = request ? stateForPostDemoFlush(request) : _localSyncState.current;
-    if (!source || !window.__velaSendDeckUpdate) return false;
+    if (!source || !velaHostValue("__velaSendDeckUpdate", "function")) return false;
     const save = extractSave(source);
     // Never let an empty or transient deck overwrite the local source file.
     const totalSlides = (save.lanes || []).reduce((n, l) => n + (l.items || []).reduce((m, i) => m + (i.slides?.length || 0), 0), 0);
@@ -177,7 +177,7 @@ export default function App() {
   // a failed/stalled file write is NEVER silent (the reported Windows bug). Null
   // outside the desktop shell (artifact / serve.py never emit) → pill hidden.
   const [saveStatus, setSaveStatus] = useState(() => {
-    try { return (typeof window !== "undefined" && window.__velaSaveState) || null; } catch { return null; }
+    return velaHostValue("__velaSaveState", "object") || null;
   });
   const [saveFailToast, setSaveFailToast] = useState(false);
   const saveFailToastTimer = useRef(null);
@@ -330,6 +330,11 @@ export default function App() {
         sanitized.slideIndex = 0;
         dispatch({ type: "LOAD", payload: sanitized });
         return true;
+      },
+      // First-block text of every slide, per module (Present AI Edit suite).
+      getDeckTextsForTest: () => {
+        const s = _localSyncState.current;
+        return s ? (s.lanes || []).flatMap((l) => (l.items || []).map((i) => ({ id: i.id, texts: (i.slides || []).map((sl) => sl?.blocks?.[0]?.text ?? null) }))) : null;
       },
       getDeckStateForTest: () => {
         const s = _localSyncState.current;
@@ -501,9 +506,11 @@ export default function App() {
   // writable global that can push arbitrary UI state.
   useEffect(() => {
     if (typeof window === "undefined") return;
-    if (!(VELA_LOCAL_MODE || window.__velaSaveState != null)) return;
+    // Opt-in is a host-set status object or the harness's boolean seed only.
+    const published = velaHostValue("__velaSaveState", "object");
+    if (!(VELA_LOCAL_MODE || published || velaHostValue("__velaSaveState", "boolean") !== undefined)) return;
     window.__velaOnSaveStatus = (s) => setSaveStatus(s || null);
-    if (window.__velaSaveState) setSaveStatus(window.__velaSaveState);
+    if (published) setSaveStatus(published);
     return () => { if (window.__velaOnSaveStatus) window.__velaOnSaveStatus = null; };
   }, []);
 
@@ -1027,17 +1034,23 @@ export default function App() {
     return () => window.removeEventListener("keydown", handler);
   }, []);
 
-  // Review mode toggle via custom event (keyboard shortcut R)
+  // Review mode toggle via custom event (keyboard shortcut R). The handler reads
+  // the mode from a ref, not from the render's closure: a listener bound to an old
+  // render (React re-binds it only after paint) read a stale mode, so a second R
+  // pressed in that gap opened the panel again instead of closing it.
+  const reviewModeRef = useRef(state.reviewMode);
+  reviewModeRef.current = state.reviewMode;
   useEffect(() => {
     const h = () => {
-      const entering = !state.reviewMode;
+      const entering = !reviewModeRef.current;
+      reviewModeRef.current = entering; // a second R before the next render sees this
       dispatch({ type: "SET_REVIEW_MODE", value: entering });
       if (entering) { dispatch({ type: "SET_COMMENTS_PANEL", open: true }); dispatch({ type: "SET_CHAT", open: false }); }
       else { dispatch({ type: "SET_COMMENTS_PANEL", open: false }); }
     };
     window.addEventListener("vela-toggle-review", h);
     return () => window.removeEventListener("vela-toggle-review", h);
-  }, [state.reviewMode]);
+  }, []);
 
   let selectedConcept = null;
   for (const l of state.lanes) { const f = l.items.find((i) => i.id === state.selectedId); if (f) { selectedConcept = f; break; } }
@@ -1111,7 +1124,7 @@ export default function App() {
         {/* The desktop shell hands us {state, at, name} — a basename only, never an absolute path. */}
         <div style={{ fontSize: 12, color: T.textMuted }}>Vela couldn't write to {saveStatus && saveStatus.name ? <span style={{ fontFamily: FONT.mono }}>{saveStatus.name}</span> : "your file"}. Your work is safe in the app.</div>
         <div style={{ display: "flex", gap: 8, marginTop: 2 }}>
-          <button data-testid="save-failed-toast-retry" onClick={() => { try { if (window.__velaForceSave) window.__velaForceSave(); } catch {} setSaveFailToast(false); }} style={{ padding: "4px 12px", background: T.red, color: "#fff", border: "none", borderRadius: 5, fontFamily: FONT.mono, fontSize: 12, fontWeight: 700, cursor: "pointer" }}>Retry</button>
+          <button data-testid="save-failed-toast-retry" onClick={() => { try { velaHostValue("__velaForceSave", "function")?.(); } catch {} setSaveFailToast(false); }} style={{ padding: "4px 12px", background: T.red, color: "#fff", border: "none", borderRadius: 5, fontFamily: FONT.mono, fontSize: 12, fontWeight: 700, cursor: "pointer" }}>Retry</button>
         </div>
       </div>}
 
@@ -1137,7 +1150,7 @@ export default function App() {
           if (st === "unverified") return <span data-testid="save-status-pill" data-save-state="unverified" title={`Written to${forFile}, but Vela couldn't read it back to confirm. Keep a backup if this persists.`} style={{ ...base, color: T.amber, background: T.amber + "18", cursor: "default" }}>{"✓?"} Saved (unverified)</span>;
           if (st === "reconnecting") return <span data-testid="save-status-pill" data-save-state="reconnecting" title="Lost the connection to your file — reconnecting. Restart Vela if this persists." style={{ ...base, color: T.amber, background: T.amber + "18", cursor: "default" }}>{"◍"} Reconnecting…</span>;
           // failed
-          return <span data-testid="save-status-pill" data-save-state="failed" role="button" onClick={() => { try { if (window.__velaForceSave) window.__velaForceSave(); } catch {} }} title={`Vela couldn't write to${forFile} — click to retry`} style={{ ...base, color: T.red, background: T.red + "18", cursor: "pointer" }}><span style={{ fontFamily: FONT.mono, fontSize: 9, color: T.red }}>●</span> <span data-testid="save-status-retry">Couldn't save — Retry</span></span>;
+          return <span data-testid="save-status-pill" data-save-state="failed" role="button" onClick={() => { try { velaHostValue("__velaForceSave", "function")?.(); } catch {} }} title={`Vela couldn't write to${forFile} — click to retry`} style={{ ...base, color: T.red, background: T.red + "18", cursor: "pointer" }}><span style={{ fontFamily: FONT.mono, fontSize: 9, color: T.red }}>●</span> <span data-testid="save-status-retry">Couldn't save — Retry</span></span>;
         })()}
         {editingTitle ? (
           <input autoFocus value={titleDraft} onChange={(e) => setTitleDraft(e.target.value)}

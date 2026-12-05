@@ -27,13 +27,39 @@ const VELA_PRESENTATION_MODE = false; // overridden to true for read-only viewer
 // Centralized flag: true when an AI backend is reachable (artifact proxy or channel).
 // In local mode the channel port must be configured; in artifact mode we optimistically
 // assume the Anthropic proxy is available (Claude.ai injects it).
+//
+// SECURITY (host flags): every host-published `window.__vela*` value is read
+// through velaHostValue, which returns the value only when it has the exact
+// expected type and is not a DOM object. The page's global object can resolve
+// a name to something the host never assigned, so presence or truthiness of a
+// global is not proof that a trusted shell or harness set it. Fail closed:
+// anything else reads as "not set". Do not add a direct `window.__vela*` read.
+function velaHostValue(name, kind) {
+  if (typeof window === "undefined") return undefined;
+  let v;
+  try { v = window[name]; } catch (_) { return undefined; }
+  if (v == null) return undefined;
+  if (kind === "boolean") return typeof v === "boolean" ? v : undefined;
+  if (kind === "string") return typeof v === "string" ? v : undefined;
+  try {
+    if (typeof Node === "function" && v instanceof Node) return undefined;
+    if (kind === "function") return typeof v === "function" ? v : undefined;
+    if (kind === "object") {
+      if (typeof v !== "object") return undefined;
+      const proto = Object.getPrototypeOf(v);
+      return (proto === Object.prototype || proto === null) ? v : undefined;
+    }
+  } catch (_) {}
+  return undefined;
+}
 const velaAIAvailable = () => {
   if (typeof window !== "undefined" && typeof document !== "undefined" &&
       document.documentElement.dataset.velaDemoRunning === "true" &&
       typeof window.__velaDemoAI?.nextStep === "function") return true;
   // Neutralino desktop runtime: the shell installs a CLI-backed sender;
   // AI availability follows whether that probe succeeded.
-  if (typeof window !== "undefined" && window.__velaAgentReady != null) return !!window.__velaAgentReady;
+  const agentReady = velaHostValue("__velaAgentReady", "boolean");
+  if (agentReady !== undefined) return agentReady;
   return VELA_LOCAL_MODE ? !!VELA_CHANNEL_PORT : (typeof window !== "undefined" && window.self !== window.top);
 };
 const VELA_AI_UNAVAILABLE_MSG = "AI features not enabled — no API channel detected";
@@ -43,7 +69,7 @@ const VELA_AI_UNAVAILABLE_MSG = "AI features not enabled — no API channel dete
 // artifact proxy, so token/cost stats are meaningless there and are hidden. (CR)
 const velaIsArtifactMode = () => {
   if (typeof window === "undefined") return false;
-  if (window.__velaAgentReady != null || window.__velaAgentInfo != null) return false; // Neutralino desktop
+  if (velaHostValue("__velaAgentReady", "boolean") !== undefined || velaHostValue("__velaAgentInfo", "object")) return false; // Neutralino desktop
   if (VELA_LOCAL_MODE) return false; // serve.py local preview
   return window.self !== window.top; // Claude.ai renders artifacts inside an iframe
 };
@@ -138,8 +164,17 @@ const velaClipboardReadSlides = async () => {
   return [];
 };
 
-const VELA_VERSION = "13.82";
+const VELA_VERSION = "13.91";
 const VELA_CHANGELOG = [
+  { v: "13.91", d: ["Security (hardening, low): host-published state flags are now read by exact type through one shared helper, so page content cannot stand in for a host signal.", "Deck SVG: element ids in the app's reserved name space are dropped; other ids and their references stay.", "Regression tests added."] },
+  { v: "13.90", d: ["Search: finds the visible text inside SVG blocks.", "Editor search: results sort by relevance (title and headings weigh more, then hit count).", "Search: several words find a slide that has all of them, in any block; \"quotes\" search an exact phrase.", "Present: the mouse wheel moves on from a section with no slides, and skips what the arrow keys skip."] },
+  { v: "13.89", d: ["Dev: headless UI test battery runs about 2.5x faster (compressed page timers, same tests).", "Dev: security tests and waits on real file or image work keep real time.", "Dev: weekly real-time battery run in CI as a safety net.", "Dev: top-bar fit tests check each measured level edge instead of a full width sweep (faster, stricter)."] },
+  { v: "13.88", d: ["Present: the Back / Keep here bar now sits above the branding footer, a bottom-left logo and the clock."] },
+  { v: "13.87", d: ["Review: a fast second R now closes the Comments panel reliably."] },
+  { v: "13.86", d: ["Present: Keep here on a hidden slide from a jump now stays on that slide.", "Present: Esc on a zoomed story image zooms out first, then goes back.", "Present: H on a hidden slide from a jump shows its slide number again.", "Present: Undo of an AI edit shows the edited slide.", "Present: Del, Backspace and H do nothing in Student mode.", "Presenter view: the detour badge shows the correct keys."] },
+  { v: "13.85", d: ["Present and Presenter view: E or ✨ AI Edit opens the AI slide edit box; Enter applies, Esc closes the box only.", "Present: an AI edit shows an undo toast (Undo button or Ctrl/⌘+Z).", "AI edit: the result goes to the slide where the edit started; if that slide changes first, the result is dropped."] },
+  { v: "13.84", d: ["Present: a jump from the slides TOC or search shows a Back / Keep here bar (bottom left).", "Present: Back (B, Esc or Alt+←) returns to the slide before the first jump; Keep here (K) closes the bar.", "Present: arrows, space and wheel now move on from the found slide; the bar stays."] },
+  { v: "13.83", d: ["Present: Del or Backspace deletes the current slide; H hides it (H on a hidden slide shows it).", "Present: an undo toast follows (Undo button or Ctrl/⌘+Z) and returns to the slide.", "Present: the title card and the last visible slide cannot be removed."] },
   { v: "13.82", d: ["Phone (portrait): slides use a one-column layout that fills the screen; text stays near real size.", "Phone: side-by-side columns, split images and grids stack; short cards stay two per row.", "Phone: flows and timelines run top to bottom; stat rows and tables fit the width.", "Phone: images take the full width and shrink before text does; a slide does not run off the screen.", "Phone: a portrait first image keeps the lead position in an image group.", "Phone: story mode shows each image at full width, with the index row under it.", "Phone Present: a bar under the slide has previous, next, slide count and exit; nothing covers the slide.", "Phone editor: the slide tab shows the portrait layout, not a small 16:9 box.", "Hardening: malformed table or size values cannot stall or break a slide (fail-closed type checks; tests added).", "Wide (desktop) view: no layout change."] },
   { v: "13.81", d: ["Editor: search in the slide list (Ctrl+E or /), same engine as Present", "Search: ↑↓ + Enter, highlighted matches, match count; finds text in column layouts, notes and section names (editor)", "Editor: short outline on the matched block when a result opens"] },
   { v: "13.80", d: ["Session end time: set it from the toolbar or the Presenter View.", "Presenter View: clock, time left and pace guidance (ahead / on pace / behind).", "Present: thin pace bar on the slide edge (T hides it).", "Present: optional clock on the slide (C key)."] },
@@ -1041,6 +1076,11 @@ function sanitizeSvgMarkup(raw) {
             // Both spellings, as for data-* above.
             const chromeAttr = /^(?:class|role|tabindex|autofocus|aria-.*)$/;
             if (chromeAttr.test(name) || chromeAttr.test((a.localName || "").toLowerCase())) { child.removeAttribute(a.name); continue; }
+            // Reserved host namespace (second layer; velaHostValue is the primary
+            // control): the app's own `__vela` global names are never a diagram
+            // reference, so an id there is dropped. Every other id stays, so
+            // url(#id) / href="#id" references keep working.
+            if ((name === "id" || (a.localName || "").toLowerCase() === "id") && /^__vela/i.test(a.value)) { child.removeAttribute(a.name); continue; }
             // src/srcset never appear on legitimate SVG elements (SVG uses href/
             // xlink:href), so they survive the SVG parse inert — but the sanitized
             // string is later parsed in an HTML context (dangerouslySetInnerHTML into a
@@ -1326,7 +1366,8 @@ function scrubPaintFields(obj) {
 // so `concat.py --release` removes the gate and its callers together and the
 // release bundle carries no reference to the test-mode flag at all. (v13.25)
 function velaTestSurfaceEnabled() {
-  return !!(VELA_LOCAL_MODE || (typeof window !== "undefined" && window.__velaTestMode));
+  // window.__velaTestMode — read through velaHostValue: only a real `true` opts in.
+  return !!(VELA_LOCAL_MODE || velaHostValue("__velaTestMode", "boolean") === true);
 }
 // VELA:DEV-ONLY:END
 

@@ -2217,6 +2217,43 @@ const _mrdSwitchTo = async (where, mode) => {
   _click(btn);
 };
 const _mrdGalleryOpen = () => !!_$("[data-testid='gallery-close']");
+// Top-bar boundary values (CR13 fit tests below). The top bar fits itself to its
+// own measured width, so forcing the header width stands in for a window resize.
+// The density level (data-hdr-level 0..4) is a step function of that width, and
+// fitHeader makes it monotone (a wider bar never gets a lower level). The steps
+// depend on the title and the font, so the tests measure them: a coarse scan,
+// then bisection to the exact 1 px edge of each step.
+const _hdrFrames = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+const _hdrSettle = async (h, w) => {
+  h.style.width = `${w}px`;
+  for (let f = 0; f < 3; f++) await _hdrFrames();
+  return h.dataset.hdrLevel;
+};
+// levels: Map width -> level of the widths measured so far. probe(w) settles at w
+// and returns its level; each probe is added to levels. Returns the edges
+// [{ w, from, to }]: w is the first width at level `to`, w - 1 is at `from`.
+// A level change of more than one step inside one scan interval gives one edge
+// per step. A level that drops as the width grows is an error in bad.
+const _hdrEdges = async (levels, probe, bad) => {
+  const edges = [];
+  const xs = [...levels.keys()].sort((a, b) => a - b);
+  for (let i = 1; i < xs.length; i++) {
+    const a = xs[i - 1], b = xs[i], la = +levels.get(a), lb = +levels.get(b);
+    if (lb < la) { bad.push(`level drops ${la}->${lb} from ${a}px to ${b}px`); continue; }
+    for (let k = la + 1; k <= lb; k++) {
+      let lo = a, hi = b;
+      for (const [x, l] of levels) if (x > lo && x < hi) { if (+l < k) lo = x; else hi = x; }
+      while (hi - lo > 1) {
+        const mid = Math.floor((lo + hi) / 2);
+        const l = await probe(mid);
+        levels.set(mid, l);
+        if (+l < k) lo = mid; else hi = mid;
+      }
+      if (!edges.some((e) => e.w === hi)) edges.push({ w: hi, from: levels.get(lo), to: levels.get(hi) });
+    }
+  }
+  return edges;
+};
 uiSuite("meridian-CR13 View Switcher", [
   { name: "View switcher renders next to Present in the editor", fn: async () => {
     await _waitFor(() => _$("[data-testid='view-switch']") && _$("[data-testid='present-btn']"), 2000);
@@ -2238,36 +2275,52 @@ uiSuite("meridian-CR13 View Switcher", [
     if (w < need) throw new Error(`deck title squeezed to ${Math.round(w)}px at ${window.innerWidth}px wide`);
     if (h.scrollWidth > h.clientWidth + 1) throw new Error(`header overflows (${h.scrollWidth} > ${h.clientWidth})`);
   }},
-  { name: "Top bar fits on one line at every width 1024-1920 (8px sweep)", fn: async () => {
-    // The top bar fits itself to its own measured width, so forcing the header
-    // width stands in for a window resize. Sweeps up, then down (hysteresis).
+  { name: "Top bar fits on one line at every width 1024-1920 (level edges ±1 px, 64px grid up and down)", fn: async () => {
+    // Boundary values in place of an 8 px sweep. Inside one level the bar content
+    // is fixed: the same labels and gaps, and at level >= 1 the action group does
+    // not shrink. Only the title (flex-shrink, ellipsis, min width) and the spacer
+    // (flex 1) take the free width, and both only grow with it; at level 0 the
+    // action group shrinks too, which also only eases as the width grows. So
+    // each check is hardest at the narrowest width of a level: 1024 or a level
+    // edge w (the first width at the new level). Check w - 1 (the widest width
+    // of the level below), w and w + 1, and a 64 px grid up, then down on offset
+    // widths (hysteresis) between the edges. Level 4 must show the whole title.
     const h = await _waitFor(() => _$("header"), 2000);
-    const frames = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     const prev = h.style.width;
     const bad = [];
+    const levels = new Map(), seen = new Set();
+    const check = async (w) => {
+      const lvl = await _hdrSettle(h, w);
+      seen.add(w);
+      const btns = _$$("button", h).filter((b) => b.offsetParent && !b.closest("[role='group']"));
+      const minH = Math.min(...btns.map((b) => b.offsetHeight));
+      const wrapped = btns.filter((b) => b.offsetHeight > minH + 8).map((b) => b.title || b.textContent.trim());
+      const t = _$$("span", h).find((s) => s.title && s.title === s.textContent);
+      const vs = _$("[data-testid='view-switch']", h);
+      const hr = h.getBoundingClientRect(), vr = vs ? vs.getBoundingClientRect() : null;
+      const errs = [];
+      if (h.scrollWidth > h.clientWidth + 1) errs.push(`overflow ${h.scrollWidth}>${h.clientWidth}`);
+      if (wrapped.length) errs.push(`wrapped: ${wrapped.join(", ")}`);
+      if (!t || t.getBoundingClientRect().width < Math.min(120, t.scrollWidth) - 1) errs.push(`title ${t ? Math.round(t.getBoundingClientRect().width) : "missing"}px`);
+      if (!vr || vr.width < 60 || vr.left < hr.left || vr.right > hr.right + 1) errs.push("view switch not fully shown");
+      // Content that runs into the end padding does not change scrollWidth.
+      const flow = Array.from(h.children).filter((e) => { const cs = getComputedStyle(e); return cs.display !== "none" && cs.position !== "absolute" && cs.position !== "fixed"; });
+      const past = Math.max(...flow.map((e) => e.getBoundingClientRect().right)) - (hr.right - parseFloat(getComputedStyle(h).paddingRight));
+      if (past > 1) errs.push(`content ${Math.round(past)}px into the end padding`);
+      if (lvl === "4" && t && t.getBoundingClientRect().width < t.scrollWidth - 1) errs.push(`title cut to ${Math.round(t.getBoundingClientRect().width)}px at level 4`);
+      if (errs.length) bad.push(`${w}px: ${errs.join("; ")}`);
+      return lvl;
+    };
     try {
-      for (const dir of [1, -1]) {
-        for (let i = 0; i <= 112; i++) {
-          const w = dir > 0 ? 1024 + i * 8 : 1920 - i * 8;
-          h.style.width = `${w}px`;
-          for (let f = 0; f < 3; f++) await frames();
-          const btns = _$$("button", h).filter((b) => b.offsetParent && !b.closest("[role='group']"));
-          const minH = Math.min(...btns.map((b) => b.offsetHeight));
-          const wrapped = btns.filter((b) => b.offsetHeight > minH + 8).map((b) => b.title || b.textContent.trim());
-          const t = _$$("span", h).find((s) => s.title && s.title === s.textContent);
-          const vs = _$("[data-testid='view-switch']", h);
-          const hr = h.getBoundingClientRect(), vr = vs ? vs.getBoundingClientRect() : null;
-          const errs = [];
-          if (h.scrollWidth > h.clientWidth + 1) errs.push(`overflow ${h.scrollWidth}>${h.clientWidth}`);
-          if (wrapped.length) errs.push(`wrapped: ${wrapped.join(", ")}`);
-          if (!t || t.getBoundingClientRect().width < Math.min(120, t.scrollWidth) - 1) errs.push(`title ${t ? Math.round(t.getBoundingClientRect().width) : "missing"}px`);
-          if (!vr || vr.width < 60 || vr.left < hr.left || vr.right > hr.right + 1) errs.push("view switch not fully shown");
-          if (errs.length) bad.push(`${w}px: ${errs.join("; ")}`);
-        }
-      }
+      for (let w = 1024; w <= 1920; w += 64) levels.set(w, await check(w));
+      for (let w = 1888; w >= 1056; w -= 64) levels.set(w, await check(w));
+      levels.set(1024, await check(1024));
+      // _hdrEdges checks each bisection probe, so w - 1 and w are always checked.
+      const edges = await _hdrEdges(levels, check, bad);
+      for (const e of edges) if (e.w + 1 <= 1920 && !seen.has(e.w + 1)) await check(e.w + 1);
     } finally {
       h.style.width = prev;
-      await frames();
+      await _hdrFrames();
     }
     if (bad.length) throw new Error(`${bad.length} widths fail — ${bad.slice(0, 4).join(" | ")}`);
   }},
@@ -2617,7 +2670,6 @@ uiSuite("meridian-CR17 link badge placement", [
 uiSuite("meridian-CR13 top bar level has no history", [
   { name: "Level at each width equals the level after a fresh jump (sweep down, then up)", fn: async () => {
     const h = await _waitFor(() => _$("header[data-hdr-level]"), 2000);
-    const frames = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     // Read the level from what is drawn (hidden labels sit at zero width), and
     // check that it agrees with the header's own data-hdr-level.
     const hiddenLabel = (sel) => _$$(sel, h).some((e) => e.style.width === "0px");
@@ -2628,38 +2680,44 @@ uiSuite("meridian-CR13 top bar level has no history", [
       return _$("[data-testid='present-btn']", h)?.parentElement?.style.flexShrink === "1" ? "0" : "1";
     };
     const settle = async (w) => {
-      h.style.width = `${w}px`;
-      for (let f = 0; f < 3; f++) await frames();
-      const lvl = drawnLevel();
-      if (h.dataset.hdrLevel !== lvl) throw new Error(`${w}px: data-hdr-level ${h.dataset.hdrLevel} but drawn level ${lvl}`);
+      const lvl = await _hdrSettle(h, w);
+      const drawn = drawnLevel();
+      if (lvl !== drawn) throw new Error(`${w}px: data-hdr-level ${lvl} but drawn level ${drawn}`);
       return lvl;
     };
-    const widths = [1000];
-    for (let w = 1024; w <= 1920; w += 32) widths.push(w);
-    widths.push(1440);
     const prev = h.style.width;
     const bad = [];
     try {
-      // "Fresh" reference: jump to the width from a narrow bar (the boot level is low).
-      const fresh = {};
-      for (const w of widths) { await settle(700); fresh[w] = await settle(w); }
-      for (const w of widths) { await settle(2400); const got = await settle(w); if (got !== fresh[w]) bad.push(`${w}px from wide: ${got} vs fresh ${fresh[w]}`); }
-      const down = [...widths].sort((a, b) => b - a);
-      for (const w of down) { const got = await settle(w); if (got !== fresh[w]) bad.push(`${w}px sweep down: ${got} vs fresh ${fresh[w]}`); }
-      for (const w of [...down].reverse()) { const got = await settle(w); if (got !== fresh[w]) bad.push(`${w}px sweep up: ${got} vs fresh ${fresh[w]}`); }
+      // "Fresh" reference: a 64 px scan up from a narrow bar (the boot level is
+      // low), then bisection to the exact edge of each level step. A level that
+      // depends on history differs near a step: a width band next to the edge
+      // gets one level from a narrower bar and another from a wider bar. Any
+      // such band holds w - 1 or w (1 px), so check both directions there, and
+      // at w - 8 and w + 8, against the fresh level.
+      const fresh = new Map();
+      await settle(700);
+      for (const w of [1000, ...Array.from({ length: 15 }, (_, i) => 1024 + i * 64)]) fresh.set(w, await settle(w));
+      const edges = await _hdrEdges(fresh, settle, bad);
+      const freshAt = (x) => fresh.get(Math.max(...[...fresh.keys()].filter((k) => k <= x)));
+      const pts = [...new Set(edges.flatMap((e) => [e.w - 8, e.w - 1, e.w, e.w + 8]))].filter((x) => x >= 1000 && x <= 1920).sort((a, b) => a - b);
+      if (!edges.length) bad.push("no level edge found in 1000-1920px");
+      await settle(2400);
+      for (const w of [...pts].reverse()) { const got = await settle(w); if (got !== freshAt(w)) bad.push(`${w}px sweep down: ${got} vs fresh ${freshAt(w)}`); }
+      await settle(700);
+      for (const w of pts) { const got = await settle(w); if (got !== freshAt(w)) bad.push(`${w}px sweep up: ${got} vs fresh ${freshAt(w)}`); }
       // The reported case: a narrow bar that grows must get its labels back.
       await settle(1000);
       const grown = await settle(1440);
-      if (grown !== fresh[1440]) bad.push(`1000->1440: ${grown} vs fresh ${fresh[1440]}`);
+      if (grown !== freshAt(1440)) bad.push(`1000->1440: ${grown} vs fresh ${freshAt(1440)}`);
       // No flapping: the level stays put over many frames at a fixed width.
       for (const w of [1024, 1440, 1920]) {
         const first = await settle(w);
-        for (let f = 0; f < 6; f++) { await frames(); if (h.dataset.hdrLevel !== first) { bad.push(`${w}px flaps ${first}->${h.dataset.hdrLevel}`); break; } }
+        for (let f = 0; f < 6; f++) { await _hdrFrames(); if (h.dataset.hdrLevel !== first) { bad.push(`${w}px flaps ${first}->${h.dataset.hdrLevel}`); break; } }
       }
-      if (fresh[1920] !== "4") bad.push(`1920px level ${fresh[1920]}, want 4`);
+      if (freshAt(1920) !== "4") bad.push(`1920px level ${freshAt(1920)}, want 4`);
     } finally {
       h.style.width = prev;
-      await frames();
+      await _hdrFrames();
     }
     if (bad.length) throw new Error(`${bad.length} mismatches — ${bad.slice(0, 4).join(" | ")}`);
   }},
@@ -3386,7 +3444,7 @@ uiSuite("tideline-CR22-CR25 image placement", [
     const before = _m1RowTitles(), i = before.indexOf("TL-RACE-A");
     await _tlPasteBig();
     _click(_tocRows()[i].querySelector("[data-testid='toc-slide-delete']"));
-    await _wait(2500);
+    await _waitReal(2500);
     const after = _m1RowTitles();
     const want = before.filter((_, k) => k !== i).join("|");
     await _mrdUndoTo(past);
@@ -3399,7 +3457,7 @@ uiSuite("tideline-CR22-CR25 image placement", [
     await _tlPasteBig();
     document.activeElement?.blur?.();
     _key("z", { ctrlKey: true });
-    await _wait(2500);
+    await _waitReal(2500);
     const vp = _mrdViewport(), text = vp.textContent, imgs = vp.querySelectorAll("img").length;
     await _mrdUndoTo(past);
     if (text.includes("TL-RACE-B-E1") || !text.includes("TL-RACE-B")) throw new Error("the undone edit came back");
@@ -3419,7 +3477,7 @@ uiSuite("tideline-CR22-CR25 image placement", [
     const blob = await new Promise((r) => cv.toBlob(r, "image/png"));
     const dt = new DataTransfer(); dt.items.add(new File([blob], "c.png", { type: "image/png" }));
     ed.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
-    await _wait(1200);
+    await _waitReal(1200);
     const stillEditing = document.activeElement === ed;
     ed.blur();
     await _wait(300);
@@ -3704,7 +3762,7 @@ uiSuite("review-fix-image", [
       const notice = await _waitFor(() => document.querySelector("[data-testid='paste-notice']"), 4000).catch(() => null);
       let got = [];
       await _waitFor(() => { got = Array.from(_mrdViewport().querySelectorAll("img")).filter((im) => im.complete && im.naturalWidth > 0).map((im) => im.naturalWidth); return got.length >= 2; }, 6000).catch(() => {});
-      await _wait(400);
+      await _waitReal(400);
       const imageBlocks = _mrdViewport().querySelectorAll("[data-block-type='image']").length;
       if (imageBlocks !== 2) throw new Error(`${imageBlocks} image block(s) on the slide (expected 2)`);
       if (got.join(",") !== "140,220") throw new Error(`images on the slide: ${got.join(",") || "none"} (expected 140,220 in paste order)`);
@@ -3973,7 +4031,7 @@ uiSuite("hunt1-fix-image", [
       _h1Paste([await _rfiPng(140, 90, 1)]);
       const notice = await _waitFor(() => document.querySelector("[data-testid='paste-notice']"), 4000).catch(() => null);
       await _waitFor(() => _h1Imgs(_mrdViewport()).length >= 1, 5000).catch(() => {});
-      await _wait(400);
+      await _waitReal(400);
       const n = _mrdViewport().querySelectorAll("[data-block-type='image']").length;
       if (n !== 1) throw new Error(`${n} image block(s) on the slide (expected 1)`);
       if (!notice) throw new Error("no notice for the image that could not be pasted");
@@ -4016,7 +4074,7 @@ uiSuite("hunt1-fix-image", [
       files.forEach((f) => _h1Paste([f]));
       _click(rows[1]);
       await _waitFor(() => { const s = _hooks().getSelection(); return s && s.itemId !== from.itemId; }, 2000);
-      await _wait(2500);
+      await _waitReal(2500);
       _click(rows[0]);
       await _waitFor(() => { const s = _hooks().getSelection(); return s && s.itemId === from.itemId; }, 2000);
       const vp = await _waitFor(() => { const v = _mrdViewport(); return v?.textContent.includes("H1-HI8") && _h1Imgs(v).length >= 3 ? v : null; }, 4000).catch(() => null);
@@ -4776,7 +4834,7 @@ uiSuite("wp5-image-drop", [
     try {
       _wp5Drop(_mrdViewport(), [await _rfiPng(200, 100, 0), vela]);
       await _waitFor(() => _wp5Deck().deckTitle === "WP5 mixed deck", 5000).catch(() => { throw new Error(`deck not loaded, title is ${JSON.stringify(_wp5Deck().deckTitle)}`); });
-      await _wait(300);
+      await _waitReal(300);
       if (_wp5Deck().firstBlockText !== "WP5 MIXED DECK") throw new Error("loaded deck content is wrong");
       const n = _wp5ImgSrcs().length;
       if (n !== 0) throw new Error(`mixed drop added ${n} image(s) to the loaded deck`);
@@ -4870,7 +4928,8 @@ uiSuite("toolbar-auto-compact", [
 
 // v13.79 Present detour: while typing, Ctrl+E search lists hidden slides (and
 // matches hidden-block text); a jump shows the hidden slide with no slide
-// number; arrows or Esc return to the slide that was left; Present stays.
+// number. v13.84: arrows move on (the Back bar stays); Back or Esc return to
+// the slide that was left; Present stays.
 const _pdSel = () => _hooks().getSelection();
 const _pdOnSlide = (t) => _$$("[data-block-type]").some((el) => (el.textContent || "").includes(t));
 const _pdSame = (a, b) => !!a && !!b && a.itemId === b.itemId && a.slideIdx === b.slideIdx;
@@ -4908,7 +4967,7 @@ const _pdJump = async (checkEmpty) => {
   document.activeElement?.blur?.();
 };
 uiSuite("present-detour-search", [
-  { name: "D1: hidden slide found only while typing; jump shows it with no number; Presenter view shows the detour; an arrow returns", fn: async () => {
+  { name: "D1: hidden slide found only while typing; jump shows it with no number; Presenter view shows the detour; an arrow moves on, Back returns", fn: async () => {
     let past = null;
     try {
       past = await _pdPrepare();
@@ -4922,7 +4981,10 @@ uiSuite("present-detour-search", [
       await _waitFor(() => !_$("[data-testid='presenter-view']"), 1500);
       document.activeElement?.blur?.();
       _key("ArrowRight");
-      await _waitFor(() => _pdSame(_pdSel(), before), 1500).catch(() => { throw new Error("ArrowRight did not return to the slide the detour left"); });
+      await _waitFor(() => !_pdOnSlide("PDBACKUP") && !_pdSame(_pdSel(), before), 1500).catch(() => { throw new Error("ArrowRight did not move on from the hidden slide"); });
+      if (!_$("[data-testid='detour-bar']")) throw new Error("the Back bar closed when an arrow moved on");
+      _click("[data-testid='detour-back']");
+      await _waitFor(() => _pdSame(_pdSel(), before), 1500).catch(() => { throw new Error("Back did not return to the slide the detour left"); });
       if (_pdOnSlide("PDBACKUP")) throw new Error("the hidden slide is still on screen after the return");
       if (_$("header")) throw new Error("the return left Present");
     } finally { await _exitFullscreen(); if (past != null) await _mrdUndoTo(past); }
@@ -5006,7 +5068,7 @@ uiSuite("search-engine", [
     ];
     _seEq(searchDeck(lanes, "zqxsec", null).map((r) => r.key), ["c:0"], "sections off");
     _seEq(searchDeck(lanes, "zqxsec", { sections: true }).map((r) => [r.key, r.kind, r.hiddenSlide, r.collapsedLane]),
-      [["a:0", "section", false, false], ["b:0", "section", true, false], ["c:0", "title", false, true]], "sections on, tree order");
+      [["c:0", "title", false, true], ["a:0", "section", false, false], ["b:0", "section", true, false]], "sections on: slide title first, then equal sections in tree order");
     _seEq(searchDeck(lanes, "zqxnote", null), [], "deck notes off");
     _seEq(searchDeck(lanes, "zqxnote", { notes: true }).map((r) => [r.key, r.kind, r.renderIdx]), [["a:1", "notes", -1]], "deck notes on");
   }},
@@ -5125,6 +5187,68 @@ uiSuite("search-engine", [
       const m = matchSlide({ blocks: [_seH("H"), { type, ...f }] }, 0, w, null);
       if (!m || m.kind !== "block" || m.block !== 1) throw new Error(`prose of a ${type} block not found`);
     }
+  }},
+  { name: "SE10b: visible SVG <text> content is found (tspan, entities, hidden, nested); tags, attributes and title are not", fn: async () => {
+    const mk = "<svg viewBox=\"0 0 9 9\"><title>zqxtitle</title><text x=\"1\" class=\"zqxattr\">Revenue <tspan>Q3</tspan><tspan x=\"1\">Growth &amp; Risk &#x2192; up</tspan></text><textPath>zqxnotext</textPath><text/><TEXT>Upper Case</TEXT></svg>";
+    const s = { blocks: [_seH("H"), { type: "svg", markup: mk }] };
+    for (const q of ["revenue q3", "q3 growth", "growth & risk → up", "upper case"]) _seEq(_sePick(matchSlide(s, 0, q, null)), { kind: "block", area: "blocks", block: 1, hiddenBlock: false }, `svg text ${q}`);
+    for (const q of ["zqxtitle", "zqxattr", "tspan", "viewbox", "&amp;"]) if (matchSlide(s, 0, q, null) !== null) throw new Error(`svg non-text matched: ${q}`);
+    _seEq(_sePick(matchSlide({ blocks: [_seH("H"), { type: "svg", hidden: true, markup: "<svg><text>zqxhid</text></svg>" }] }, 0, "zqxhid", null)), { kind: "hidden-block", area: "blocks", block: 1, hiddenBlock: true }, "hidden svg");
+    _seEq(_sePick(matchSlide({ blocks: [_seH("H"), { type: "grid", items: [{ blocks: [{ type: "svg", markup: "<svg><text>zqxgrid</text></svg>" }] }] }] }, 0, "zqxgrid", null)), { kind: "block", area: "blocks", block: 1, hiddenBlock: false }, "svg in grid");
+    _seEq(svgSearchText("<svg><text>İİİ a</text><text>Beta</text><text>Gamma</text></svg>"), "İİİ a Beta Gamma", "lower case that changes the length keeps offsets");
+    for (const bad of [null, 5, "<text", "<text>open", "<svg><text>a &#0; &#xD800; &#x110000; b</text></svg>"]) svgSearchText(bad);
+    const big = "<text>" + "<".repeat(300000);
+    const t0 = performance.now(); svgSearchText(big); svgSearchText("<text>x".repeat(40000));
+    svgSearchText("<text>" + "<".repeat(150000) + "</text>"); svgSearchText("<text>" + "<!--".repeat(40000) + "</text>");
+    if (performance.now() - t0 > 50) throw new Error("svgSearchText is slow on hostile input");
+  }},
+  { name: "SE10c: results rank by relevance: title > heading > many hits > one hit > part word > notes > hidden; ties keep tree order", fn: async () => {
+    const sl = (id, s) => ({ id, title: id, order: 0, slides: [s] });
+    const items = [
+      sl("notes", { blocks: [_seH("A")], notes: "zqxr" }),
+      sl("hidden", { blocks: [_seH("B"), _seT("zqxr", { hidden: true })] }),
+      sl("one", { blocks: [_seH("C"), _seT("one zqxr")] }),
+      sl("tie", { blocks: [_seH("D"), _seT("one zqxr")] }),
+      sl("many", { blocks: [_seH("E"), _seT("zqxr zqxr zqxr"), { type: "bullets", items: ["zqxr"] }] }),
+      sl("part", { blocks: [_seH("F"), _seT("azqxrb")] }),
+      sl("head", { blocks: [_seT("intro"), _seH("About zqxr")] }),
+      sl("title", { blocks: [_seH("zqxr"), _seT("x")] }),
+    ];
+    _seEq(searchDeck([{ id: "l", items }], "zqxr", { notes: true }).map((r) => r.sectionId),
+      ["title", "head", "many", "one", "tie", "part", "notes", "hidden"], "rank order");
+    _seEq([searchHitScore("zqxr", "zqxr"), searchHitScore("zqxrs", "zqxr"), searchHitScore("azqxr", "zqxr"), searchHitScore("a".repeat(50), "a")], [2, 1.5, 1, 10.5], "hit score (10-hit cap)");
+    const two = [
+      { id: "x", title: "X", order: 1, slides: [{ blocks: [_seH("X0"), _seT("zqxg")] }, { blocks: [_seH("zqxg")] }] },
+      { id: "y", title: "Y", order: 2, slides: [{ blocks: [_seH("Y0"), _seT("zqxg")] }, { blocks: [_seH("zqxg")] }] },
+      { id: "z", title: "Z", order: 3, slides: [{ blocks: [_seH("Z0"), _seT("zqxg zqxg zqxg zqxg zqxg")] }] },
+    ];
+    _seEq(searchDeck([{ id: "l", items: two }], "zqxg", null).map((r) => r.key), ["x:1", "x:0", "y:1", "y:0", "z:0"], "grouped by section, equal sections in tree order");
+  }},
+  { name: "SE10d: several words match a slide that holds every word in any field; quotes keep the exact phrase; rank phrase > one field > spread", fn: async () => {
+    const spread = { blocks: [_seH("Skill library"), _seT("intro"), { type: "bullets", items: ["Agent runtime"] }] };
+    _seEq(_sePick(matchSlide(spread, 0, "skill agent", null)), { kind: "block", area: "blocks", block: 2, hiddenBlock: false }, "spread: title + block");
+    _seEq(_sePick(matchSlide(spread, 0, "agent   skill", null)), { kind: "block", area: "blocks", block: 2, hiddenBlock: false }, "spread: any word order");
+    if (matchSlide(spread, 0, "\"skill agent\"", null) !== null) throw new Error("quoted phrase matched spread words");
+    if (matchSlide(spread, 0, "skill zqxnone", null) !== null) throw new Error("matched with a missing word");
+    const sp2 = { blocks: [_seH("H"), _seT("our skill set"), _seT("agent loop")] };
+    _seEq(_sePick(matchSlide(sp2, 0, "skill agent", null)), { kind: "block", area: "blocks", block: 1, hiddenBlock: false }, "spread over blocks: first field with most words");
+    _seEq(_sePick(matchSlide({ blocks: [_seH("H"), _seT("a skill"), _seT("agent", { hidden: true })] }, 0, "skill agent", null)), { kind: "hidden-block", area: "blocks", block: 2, hiddenBlock: true }, "word only in a hidden block");
+    const nt = { blocks: [_seH("H"), _seT("a skill")], notes: "the agent" };
+    if (matchSlide(nt, 0, "skill agent", null) !== null) throw new Error("notes searched with notes off");
+    _seEq(_sePick(matchSlide(nt, 0, "skill agent", { notes: true })), { kind: "notes", area: null, block: -1, hiddenBlock: false }, "word only in notes");
+    _seEq(_sePick(matchSlide({ blocks: [_seH("H"), _seT("skill and agent")] }, 0, "\"skill and agent\"", null)), { kind: "block", area: "blocks", block: 1, hiddenBlock: false }, "quoted phrase");
+    _seEq(searchTerms("a b c d e f g h i j"), ["a", "b", "c", "d", "e", "f", "g", "h"], "max 8 terms");
+    _seEq([searchTerms("\"\""), searchTerms("\""), searchTerms("a a")], [["\"\""], ["\""], ["a"]], "quote edge cases + dedupe");
+    _seEq(splitHighlight("Skill and Agent", "skill agent").map((p) => (p.hit ? "[" + p.t + "]" : p.t)).join(""), "[Skill] and [Agent]", "highlight each word");
+    _seEq(splitHighlight("ab abc", "ab abc").map((p) => (p.hit ? "[" + p.t + "]" : p.t)).join(""), "[ab] [abc]", "longest word wins a tie");
+    const items = [
+      { id: "spread", title: "S1", order: 0, slides: [spread] },
+      { id: "one", title: "S2", order: 1, slides: [{ blocks: [_seH("H"), _seT("agent with a skill")] }] },
+      { id: "phrase", title: "S3", order: 2, slides: [{ blocks: [_seH("H"), _seT("the skill agent")] }] },
+      { id: "sec", title: "Agent Skill Lab", order: 3, slides: [{ blocks: [_seH("Other")] }] },
+    ];
+    _seEq(searchDeck([{ id: "l", items }], "skill agent", { sections: true }).map((r) => [r.sectionId, r.kind]),
+      [["phrase", "block"], ["one", "block"], ["spread", "block"], ["sec", "section"]], "rank: phrase > one field > spread; section name with all words");
   }},
   // Review fix F2: toLowerCase can change the length (U+0130 -> 2 units), so
   // an offset in the lower-case text is not an offset in the original.
@@ -5761,6 +5885,71 @@ uiSuite("session-sanitizer", [
     if (s2.session !== null) throw new Error("null did not clear");
   }},
 ]);
+
+// ━━━ Host flags (v13.91): typed reads, real DOM ━━━━━━━━━━━━━━━━━━━━
+// SECURITY: a host-published window value counts only when it has the exact
+// expected type. This suite puts SVG elements into the real document, WITHOUT
+// the sanitizer so the read layer is tested alone, and checks that page content
+// cannot stand in for a host flag. Names the host already set are skipped: a
+// real property wins the lookup. An empty own property (left by an earlier
+// suite's save/restore) also wins it, so it is removed for the test and put
+// back after. HF4 covers the sanitizer layer.
+const _hfWithSvg = async (names, fn) => {
+  const free = names.filter((n) => window[n] == null);
+  const parked = free.filter((n) => Object.prototype.hasOwnProperty.call(window, n)).map((n) => [n, window[n]]);
+  for (const [n] of parked) delete window[n];
+  const host = document.createElement("div");
+  host.style.cssText = "position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden";
+  host.innerHTML = `<svg viewBox="0 0 10 10">${free.map((n) => `<rect id="${n}" width="1" height="1"/>`).join("")}</svg>`;
+  document.body.appendChild(host);
+  try {
+    // Not blind: the page lookup must really resolve to the inserted element.
+    for (const n of free) if (!(window[n] instanceof Element)) throw new Error(`precondition: ${n} did not resolve to the element`);
+    return await fn(free);
+  } finally { host.remove(); for (const [n, v] of parked) window[n] = v; }
+};
+uiSuite("host-flag-types", [
+  { name: "HF1: velaHostValue accepts only the exact type, never a DOM object", fn: async () => {
+    const k = "__velaHfProbe";
+    try {
+      const cases = [[true, "boolean", true], [false, "boolean", true], [1, "boolean", false], ["true", "boolean", false],
+        [{}, "boolean", false], [{ a: 1 }, "object", true], [[], "object", false], [document.body, "object", false],
+        [document.body, "boolean", false], [document.getElementsByTagName("div"), "object", false],
+        [() => 1, "function", true], [document.body, "function", false], ["m", "string", true], [{}, "string", false]];
+      for (const [v, kind, want] of cases) {
+        window[k] = v;
+        const got = velaHostValue(k, kind);
+        if (want ? got !== v : got !== undefined) throw new Error(`${kind} read of ${Object.prototype.toString.call(v)} gave ${String(got)}`);
+      }
+    } finally { delete window[k]; }
+    if (velaHostValue("__velaHfMissing", "boolean") !== undefined) throw new Error("a missing name must read as not set");
+  }},
+  { name: "HF2: deck SVG in the document does not change the AI or host gates", fn: async () => {
+    const before = { ai: velaAIAvailable(), artifact: velaIsArtifactMode() };
+    await _hfWithSvg(["__velaAgentReady", "__velaAgentInfo"], async (free) => {
+      for (const n of free) {
+        if (velaHostValue(n, "boolean") !== undefined || velaHostValue(n, "object") !== undefined) throw new Error(`${n} was read from page content`);
+      }
+      if (velaAIAvailable() !== before.ai) throw new Error("AI gate changed");
+      if (velaIsArtifactMode() !== before.artifact) throw new Error("artifact-mode gate changed");
+    });
+  }},
+  { name: "HF3: deck SVG does not supply save state, agent label or callable hooks", fn: async () => {
+    const pairs = [["__velaSaveState", "object"], ["__velaSaveState", "boolean"], ["__velaAgentActive", "string"],
+      ["__velaForceSave", "function"], ["__velaSendDeckUpdate", "function"], ["__velaTestMode", "boolean"]];
+    await _hfWithSvg([...new Set(pairs.map((p) => p[0]))], async (free) => {
+      for (const [n, kind] of pairs) {
+        if (free.includes(n) && velaHostValue(n, kind) !== undefined) throw new Error(`${n} (${kind}) was read from page content`);
+      }
+    });
+  }},
+  { name: "HF4: sanitizer drops ids in the reserved host namespace and keeps other ids", fn: async () => {
+    const out = sanitizeSvgMarkup('<defs><linearGradient id="g1"><stop offset="0" stop-color="#f00"/></linearGradient></defs><rect id="__velaAgentReady" fill="url(#g1)" width="1" height="1"/><g ID="__VelaTestMode"><rect width="1" height="1"/></g>');
+    if (/id="__vela/i.test(out)) throw new Error("reserved id survived: " + out);
+    if (!/id="g1"/.test(out) || !/url\(#g1\)/.test(out) || (out.match(/<rect/g) || []).length !== 2) throw new Error("normal id, reference or element lost: " + out);
+  }},
+]);
+
 
 uiSuite("session-pace-math", [
   { name: "SP1: verdict thresholds at delta 61 / 60 / -60 / -61 / -180 / -181", fn: async () => {
@@ -7276,6 +7465,783 @@ uiSuite("narrow-layout", [
       if (after !== before) throw new Error(`an edit on the portrait canvas changed layout fields: ${after} (before: ${before})`);
     });
   }},
+]);
+
+// v13.83 Present: Del / Backspace delete the current slide, H hides it (or
+// shows a hidden detour slide), each with an undo toast and one undo step.
+// Test deck: module A (title card) = A1, A2; module B = B1, B2 (hidden), B3.
+const _pdhSlide = (t, hidden) => ({ ...(hidden ? { hidden: true } : {}), blocks: [{ type: "heading", text: t }] });
+const _pdhDeck = (items) => { const d = JSON.parse(JSON.stringify(VELA_TEST_STARTUP_PATCH)); delete d.session; d.lanes = [{ id: "pdh-lane", title: "PDH Lane", items }]; return d; };
+const _pdhMain = () => _pdhDeck([
+  { id: "pdh-a", title: "PDH Module A", presentCard: true, slides: [_pdhSlide("PDHA1"), _pdhSlide("PDHA2")] },
+  { id: "pdh-b", title: "PDH Module B", slides: [_pdhSlide("PDHB1"), _pdhSlide("PDHB2", true), _pdhSlide("PDHB3")] },
+]);
+const _pdhOn = (t) => { const r = _sesUiRoot(); return !!r && _$$("[data-block-type]", r).some((el) => (el.textContent || "").includes(t)); };
+const _pdhToast = () => _$("[data-testid='present-undo-toast']");
+const _pdhMsg = () => _$("[data-testid='present-undo-msg']")?.textContent || null;
+const _pdhNav = (t) => _$$("span").some((s) => s.textContent === t);
+const _pdhPast = () => _hooks().getHistoryCounts().past;
+// One action adds at most one undo step (the history keeps at most 50).
+const _pdhOneStep = (before) => { const p = _pdhPast(); if (p !== Math.min(before + 1, 50)) throw new Error(`expected one undo step, past ${before} -> ${p}`); };
+const _pdhSel = (idx, text) => _waitFor(() => { const s = _pdSel(); return s && s.slideIdx === idx && _pdhOn(text); }, 1500)
+  .catch(() => { throw new Error(`expected slide ${idx} (${text}), got ${JSON.stringify(_pdSel())}`); });
+const _pdhStart = async (deck) => {
+  const hooks = _sesUiNeedHooks();
+  if (!VELA_TEST_STARTUP_PATCH || !hooks.restoreStartupDeck || !hooks.getHistoryCounts) throw new Error("test hooks missing");
+  await _exitFullscreen();
+  await _sesImport(deck);
+  await _waitFor(() => hooks.getDeckStateForTest()?.firstItemTitle === deck.lanes[0].items[0].title, 2000).catch(() => { throw new Error("test deck not loaded"); });
+  await _sesUiPresent();
+  await _wait(150);
+  document.activeElement?.blur?.();
+};
+const _pdhEnd = async () => { await _exitFullscreen(); _hooks().restoreStartupDeck?.(); await _wait(150); };
+const _pdhStep = async (key) => { document.activeElement?.blur?.(); _key(key); await _wait(150); };
+
+// v13.90 Present: the wheel moves on from a module with no slides (a title
+// card only), and it skips modules with nothing to present, as the keys do.
+// Deck: A = A1; B = title card, no slides; C = C1; D = no slides, no card; E = E1.
+const _pwDeck = () => _pdhDeck([
+  { id: "pw-a", title: "PW Module A", slides: [_pdhSlide("PWA1")] },
+  { id: "pw-b", title: "PW Module B", presentCard: true, slides: [] },
+  { id: "pw-c", title: "PW Module C", slides: [_pdhSlide("PWC1")] },
+  { id: "pw-d", title: "PW Module D", slides: [] },
+  { id: "pw-e", title: "PW Module E", slides: [_pdhSlide("PWE1")] },
+]);
+// Import gives new module ids: name a module by its position (0 = A).
+const _pwWhere = () => {
+  const st = _hooks().getDeckStateForTest(), ids = (_hooks().getDeckTextsForTest() || []).map((m) => m.id);
+  return `${"ABCDE"[ids.indexOf(st.selectedId)] || "?"}#${st.slideIndex}`;
+};
+const _pwAt = async (dy, want) => {
+  const r = _sesUiRoot();
+  if (!r) throw new Error("Present root missing");
+  await _wait(250); // past the 200 ms wheel reset
+  r.dispatchEvent(new WheelEvent("wheel", { deltaY: dy, deltaMode: 0, bubbles: true, cancelable: true }));
+  await _waitFor(() => _pwWhere() === want, 1500).catch(() => { throw new Error(`wheel ${dy}: expected ${want}, got ${_pwWhere()}`); });
+};
+uiSuite("present-wheel-empty-module", [
+  { name: "PW1: wheel leaves a module with no slides (title card only) both ways and skips a module with nothing to present", fn: async () => {
+    try {
+      await _pdhStart(_pwDeck());
+      await _waitFor(() => _pwWhere() === "A#0", 1500).catch(() => { throw new Error("Present did not open on A1: " + _pwWhere()); });
+      await _pwAt(300, "B#0");   // A1 -> B title card
+      await _pwAt(300, "C#0");   // B (no slides) -> C1: the wheel was stuck here
+      await _pwAt(300, "E#0");   // C1 -> E1: D has nothing to present
+      await _pwAt(-300, "C#0");  // E1 -> C1: D skipped back too
+      await _pwAt(-300, "B#0");  // C1 -> B title card
+      await _pwAt(-300, "A#0");  // B (no slides) -> A1
+    } finally { await _pdhEnd(); }
+  }},
+]);
+
+uiSuite("present-del-hide", [
+  { name: "PDH1: title card is a no-op; Del deletes, lands on the next slide, toast; Undo button restores it in Present", fn: async () => {
+    try {
+      await _pdhStart(_pdhMain());
+      // Present opens on the first real slide; the title card is one step back.
+      await _pdhSel(1, "PDHA1");
+      await _pdhStep("ArrowLeft");
+      await _waitFor(() => _pdSel()?.slideIdx === 0 && !_pdhOn("PDHA1"), 1500).catch(() => { throw new Error("did not reach the title card"); });
+      const p0 = _pdhPast();
+      _key("Delete");
+      await _waitFor(() => _pdhNav("Title card — nothing to remove"), 1000).catch(() => { throw new Error("no title-card notice"); });
+      _key("h"); await _wait(150);
+      if (_pdhPast() !== p0 || _pdhToast()) throw new Error("Del/H on the title card changed the deck");
+      await _pdhStep("ArrowRight");
+      await _pdhSel(1, "PDHA1");
+      const p1 = _pdhPast();
+      _key("Delete");
+      await _waitFor(() => _pdhMsg() === "Slide deleted", 1000).catch(() => { throw new Error("no 'Slide deleted' toast"); });
+      _pdhOneStep(p1);
+      await _pdhSel(1, "PDHA2");
+      const toast = _pdhToast();
+      if (toast.getAttribute("role") !== "status") throw new Error("toast has no role=status");
+      if (getComputedStyle(toast).pointerEvents !== "none") throw new Error("toast row takes pointer events");
+      const btn = _$("[data-testid='present-undo-btn']");
+      if (!btn || getComputedStyle(btn).pointerEvents !== "auto") throw new Error("Undo button is not clickable");
+      if (!/^(Ctrl\+Z|⌘Z)$/.test(_$("[data-testid='present-undo-hint']")?.textContent || "")) throw new Error("no undo key hint");
+      const f1 = _hooks().getHistoryCounts().future;
+      _click(btn);
+      await _waitFor(() => !_pdhToast(), 1500).catch(() => { throw new Error("Undo did not close the toast"); });
+      await _pdhSel(1, "PDHA1");
+      if (_hooks().getHistoryCounts().future !== f1 + 1) throw new Error("Undo did not take exactly one step");
+      if (_$("header") || !_hooks().getDeckStateForTest().fullscreen) throw new Error("Undo left Present");
+    } finally { await _pdhEnd(); }
+  }},
+  { name: "PDH2: H hides, lands in the next module (no extra skip); Ctrl+Z restores the slide and closes the toast", fn: async () => {
+    try {
+      await _pdhStart(_pdhMain());
+      await _pdhStep("ArrowRight");
+      await _pdhSel(2, "PDHA2");
+      const p = _pdhPast();
+      _key("h");
+      await _waitFor(() => _pdhMsg() === "Slide hidden", 1000).catch(() => { throw new Error("no 'Slide hidden' toast"); });
+      _pdhOneStep(p);
+      await _pdhSel(0, "PDHB1");
+      await _wait(400);
+      if (!_pdhOn("PDHB1")) throw new Error("Present moved again after the hide");
+      _key("z", { ctrlKey: true });
+      await _waitFor(() => !_pdhToast(), 1500).catch(() => { throw new Error("Ctrl+Z did not close the toast"); });
+      await _pdhSel(2, "PDHA2");
+      if (_$("header")) throw new Error("Ctrl+Z left Present");
+    } finally { await _pdhEnd(); }
+  }},
+  { name: "PDH3: Backspace deletes and skips hidden slides; last slide lands back; modifiers, repeat, text fields and dialogs are ignored", fn: async () => {
+    const tok = {};
+    let input = null;
+    try {
+      await _pdhStart(_pdhMain());
+      await _pdhStep("ArrowRight"); await _pdhStep("ArrowRight");
+      await _pdhSel(0, "PDHB1");
+      const p0 = _pdhPast();
+      _key("Backspace", { ctrlKey: true }); _key("Delete", { altKey: true }); _key("Delete", { metaKey: true });
+      _key("H", { shiftKey: true }); _key("h", { ctrlKey: true }); _key("Delete", { repeat: true });
+      VELA_OPEN_CHROME.modals.add(tok); _key("Delete"); _key("h"); VELA_OPEN_CHROME.modals.delete(tok);
+      input = document.createElement("input"); document.body.appendChild(input); input.focus(); _key("Backspace"); _key("h"); input.remove(); input = null;
+      await _wait(200);
+      if (_pdhPast() !== p0 || _pdhToast() || !_pdhOn("PDHB1")) throw new Error("an ignored key changed the deck");
+      await _pdhStep("Backspace");
+      await _waitFor(() => _pdhMsg() === "Slide deleted", 1000).catch(() => { throw new Error("Backspace did not delete"); });
+      _pdhOneStep(p0);
+      await _pdhSel(1, "PDHB3");
+      _key("z", { ctrlKey: true });
+      await _pdhSel(0, "PDHB1");
+      await _pdhStep("ArrowRight");
+      await _pdhSel(2, "PDHB3");
+      await _pdhStep("Delete");
+      await _pdhSel(0, "PDHB1");
+      _key("z", { ctrlKey: true });
+      await _pdhSel(2, "PDHB3");
+      if (_pdhToast()) throw new Error("toast still open after undo");
+    } finally { VELA_OPEN_CHROME.modals.delete(tok); input?.remove(); await _pdhEnd(); }
+  }},
+  { name: "PDH4: the last visible slide cannot be deleted or hidden", fn: async () => {
+    try {
+      await _pdhStart(_pdhDeck([{ id: "pdh-s", title: "PDH Solo", slides: [_pdhSlide("PDHS1"), _pdhSlide("PDHS2", true)] }]));
+      await _pdhSel(0, "PDHS1");
+      const p = _pdhPast();
+      _key("Delete");
+      await _waitFor(() => _pdhNav("Can't remove the last visible slide"), 1000).catch(() => { throw new Error("no block notice for Del"); });
+      await _pdhStep("h");
+      await _pdhStep("Backspace");
+      if (_pdhPast() !== p || _pdhToast() || !_pdhOn("PDHS1")) throw new Error("the last visible slide was changed");
+    } finally { await _pdhEnd(); }
+  }},
+  { name: "PDH5: H on a hidden detour slide shows it and stays; undo hides it again and keeps the detour", fn: async () => {
+    let past = null;
+    try {
+      await _exitFullscreen();
+      _hooks().restoreStartupDeck(); await _wait(200);
+      await _selectFirstModule();
+      past = await _pdPrepare();
+      await _pdEnterPresent();
+      await _pdJump(false);
+      const at = _pdSel();
+      const p = _pdhPast();
+      _key("h");
+      await _waitFor(() => _pdhMsg() === "Slide shown", 1000).catch(() => { throw new Error("no 'Slide shown' toast"); });
+      _pdhOneStep(p);
+      if (_hooks().getCurrentSlideForTest()?.hidden) throw new Error("H did not show the hidden slide");
+      await _wait(300);
+      if (!_pdSame(_pdSel(), at) || !_pdOnSlide("PDBACKUP")) throw new Error("H moved off the detour slide");
+      _key("z", { ctrlKey: true });
+      await _waitFor(() => !_pdhToast() && _hooks().getCurrentSlideForTest()?.hidden, 1500).catch(() => { throw new Error("Ctrl+Z did not hide the slide again"); });
+      await _wait(300);
+      if (!_pdSame(_pdSel(), at) || !_pdOnSlide("PDBACKUP")) throw new Error("undo moved off the detour slide");
+    } finally { await _exitFullscreen(); if (past != null) await _mrdUndoTo(past); }
+  }},
+  { name: "PDH6: editor Del is unchanged (no toast); Backspace/H do nothing in the editor and the Presenter View", fn: async () => {
+    try {
+      await _pdhStart(_pdhMain());
+      await _pdhStep("s");
+      await _waitFor(() => _$("[data-testid='presenter-view']"), 1500).catch(() => { throw new Error("Presenter view did not open"); });
+      const p0 = _pdhPast();
+      await _pdhStep("h"); await _pdhStep("Backspace");
+      if (_pdhPast() !== p0 || _pdhToast()) throw new Error("H/Backspace acted in the Presenter View");
+      await _pdhStep("s");
+      await _waitFor(() => !_$("[data-testid='presenter-view']"), 1500);
+      await _exitFullscreen();
+      await _pdhStep("ArrowRight");
+      await _waitFor(() => _pdSel()?.slideIdx === 1, 1500).catch(() => { throw new Error("editor did not reach slide 2"); });
+      const p1 = _pdhPast();
+      await _pdhStep("h"); await _pdhStep("Backspace");
+      if (_pdhPast() !== p1) throw new Error("H/Backspace changed the deck in the editor");
+      await _pdhStep("Delete");
+      await _waitFor(() => _pdSel()?.slideIdx === 0, 1500).catch(() => { throw new Error("editor Del did not go to the previous slide"); });
+      _pdhOneStep(p1);
+      if (_pdhToast()) throw new Error("editor Del shows the Present undo toast");
+      if (_hooks().getCurrentSlideForTest()?.blocks?.[0]?.text !== "PDHA1") throw new Error("editor Del removed the wrong slide");
+    } finally { await _pdhEnd(); }
+  }},
+  { name: "PDH7: Student mode: Del, Backspace and H do nothing in Present (no deck change, no undo step, no toast)", fn: async () => {
+    try {
+      await _pdhStart(_pdhMain());
+      await _pdhSel(1, "PDHA1");
+      _click("[data-testid='student-toggle']");
+      await _waitFor(() => _$("[data-teacher-panel]"), 3000).catch(() => { throw new Error("student mode did not turn on"); });
+      const p0 = _pdhPast(), d0 = _paeAll();
+      for (const k of ["Delete", "Backspace", "h"]) await _pdhStep(k);
+      await _wait(300);
+      if (_pdhPast() !== p0 || _paeAll() !== d0) throw new Error(`a key changed the deck in student mode: ${_paeAll()}`);
+      if (_pdhToast() || ["Slide deleted", "Slide hidden", "Can't remove the last visible slide", "Title card — nothing to remove"].some(_pdhNav)) throw new Error("a toast shows in student mode");
+      await _pdhSel(1, "PDHA1");
+    } finally {
+      if (_$("[data-teacher-panel]")) { _click("[data-testid='student-toggle']"); await _waitFor(() => !_$("[data-teacher-panel]"), 2000).catch(() => {}); }
+      await _pdhEnd();
+    }
+  }},
+]);
+
+// v13.84 Present detour bar: every Present TOC jump to another slide shows a
+// Back / Keep here bar. Back (button, B, Esc, Alt+←) returns to the slide before
+// the FIRST jump, held by slide identity; Keep here (button, K) closes it.
+// Test deck: module A (title card) = A1..A4; module B = B1, B2 (hidden), B3.
+const _pdbDeck = () => _pdhDeck([
+  { id: "pdb-a", title: "PDB Module A", presentCard: true, slides: [_pdhSlide("PDBA1"), _pdhSlide("PDBA2"), _pdhSlide("PDBA3"), _pdhSlide("PDBA4")] },
+  { id: "pdb-b", title: "PDB Module B", slides: [_pdhSlide("PDBB1"), { hidden: true, blocks: [{ type: "heading", text: "PDBB2" }, { type: "text", text: "zqxpdb word" }] }, _pdhSlide("PDBB3")] },
+]);
+const _pdbBar = () => _$("[data-testid='detour-bar']");
+const _pdbBackText = () => _$("[data-testid='detour-back']")?.textContent || "";
+// Import gives modules new ids: the heading text names the module and slide.
+const _pdbAt = (id, idx, text) => _waitFor(() => { const s = _pdSel(); return s && s.slideIdx === idx && _pdhOn(text); }, 1500)
+  .catch(() => { throw new Error(`expected ${id} slide ${idx} (${text}), got ${JSON.stringify(_pdSel())}`); });
+// Open the Present TOC, type a word, and click the row that shows `text`.
+const _pdbJump = async (word, text) => {
+  document.activeElement?.blur?.();
+  _key("e", { ctrlKey: true });
+  await _waitFor(_hfeTocOpen, 2000).catch(() => { throw new Error("the Present TOC did not open"); });
+  await _wait(150);
+  _type(_psnInput(), word);
+  const row = await _waitFor(() => _psnRows().find((r) => (r.textContent || "").includes(text)), 1500).catch(() => { throw new Error(`no TOC row for ${text}`); });
+  _click(row);
+  await _waitFor(() => !_hfeTocOpen() && _pdhOn(text), 1500).catch(() => { throw new Error(`the jump did not show ${text}`); });
+  await _wait(150);
+  document.activeElement?.blur?.();
+};
+const _pdbNoBar = async (why) => { await _wait(150); if (_pdbBar()) throw new Error(why); };
+uiSuite("present-detour-back", [
+  { name: "PDB1: a row jump to a visible slide in another module shows the bar; arrows move on and it stays; B returns", fn: async () => {
+    try {
+      await _pdhStart(_pdbDeck());
+      await _pdbAt("pdb-a", 1, "PDBA1");
+      await _pdhStep("ArrowRight");
+      await _pdbAt("pdb-a", 2, "PDBA2");
+      if (_pdbBar()) throw new Error("normal navigation shows the bar");
+      await _pdbJump("PDBB3", "PDBB3");
+      await _pdbAt("pdb-b", 2, "PDBB3");
+      if (!_pdbBar()) throw new Error("no bar after a jump to a visible slide");
+      if (!_pdbBackText().includes("PDBA2")) throw new Error("the Back label does not name the return slide: " + _pdbBackText());
+      await _pdhStep("ArrowLeft");
+      await _pdbAt("pdb-b", 0, "PDBB1"); // the hidden B2 is skipped
+      await _pdhStep(" ");
+      await _pdbAt("pdb-b", 2, "PDBB3");
+      if (!_pdbBar()) throw new Error("the bar closed when the arrows moved on");
+      await _pdhStep("b");
+      await _pdbAt("pdb-a", 2, "PDBA2");
+      await _pdbNoBar("the bar stays after Back");
+      if (_$("header")) throw new Error("Back left Present");
+    } finally { await _pdhEnd(); }
+  }},
+  { name: "PDB2: a jump to a hidden slide shows the bar and no auto-skip; → goes to the next visible slide; Esc returns, Present stays", fn: async () => {
+    try {
+      await _pdhStart(_pdbDeck());
+      await _pdhStep("ArrowRight");
+      await _pdbAt("pdb-a", 2, "PDBA2");
+      await _pdbJump("zqxpdb", "PDBB2");
+      await _wait(400); // the hidden-slide auto-skip must not move off the jump target
+      await _pdbAt("pdb-b", 1, "PDBB2");
+      if (!_pdbBar()) throw new Error("no bar after a jump to a hidden slide");
+      if (_slideCounterEl()) throw new Error("the hidden slide shows a slide number");
+      await _pdhStep("ArrowRight");
+      await _pdbAt("pdb-b", 2, "PDBB3");
+      if (!_pdbBar()) throw new Error("the bar closed when → moved on");
+      await _pdhStep("Escape");
+      await _pdbAt("pdb-a", 2, "PDBA2");
+      await _pdbNoBar("the bar stays after Esc");
+      if (_$("header")) throw new Error("Esc with the bar left Present");
+    } finally { await _pdhEnd(); }
+  }},
+  { name: "PDB3: chained jumps keep the first return point; Alt+← returns (default prevented); the Back button returns", fn: async () => {
+    try {
+      await _pdhStart(_pdbDeck());
+      await _pdhStep("ArrowRight");
+      await _pdbAt("pdb-a", 2, "PDBA2");
+      await _pdbJump("PDBB3", "PDBB3");
+      await _pdbJump("PDBA4", "PDBA4");
+      await _pdbAt("pdb-a", 4, "PDBA4");
+      await _pdbJump("PDBB1", "PDBB1");
+      if (!_pdbBackText().includes("PDBA2")) throw new Error("a chained jump changed the return point: " + _pdbBackText());
+      const ev = new KeyboardEvent("keydown", { key: "ArrowLeft", altKey: true, bubbles: true, cancelable: true });
+      document.body.dispatchEvent(ev);
+      if (!ev.defaultPrevented) throw new Error("Alt+← did not prevent the browser back");
+      await _pdbAt("pdb-a", 2, "PDBA2");
+      await _pdbNoBar("the bar stays after Alt+←");
+      await _pdbJump("PDBB3", "PDBB3");
+      _click("[data-testid='detour-back']");
+      await _pdbAt("pdb-a", 2, "PDBA2");
+      await _pdbNoBar("the bar stays after the Back button");
+    } finally { await _pdhEnd(); }
+  }},
+  { name: "PDB4: K and Keep here close the bar and stay; a jump to the current slide shows no bar; leaving Present closes it", fn: async () => {
+    try {
+      await _pdhStart(_pdbDeck());
+      await _pdhStep("ArrowRight");
+      await _pdbAt("pdb-a", 2, "PDBA2");
+      await _pdbJump("PDBA2", "PDBA2");
+      await _pdbNoBar("a jump to the current slide shows the bar");
+      await _pdbJump("PDBB3", "PDBB3");
+      await _pdhStep("k");
+      await _pdbNoBar("K did not close the bar");
+      await _pdbAt("pdb-b", 2, "PDBB3");
+      await _pdbJump("PDBA4", "PDBA4");
+      if (!_pdbBackText().includes("PDBB3")) throw new Error("the return point after K is not the slide kept: " + _pdbBackText());
+      _click("[data-testid='detour-keep']");
+      await _pdbNoBar("Keep here did not close the bar");
+      await _pdbAt("pdb-a", 4, "PDBA4");
+      await _pdbJump("PDBB1", "PDBB1");
+      if (!_pdbBar()) throw new Error("no bar before leaving Present");
+      await _exitFullscreen();
+      await _pdbNoBar("the bar stays after leaving Present");
+      await _sesUiPresent();
+      await _pdbNoBar("the bar shows again after re-entering Present");
+    } finally { await _pdhEnd(); }
+  }},
+  { name: "PDB5: a slide deleted or put back before the return slide: Back still lands on the return slide", fn: async () => {
+    try {
+      await _pdhStart(_pdbDeck());
+      await _pdhStep("ArrowRight"); await _pdhStep("ArrowRight");
+      await _pdbAt("pdb-a", 3, "PDBA3");
+      await _pdbJump("PDBB3", "PDBB3");
+      for (const t of ["PDBB1", "PDBA4", "PDBA3", "PDBA2"]) { await _pdhStep("ArrowLeft"); await _waitFor(() => _pdhOn(t), 1500).catch(() => { throw new Error("← did not reach " + t); }); }
+      // Delete A2 (before the return slide), then undo: A2 comes back before it.
+      await _pdhStep("Delete");
+      await _waitFor(() => _pdhMsg() === "Slide deleted", 1000).catch(() => { throw new Error("no 'Slide deleted' toast"); });
+      if (!_pdbBar()) throw new Error("the bar closed when a different slide was deleted");
+      _key("z", { ctrlKey: true });
+      await _pdbAt("pdb-a", 2, "PDBA2");
+      if (!_pdbBar()) throw new Error("the bar is gone after undo");
+      await _pdhStep("b");
+      await _pdbAt("pdb-a", 3, "PDBA3");
+      // Again, now with the delete kept: the return slide moves up by one.
+      await _pdbJump("PDBB3", "PDBB3");
+      for (const t of ["PDBB1", "PDBA4", "PDBA3", "PDBA2"]) { await _pdhStep("ArrowLeft"); await _waitFor(() => _pdhOn(t), 1500).catch(() => { throw new Error("← did not reach " + t); }); }
+      await _pdhStep("Delete");
+      await _pdbAt("pdb-a", 2, "PDBA3");
+      await _pdhStep("ArrowRight");
+      await _pdbAt("pdb-a", 3, "PDBA4");
+      await _pdhStep("b");
+      await _pdbAt("pdb-a", 2, "PDBA3");
+    } finally { await _pdhEnd(); }
+  }},
+  { name: "PDB6: the return slide deleted closes the bar; B then does nothing", fn: async () => {
+    try {
+      await _pdhStart(_pdbDeck());
+      await _pdhStep("ArrowRight");
+      await _pdbAt("pdb-a", 2, "PDBA2");
+      await _pdbJump("PDBB3", "PDBB3");
+      for (const t of ["PDBB1", "PDBA4", "PDBA3", "PDBA2"]) { await _pdhStep("ArrowLeft"); await _waitFor(() => _pdhOn(t), 1500).catch(() => { throw new Error("← did not reach " + t); }); }
+      await _pdhStep("Delete");
+      await _pdbAt("pdb-a", 2, "PDBA3");
+      await _pdbNoBar("the bar stays after its return slide was deleted");
+      await _pdhStep("b");
+      await _pdbAt("pdb-a", 2, "PDBA3");
+      if (_$("header")) throw new Error("B left Present");
+    } finally { await _pdhEnd(); }
+  }},
+  { name: "PDB7: B / K / Alt+← ignored in a text field, with a dialog open, with Ctrl or Shift, when held; Presenter view badge text", fn: async () => {
+    const token = {};
+    try {
+      await _pdhStart(_pdbDeck());
+      await _pdhStep("ArrowRight");
+      await _pdbAt("pdb-a", 2, "PDBA2");
+      await _pdbJump("PDBB3", "PDBB3");
+      _key("e", { ctrlKey: true });
+      await _waitFor(_hfeTocOpen, 2000);
+      await _wait(150);
+      _psnInput().focus();
+      for (const k of ["b", "k"]) _key(k);
+      _key("ArrowLeft", { altKey: true });
+      await _wait(200);
+      if (!_pdbBar() || !_pdhOn("PDBB3")) throw new Error("a key in the search field acted on the bar");
+      _key("Escape"); // the first Esc may only clear the search text
+      await _wait(150);
+      if (_hfeTocOpen()) _key("Escape");
+      await _waitFor(() => !_hfeTocOpen(), 1500).catch(() => { throw new Error("Esc did not close the TOC"); });
+      await _wait(150);
+      if (!_pdbBar() || !_pdhOn("PDBB3")) throw new Error("Esc that closed the TOC also went back");
+      document.activeElement?.blur?.();
+      // (A real dialog owns the arrow keys itself; this token checks B / K only.)
+      VELA_OPEN_CHROME.modals.add(token);
+      for (const k of ["b", "k"]) _key(k);
+      await _wait(200);
+      VELA_OPEN_CHROME.modals.delete(token);
+      if (!_pdbBar() || !_pdhOn("PDBB3")) throw new Error("a key acted on the bar while a dialog was open");
+      _key("b", { ctrlKey: true }); _key("B", { shiftKey: true }); _key("k", { metaKey: true }); _key("b", { repeat: true }); _key("k", { repeat: true });
+      await _wait(200);
+      if (!_pdbBar() || !_pdhOn("PDBB3")) throw new Error("a modified or held key acted on the bar");
+      await _pdhStep("s");
+      const badge = await _waitFor(() => _$("[data-testid='presenter-detour']"), 1500).catch(() => { throw new Error("Presenter view shows no detour badge"); });
+      const txt = badge.textContent || "";
+      if (!txt.includes("B back to PDB Module A · PDBA2") || !txt.includes("K keep here")) throw new Error("badge text: " + txt);
+      await _pdhStep("s");
+      await _waitFor(() => !_$("[data-testid='presenter-view']"), 1500);
+    } finally { VELA_OPEN_CHROME.modals.delete(token); await _pdhEnd(); }
+  }},
+  { name: "PDB8: Keep here (K or the button) on a hidden jump slide: you stay, no slide number; → moves on; ← skips the hidden slide", fn: async () => {
+    try {
+      await _pdhStart(_pdbDeck());
+      await _pdhStep("ArrowRight");
+      await _pdbAt("pdb-a", 2, "PDBA2");
+      for (const how of ["K", "button"]) {
+        await _pdbJump("zqxpdb", "PDBB2");
+        await _pdbAt("pdb-b", 1, "PDBB2");
+        if (how === "K") await _pdhStep("k"); else _click("[data-testid='detour-keep']");
+        await _pdbNoBar(`Keep here (${how}) did not close the bar`);
+        await _wait(400); // the hidden-slide auto-skip must not move off the kept slide
+        await _pdbAt("pdb-b", 1, "PDBB2");
+        if (_slideCounterEl()) throw new Error(`the kept hidden slide shows a slide number (${how})`);
+        await _pdhStep("ArrowRight");
+        await _pdbAt("pdb-b", 2, "PDBB3");
+        await _pdhStep("ArrowLeft");
+        await _pdbAt("pdb-b", 0, "PDBB1"); // the hidden B2 is skipped again
+      }
+    } finally { await _pdhEnd(); }
+  }},
+  { name: "PDB9: story slide after a jump: Esc zooms out first and the bar stays; the next Esc goes back", fn: async () => {
+    try {
+      await _pdhStart(_pdhDeck([
+        { id: "pdb-a", title: "PDB Module A", presentCard: true, slides: [_pdhSlide("PDBA1"), _pdhSlide("PDBA2")] },
+        { id: "pdb-s", title: "PDB Story", slides: [_pdhSlide("PDBS1"), { story: true, blocks: [{ type: "heading", text: "PDBS2" }, ..._wp5Imgs(2)] }] },
+      ]));
+      await _pdhStep("ArrowRight");
+      await _pdbAt("pdb-a", 2, "PDBA2");
+      await _pdbJump("PDBS1", "PDBS1");
+      await _pdbAt("pdb-s", 0, "PDBS1");
+      await _pdhStep("ArrowRight");
+      await _pdbAt("pdb-s", 1, "PDBS2");
+      if (!_wp5ZoomedAt(1)) await _wp5Step("ArrowRight", () => _wp5ZoomedAt(1), "zoom image 1");
+      if (!_pdbBar()) throw new Error("no bar on the zoomed story slide");
+      await _wp5Step("Escape", () => _wp5Grid(), "zoom out");
+      await _pdbAt("pdb-s", 1, "PDBS2");
+      if (!_pdbBar()) throw new Error("Esc on a zoomed story image closed the bar");
+      await _pdhStep("Escape");
+      await _pdbAt("pdb-a", 2, "PDBA2");
+      await _pdbNoBar("the bar stays after the second Esc");
+      if (_$("header")) throw new Error("Esc left Present");
+    } finally { await _pdhEnd(); }
+  }},
+  { name: "PDB10: H on a hidden jump slide shows it: slide number back, bar stays; Undo hides it again and you stay on it", fn: async () => {
+    try {
+      await _pdhStart(_pdbDeck());
+      await _pdhStep("ArrowRight");
+      await _pdbAt("pdb-a", 2, "PDBA2");
+      await _pdbJump("zqxpdb", "PDBB2");
+      await _pdbAt("pdb-b", 1, "PDBB2");
+      if (_slideCounterEl()) throw new Error("the hidden jump slide shows a slide number");
+      await _pdhStep("h");
+      await _waitFor(() => _pdhMsg() === "Slide shown", 1000).catch(() => { throw new Error("no 'Slide shown' toast"); });
+      await _waitFor(() => !!_slideCounterEl(), 1500).catch(() => { throw new Error("the shown slide has no slide number"); });
+      if (!_pdbBar()) throw new Error("H closed the bar");
+      await _pdbAt("pdb-b", 1, "PDBB2");
+      _click("[data-testid='present-undo-btn']");
+      await _waitFor(() => !_pdhToast() && !_slideCounterEl(), 1500).catch(() => { throw new Error("Undo did not hide the slide again"); });
+      await _wait(400); // no auto-skip off the jump slide after the undo
+      await _pdbAt("pdb-b", 1, "PDBB2");
+      if (!_pdbBar()) throw new Error("the bar closed after the undo");
+    } finally { await _pdhEnd(); }
+  }},
+  { name: "PDB-BR: with branding the bar sits above the footer strip; with the clock on it sits above the clock chip", fn: async () => {
+    try {
+      const d = _pdbDeck();
+      d.branding = { enabled: true, footerLeft: "PDBFOOTMARK", footerRight: "auto" };
+      await _pdhStart(d);
+      await _pdhStep("ArrowRight");
+      await _pdbAt("pdb-a", 2, "PDBA2");
+      await _pdbJump("PDBB3", "PDBB3");
+      const bar = _pdbBar();
+      if (!bar) throw new Error("no bar after a jump");
+      const foot = await _waitFor(() => _$$("div,span").filter((el) => el.children.length === 0 && (el.textContent || "").trim() === "PDBFOOTMARK").pop(), 1500)
+        .catch(() => { throw new Error("no branding footer text"); });
+      // The footer strip is the text's parent row; compare with its top edge.
+      const strip = foot.parentElement || foot;
+      const bb = bar.getBoundingClientRect(), fb = strip.getBoundingClientRect();
+      if (bb.bottom > fb.top + 0.5) throw new Error(`bar bottom ${bb.bottom.toFixed(1)} overlaps the footer strip top ${fb.top.toFixed(1)}`);
+      await _clkOn().catch(() => { throw new Error("the clock chip did not show"); });
+      await _wait(150);
+      const cb = _clkChip().getBoundingClientRect(), b2 = _pdbBar().getBoundingClientRect();
+      if (b2.bottom > cb.top + 0.5) throw new Error(`bar bottom ${b2.bottom.toFixed(1)} overlaps the clock chip top ${cb.top.toFixed(1)}`);
+    } finally {
+      if (_clkBtn()?.getAttribute("aria-pressed") === "true") { _click(_clkBtn()); await _wait(150); }
+      try { localStorage.removeItem(VELA_PRESENT_CLOCK_KEY); } catch {}
+      await _pdhEnd();
+    }
+  }},
+]);
+
+// v13.85 Present / Presenter AI Edit (E). The deferred agent transport makes
+// the AI path run for real offline. Deck: _pdhMain (module A has a title card).
+const _paeDock = () => _$("[data-testid='present-ai-dock']");
+const _paeOverlay = () => _$$("div").find((d) => { const cs = getComputedStyle(d); return cs.position === "fixed" && cs.zIndex === "9999"; }) || null;
+// Import gives modules new ids: "pdh-a" / "pdh-b" name the first / second module.
+const _paeMods = () => _hooks().getDeckTextsForTest() || [];
+const _paeId = (id) => (id === "pdh-a" ? _paeMods()[0]?.id : id === "pdh-b" ? _paeMods()[1]?.id : id);
+const _paeTexts = (id) => _paeMods().find((m) => m.id === _paeId(id))?.texts || null;
+const _paeAll = () => JSON.stringify(_hooks().getDeckTextsForTest());
+const _paeReply = (text) => JSON.stringify({ blocks: [{ type: "heading", text }], duration: 30 });
+const _paeOpen = async (id = "present-ai-dock") => {
+  document.activeElement?.blur?.(); _key("e");
+  return _waitFor(() => _$(`[data-testid='${id}-input']`), 1500).catch(() => { throw new Error(`E did not open ${id}`); });
+};
+const _paeApply = async (transport, prompt, id) => {
+  const ta = await _paeOpen(id);
+  _type(ta, prompt); _key("Enter");
+  await _waitFor(() => transport.pending() === 1, 1500).catch(() => { throw new Error("Enter did not start the AI edit"); });
+};
+const _paeRun = async (fn, ai = true) => {
+  const transport = ai ? _hooks().installDeferredAgentTransport?.() : null;
+  if ((ai && !transport) || !_hooks().getDeckTextsForTest) throw new Error("AI test hooks missing");
+  try { await _pdhStart(_pdhMain()); await fn(transport); }
+  finally {
+    if (transport) { while (transport.pending()) transport.rejectNext("cleanup"); transport.restore(); }
+    await _pdhEnd();
+  }
+};
+const _paeRect = (sel) => { const el = _$(sel); if (!el) throw new Error(`${sel} missing`); const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height, b: r.bottom }; };
+const _paeSame = (a, b) => ["x", "y", "w", "h"].every((k) => Math.abs(a[k] - b[k]) < 0.6);
+// Two on-screen rects must not intersect; `what` names them in the error.
+const _paeApart = (a, b, what) => {
+  if (!a.width || !a.height || !b.width || !b.height) throw new Error(`${what}: an element is not visible`);
+  if (a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom) throw new Error(`${what} overlap: [${Math.round(a.left)},${Math.round(a.top)},${Math.round(a.right)},${Math.round(a.bottom)}] / [${Math.round(b.left)},${Math.round(b.top)},${Math.round(b.right)},${Math.round(b.bottom)}]`);
+};
+// The visible toast pill (the toast row itself spans the full width).
+const _paeToastPill = () => { const t = _pdhToast(); if (!t?.firstElementChild) throw new Error("no undo toast"); return t.firstElementChild.getBoundingClientRect(); };
+// Nothing covers the centre of `el` (a click there reaches el).
+const _paeOnTop = (el, what) => {
+  if (!el) throw new Error(`${what} missing`);
+  const r = el.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+  if (!hit || !(el === hit || el.contains(hit))) throw new Error(`${what} is covered by ${hit?.tagName || "nothing"} ${hit?.getAttribute?.("data-testid") || ""}`);
+};
+
+uiSuite("present-ai-edit", [
+  { name: "PAE1: E opens the dock in Present: in the overlay, bottom right, just above the slide-number chip, no text under 12px", fn: () => _paeRun(async () => {
+    await _pdhSel(1, "PDHA1");
+    const ta = await _paeOpen();
+    if (document.activeElement !== ta) throw new Error("the dock textarea has no focus");
+    const dock = _paeDock(), r = dock.getBoundingClientRect(), overlay = _paeOverlay();
+    if (!overlay || !overlay.contains(dock)) throw new Error("the dock is not inside the Present overlay");
+    if (r.width < 200 || r.height < 30) throw new Error(`the dock is not visible: ${r.width}x${r.height}`);
+    if (innerWidth - r.right > 40 || r.left < innerWidth / 2) throw new Error(`the dock is not bottom right: ${r.left}-${r.right} of ${innerWidth}`);
+    const chip = _$$("*", overlay).find((el) => el.children.length === 0 && /^\d+ \/ \d+$/.test((el.textContent || "").trim()));
+    if (!chip) throw new Error("no slide-number chip");
+    const c = chip.getBoundingClientRect();
+    if (r.bottom > c.top) throw new Error(`the dock overlaps the slide-number chip (dock bottom ${r.bottom}, chip top ${c.top})`);
+    if (c.top - r.bottom > 40) throw new Error(`the dock is not directly above the chip (gap ${c.top - r.bottom})`);
+    const small = _$$("*", dock).filter((el) => (el.children.length === 0 && (el.textContent || "").trim() || el.tagName === "TEXTAREA") && parseFloat(getComputedStyle(el).fontSize) < 12);
+    if (small.length) throw new Error(`dock text under 12px: ${small.map((el) => el.tagName).join(",")}`);
+  }) },
+  { name: "PAE2: keys typed in the dock never act on Present; Esc closes the dock only", fn: () => _paeRun(async () => {
+    await _pdhSel(1, "PDHA1");
+    const ta = await _paeOpen();
+    _type(ta, "abc");
+    const p0 = _pdhPast(), s0 = JSON.stringify(_pdSel()), d0 = _paeAll();
+    for (const k of ["Delete", "Backspace", "h", "H", "b", "k", "ArrowRight", "ArrowLeft", " ", "e", "f", "g", "c", "t", "s", "r", "?"]) { ta.focus(); _key(k); await _wait(20); }
+    await _wait(200);
+    if (_pdhPast() !== p0 || _paeAll() !== d0) throw new Error("a key typed in the dock changed the deck");
+    if (JSON.stringify(_pdSel()) !== s0) throw new Error("a key typed in the dock moved the slide");
+    if (!_paeDock() || !_paeOverlay()) throw new Error("a key typed in the dock closed the dock or Present");
+    if (_$("[data-testid='presenter-view']") || _$("[data-vela-modal]")) throw new Error("a key typed in the dock opened a view or dialog");
+    ta.focus(); _key("Escape");
+    await _waitFor(() => !_paeDock(), 1000).catch(() => { throw new Error("Esc did not close the dock"); });
+    await _wait(200);
+    if (!_paeOverlay() || !_pdhOn("PDHA1")) throw new Error("Esc in the dock also left Present or moved the slide");
+  }) },
+  { name: "PAE3: Apply edits the right slide in a module with a title card; Slide updated toast; Undo button and Ctrl+Z each restore in one step", fn: () => _paeRun(async (tr) => {
+    await _pdhSel(1, "PDHA1");
+    await _paeApply(tr, "make it louder");
+    await _waitFor(() => _$("[data-testid='present-ai-dock-running']") && _$("[data-testid='present-ai-shimmer']"), 1000).catch(() => { throw new Error("no running state or no shimmer"); });
+    document.activeElement?.blur?.(); _key("e"); await _wait(80); _key("e"); await _wait(80); _key("Enter"); await _wait(80);
+    if (tr.pending() !== 1) throw new Error(`E during the run started another run (pending ${tr.pending()})`);
+    if (!_$("[data-testid='present-ai-dock-running']")) throw new Error("E during the run hid the running state");
+    const p0 = _pdhPast();
+    tr.resolveNext(_paeReply("PAE EDITED"));
+    await _waitFor(() => _paeTexts("pdh-a")?.[0] === "PAE EDITED", 2000).catch(() => { throw new Error(`the edit did not land on the first slide: ${_paeAll()}`); });
+    if (JSON.stringify(_paeTexts("pdh-a")) !== '["PAE EDITED","PDHA2"]' || JSON.stringify(_paeTexts("pdh-b")) !== '["PDHB1","PDHB2","PDHB3"]') throw new Error(`another slide changed: ${_paeAll()}`);
+    _pdhOneStep(p0);
+    await _waitFor(() => _pdhMsg() === "Slide updated", 1000).catch(() => { throw new Error("no Slide updated toast"); });
+    if (_paeDock()) throw new Error("the dock stays open after the edit");
+    // One undo step back from the count after the edit (the history can be at its cap).
+    const p1 = _pdhPast();
+    _click("[data-testid='present-undo-btn']");
+    await _waitFor(() => _paeTexts("pdh-a")?.[0] === "PDHA1" && !_pdhToast(), 1500).catch(() => { throw new Error("Undo did not restore the slide"); });
+    if (_pdhPast() !== p1 - 1) throw new Error("Undo is not one step");
+    await _pdhSel(1, "PDHA1");
+    await _paeApply(tr, "again");
+    tr.resolveNext(_paeReply("PAE EDITED 2"));
+    await _waitFor(() => _paeTexts("pdh-a")?.[0] === "PAE EDITED 2" && _pdhMsg() === "Slide updated", 2000).catch(() => { throw new Error("second edit did not land"); });
+    const p2 = _pdhPast();
+    document.activeElement?.blur?.(); _key("z", { ctrlKey: true });
+    await _waitFor(() => _paeTexts("pdh-a")?.[0] === "PDHA1" && !_pdhToast(), 1500).catch(() => { throw new Error("Ctrl+Z did not restore the slide"); });
+    if (_pdhPast() !== p2 - 1) throw new Error("Ctrl+Z is not one step");
+    await _pdhSel(1, "PDHA1");
+  }) },
+  { name: "PAE4: navigate away during the run: the result lands on the origin slide", fn: () => _paeRun(async (tr) => {
+    await _pdhSel(1, "PDHA1");
+    await _pdhStep("ArrowRight"); await _pdhSel(2, "PDHA2");
+    await _paeApply(tr, "edit A2");
+    await _pdhStep("ArrowRight");
+    await _waitFor(() => _pdSel()?.itemId === _paeId("pdh-b") && _pdhOn("PDHB1"), 1500).catch(() => { throw new Error("did not move to module B"); });
+    tr.resolveNext(_paeReply("PAE A2 EDITED"));
+    await _waitFor(() => _paeTexts("pdh-a")?.[1] === "PAE A2 EDITED", 2000).catch(() => { throw new Error(`the result did not land on the origin slide: ${_paeAll()}`); });
+    if (_paeTexts("pdh-a")[0] !== "PDHA1" || JSON.stringify(_paeTexts("pdh-b")) !== '["PDHB1","PDHB2","PDHB3"]') throw new Error(`another slide changed: ${_paeAll()}`);
+    if (_pdSel()?.itemId !== _paeId("pdh-b") || !_pdhOn("PDHB1")) throw new Error("the landing moved the view");
+  }) },
+  { name: "PAE5: origin slide deleted during the run: result dropped with a toast, no slide changed", fn: () => _paeRun(async (tr) => {
+    await _pdhSel(1, "PDHA1");
+    await _pdhStep("ArrowRight"); await _pdhSel(2, "PDHA2");
+    await _paeApply(tr, "edit then delete");
+    await _pdhStep("Delete");
+    await _waitFor(() => JSON.stringify(_paeTexts("pdh-a")) === '["PDHA1"]', 1500).catch(() => { throw new Error("Del did not delete the origin slide"); });
+    const d0 = _paeAll(), p0 = _pdhPast();
+    tr.resolveNext(_paeReply("PAE SHOULD DROP"));
+    await _waitFor(() => _pdhNav("Slide changed — AI edit discarded"), 2000).catch(() => { throw new Error("no discard toast"); });
+    await _wait(150);
+    if (_paeAll() !== d0 || _pdhPast() !== p0) throw new Error(`a dropped AI edit changed the deck: ${_paeAll()}`);
+  }) },
+  { name: "PAE6: Presenter view: chip and E open the box under the preview; the preview keeps its size; Esc closes the box, not the Presenter view", fn: () => _paeRun(async (tr) => {
+    await _pdhSel(1, "PDHA1");
+    await _pdhStep("s");
+    await _waitFor(() => _$("[data-testid='presenter-view']"), 1500).catch(() => { throw new Error("S did not open the Presenter view"); });
+    await _wait(250);
+    const r0 = _paeRect("[data-testid='presenter-current']");
+    _click(await _waitFor(() => _$("[data-testid='presenter-ai-edit']"), 1000));
+    const ta = await _waitFor(() => _$("[data-testid='presenter-ai-box-input']"), 1500).catch(() => { throw new Error("the chip did not open the box"); });
+    await _wait(150);
+    const r1 = _paeRect("[data-testid='presenter-current']"), box = _paeRect("[data-testid='presenter-ai-box']"), n = _paeRect("[data-testid='presenter-notes']");
+    if (!_paeSame(r0, r1)) throw new Error(`the preview changed size: ${JSON.stringify(r0)} -> ${JSON.stringify(r1)}`);
+    if (box.y < r1.b - 0.5 || n.y < box.b - 0.5) throw new Error("the box is not between the preview and the notes");
+    if (_paeDock()) throw new Error("the Present dock shows under the Presenter view");
+    ta.focus(); _key("Escape");
+    await _waitFor(() => !_$("[data-testid='presenter-ai-box']"), 1000).catch(() => { throw new Error("Esc did not close the box"); });
+    await _wait(150);
+    if (!_$("[data-testid='presenter-view']")) throw new Error("Esc in the box closed the Presenter view");
+    if (!_paeSame(r0, _paeRect("[data-testid='presenter-current']"))) throw new Error("the preview size changed after the box closed");
+    await _paeApply(tr, "presenter edit", "presenter-ai-box");
+    if (!_$("[data-testid='presenter-current']").classList.contains("vera-thinking")) throw new Error("no shimmer on the Presenter preview");
+    tr.resolveNext(_paeReply("PAE PRESENTER"));
+    await _waitFor(() => _paeTexts("pdh-a")?.[0] === "PAE PRESENTER", 2000).catch(() => { throw new Error("the Presenter edit did not land"); });
+    await _waitFor(() => _$("[data-testid='presenter-view'] [data-testid='present-undo-toast']"), 1000).catch(() => { throw new Error("no undo toast in the Presenter view"); });
+    await _paeOpen("presenter-ai-box");
+    document.activeElement?.blur?.(); _key("Escape");
+    await _waitFor(() => !_$("[data-testid='presenter-ai-box']"), 1000).catch(() => { throw new Error("Esc did not close the box first"); });
+    await _wait(100);
+    if (!_$("[data-testid='presenter-view']")) throw new Error("the first Esc closed the Presenter view");
+    _key("Escape");
+    await _waitFor(() => !_$("[data-testid='presenter-view']"), 1000).catch(() => { throw new Error("the second Esc did not close the Presenter view"); });
+    if (!_paeOverlay()) throw new Error("Esc left Present");
+  }) },
+  { name: "PAE7: AI not available: E shows the AI-unavailable toast, no box", fn: () => _paeRun(async () => {
+    await _pdhSel(1, "PDHA1");
+    document.activeElement?.blur?.(); _key("e");
+    await _waitFor(() => _pdhNav(VELA_AI_UNAVAILABLE_MSG), 1000).catch(() => { throw new Error("no AI-unavailable toast"); });
+    await _wait(150);
+    if (_paeDock()) throw new Error("the dock opened without AI");
+  }, false) },
+  { name: "PAE8: title card: E shows a toast, no box", fn: () => _paeRun(async () => {
+    await _pdhSel(1, "PDHA1");
+    await _pdhStep("ArrowLeft");
+    await _waitFor(() => _pdSel()?.slideIdx === 0 && !_pdhOn("PDHA1"), 1500).catch(() => { throw new Error("did not reach the title card"); });
+    document.activeElement?.blur?.(); _key("e");
+    await _waitFor(() => _pdhNav("Title card can't be AI-edited"), 1000).catch(() => { throw new Error("no title-card toast"); });
+    await _wait(150);
+    if (_paeDock()) throw new Error("the dock opened on the title card");
+  }) },
+  { name: "PAE9: editor E and Quick Edit are unchanged (editor box, current slide, no Present toast)", fn: () => _paeRun(async (tr) => {
+    await _exitFullscreen();
+    await _wait(200);
+    document.activeElement?.blur?.(); _key("e");
+    const ta = await _waitFor(() => _$("[data-testid='quick-edit-input']"), 1500).catch(() => { throw new Error("E did not open the editor Quick Edit box"); });
+    if (_paeDock()) throw new Error("the Present dock opened in the editor");
+    const sel = _pdSel();
+    _type(ta, "editor edit"); _click("[data-testid='quick-edit-apply']");
+    await _waitFor(() => tr.pending() === 1, 1500).catch(() => { throw new Error("Apply did not start the editor edit"); });
+    tr.resolveNext(_paeReply("PAE EDITOR"));
+    await _waitFor(() => _paeTexts(sel.itemId)?.[sel.slideIdx] === "PAE EDITOR", 2000).catch(() => { throw new Error(`the editor edit did not land on the current slide: ${_paeAll()}`); });
+    await _wait(100);
+    if (_pdhToast()) throw new Error("the editor shows the Present undo toast");
+    document.activeElement?.blur?.(); _key("e");
+    const ta2 = await _waitFor(() => _$("[data-testid='quick-edit-input']"), 1500);
+    ta2.focus(); _key("Escape");
+    await _waitFor(() => !_$("[data-testid='quick-edit-input']"), 1000).catch(() => { throw new Error("Esc did not close the editor box"); });
+  }) },
+  { name: "PAE10: Presenter view: the Slide updated toast never covers the open box or its buttons", fn: () => _paeRun(async (tr) => {
+    await _pdhSel(1, "PDHA1");
+    await _pdhStep("s");
+    await _waitFor(() => _$("[data-testid='presenter-view']"), 1500).catch(() => { throw new Error("S did not open the Presenter view"); });
+    await _wait(250);
+    await _paeApply(tr, "presenter toast", "presenter-ai-box");
+    tr.resolveNext(_paeReply("PAE P TOAST"));
+    await _waitFor(() => _paeTexts("pdh-a")?.[0] === "PAE P TOAST" && _pdhMsg() === "Slide updated", 2000).catch(() => { throw new Error("the Presenter edit did not land with a toast"); });
+    await _paeOpen("presenter-ai-box");
+    await _wait(200);
+    if (!_pdhToast()) throw new Error("the toast closed when the box opened");
+    const box = _$("[data-testid='presenter-ai-box']"), t = _paeToastPill();
+    _paeApart(t, box.getBoundingClientRect(), "toast and Presenter box");
+    if (t.top < 0) throw new Error("the toast is off screen");
+    _paeOnTop(_$("[data-testid='presenter-ai-box-apply']"), "the Apply button");
+    _paeOnTop(_$("[data-testid='presenter-ai-box-close']"), "the box close button");
+    _paeOnTop(_$("[data-testid='present-undo-btn']"), "the Undo button");
+  }) },
+  { name: "PAE11: Present: dock, Slide updated toast and detour bar together never overlap (or cover the slide-number chip)", fn: () => _paeRun(async (tr) => {
+    await _pdhSel(1, "PDHA1");
+    await _pdbJump("PDHB3", "PDHB3");
+    if (!_pdbBar()) throw new Error("no detour bar after the TOC jump");
+    await _paeApply(tr, "detour edit");
+    tr.resolveNext(_paeReply("PAE DETOUR"));
+    await _waitFor(() => _paeTexts("pdh-b")?.[2] === "PAE DETOUR" && _pdhMsg() === "Slide updated", 2000).catch(() => { throw new Error(`the edit did not land with a toast: ${_paeAll()}`); });
+    await _paeOpen();
+    await _wait(200);
+    if (!_pdhToast() || !_pdbBar()) throw new Error("the toast or the detour bar closed when the dock opened");
+    const dock = _paeDock().getBoundingClientRect(), t = _paeToastPill(), bar = _pdbBar().getBoundingClientRect();
+    const chip = _$$("*", _paeOverlay()).find((el) => el.children.length === 0 && /^\d+ \/ \d+$/.test((el.textContent || "").trim()));
+    _paeApart(dock, t, "dock and toast");
+    _paeApart(dock, bar, "dock and detour bar");
+    _paeApart(t, bar, "toast and detour bar");
+    if (chip) _paeApart(dock, chip.getBoundingClientRect(), "dock and slide-number chip");
+    _paeOnTop(_$("[data-testid='present-ai-dock-apply']"), "the dock Apply button");
+    _paeOnTop(_$("[data-testid='present-undo-btn']"), "the Undo button");
+    _paeOnTop(_$("[data-testid='detour-back']"), "the detour Back button");
+  }) },
+  { name: "PAE12: editor: origin slide deleted during the run: result dropped with the editor toast", fn: () => _paeRun(async (tr) => {
+    await _exitFullscreen();
+    await _wait(200);
+    document.activeElement?.blur?.(); _key("e");
+    const ta = await _waitFor(() => _$("[data-testid='quick-edit-input']"), 1500).catch(() => { throw new Error("E did not open the editor Quick Edit box"); });
+    _type(ta, "edit then delete"); _click("[data-testid='quick-edit-apply']");
+    await _waitFor(() => tr.pending() === 1, 1500).catch(() => { throw new Error("Apply did not start the editor edit"); });
+    const before = _paeAll();
+    document.activeElement?.blur?.(); _key("Delete");
+    await _waitFor(() => _paeAll() !== before, 1500).catch(() => { throw new Error("the Delete key did not take the slide out"); });
+    const d0 = _paeAll(), p0 = _pdhPast();
+    tr.resolveNext(_paeReply("PAE EDITOR DROP"));
+    await _waitFor(() => (_$("[data-testid='paste-notice']")?.textContent || "").includes("Slide changed — AI edit discarded"), 2000).catch(() => { throw new Error("no editor discard toast"); });
+    await _wait(150);
+    if (_paeAll() !== d0 || _pdhPast() !== p0) throw new Error(`a dropped AI edit changed the deck: ${_paeAll()}`);
+    if (_$("[data-testid='quick-edit-input']")) throw new Error("the editor box stays open after the discard");
+  }) },
+  { name: "PAE13: navigate away during the run, then Undo: the view goes to the origin slide and shows it restored", fn: () => _paeRun(async (tr) => {
+    await _pdhSel(1, "PDHA1");
+    await _pdhStep("ArrowRight"); await _pdhSel(2, "PDHA2");
+    await _paeApply(tr, "edit A2");
+    await _pdhStep("ArrowRight");
+    await _waitFor(() => _pdSel()?.itemId === _paeId("pdh-b") && _pdhOn("PDHB1"), 1500).catch(() => { throw new Error("did not move to module B"); });
+    tr.resolveNext(_paeReply("PAE A2 UNDO"));
+    await _waitFor(() => _paeTexts("pdh-a")?.[1] === "PAE A2 UNDO" && _pdhMsg() === "Slide updated", 2000).catch(() => { throw new Error(`the result did not land: ${_paeAll()}`); });
+    _click("[data-testid='present-undo-btn']");
+    await _waitFor(() => _paeTexts("pdh-a")?.[1] === "PDHA2" && !_pdhToast(), 1500).catch(() => { throw new Error("Undo did not restore the slide"); });
+    await _waitFor(() => _pdSel()?.itemId === _paeId("pdh-a"), 1500).catch(() => { throw new Error(`Undo did not go to the origin module: ${JSON.stringify(_pdSel())}`); });
+    await _pdhSel(2, "PDHA2");
+  }) },
 ]);
 
 // ━━━ UI TEST RUNNER COMPONENT ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
