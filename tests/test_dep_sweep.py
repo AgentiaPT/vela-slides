@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -421,17 +422,28 @@ class TestGoToolchain(unittest.TestCase):
     def test_eol_floor_alone_is_a_warn_not_a_high(self):
         # go.mod 1.25 with pins on 1.26: when Go 1.27 ships, the old check
         # exited 4 on every default run over a FLOOR that still builds fine
-        # with a current toolchain. Only an EOL *pin* is a high.
-        orig = ds.latest_go_minors
-        ds.latest_go_minors = lambda offline=False: [(1, 26), (1, 27)]
-        try:
-            findings = ds.check_go_toolchain()
-            highs = [f for f in findings if f["severity"] == "high"]
-            self.assertEqual(highs, [], f"pins are 1.26 (supported) — no high expected: {highs}")
-            warns = [f for f in findings if "go.mod" in f["issue"]]
-            self.assertEqual(len(warns), 1, "the 1.25 floor should warn, not page")
-        finally:
-            ds.latest_go_minors = orig
+        # with a current toolchain. Only an EOL *pin* is a high. A fixture
+        # tree holds the versions, so the repo's own floor can move.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            agent = root / "vela-neutralino" / "extensions" / "agent"
+            agent.mkdir(parents=True)
+            (agent / "go.mod").write_text("module vela-agent\n\ngo 1.25\n")
+            (root / "vela-neutralino" / "Dockerfile").write_text("FROM golang:1.26-bookworm AS gobuild\n")
+            wf = root / ".github" / "workflows"
+            wf.mkdir(parents=True)
+            (wf / "ci.yml").write_text('          go-version: "1.26"\n')
+            orig_root, orig = ds.ROOT, ds.latest_go_minors
+            ds.ROOT = root
+            ds.latest_go_minors = lambda offline=False: [(1, 26), (1, 27)]
+            try:
+                findings = ds.check_go_toolchain()
+                highs = [f for f in findings if f["severity"] == "high"]
+                self.assertEqual(highs, [], f"pins are 1.26 (supported) — no high expected: {highs}")
+                warns = [f for f in findings if "go.mod" in f["issue"]]
+                self.assertEqual(len(warns), 1, "the 1.25 floor should warn, not page")
+            finally:
+                ds.ROOT, ds.latest_go_minors = orig_root, orig
 
     def test_eol_pin_is_a_high(self):
         orig = ds.latest_go_minors
