@@ -164,8 +164,9 @@ const velaClipboardReadSlides = async () => {
   return [];
 };
 
-const VELA_VERSION = "13.91";
+const VELA_VERSION = "13.92";
 const VELA_CHANGELOG = [
+  { v: "13.92", d: ["Dev: headless UI test battery parks the pointer outside the page, so newer headless browsers send no hover events to Present.", "Dev: a layout test accepts the alignment names that newer Chromium reports."] },
   { v: "13.91", d: ["Security (hardening, low): host-published state flags are now read by exact type through one shared helper, so page content cannot stand in for a host signal.", "Deck SVG: element ids in the app's reserved name space are dropped; other ids and their references stay.", "Regression tests added."] },
   { v: "13.90", d: ["Search: finds the visible text inside SVG blocks.", "Editor search: results sort by relevance (title and headings weigh more, then hit count).", "Search: several words find a slide that has all of them, in any block; \"quotes\" search an exact phrase.", "Present: the mouse wheel moves on from a section with no slides, and skips what the arrow keys skip."] },
   { v: "13.89", d: ["Dev: headless UI test battery runs about 2.5x faster (compressed page timers, same tests).", "Dev: security tests and waits on real file or image work keep real time.", "Dev: weekly real-time battery run in CI as a safety net.", "Dev: top-bar fit tests check each measured level edge instead of a full width sweep (faster, stricter)."] },
@@ -16321,7 +16322,8 @@ uiSuite("Editor UX (CR1–CR3)", [
     const bigImage = { type: "image", src: "data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='200'%20height='3000'%3E%3Crect%20width='200'%20height='3000'%20fill='%23ef4444'/%3E%3C/svg%3E" };
     const heavy = Array.from({ length: 18 }, (_, i) => ({ type: "text", text: `OVERFLOW ROW ${i + 1} ` + "content ".repeat(12) }));
     const expected = { top: "flex-start", center: "safe center", bottom: "safe flex-end" };
-    const justify = (el) => getComputedStyle(el).justifyContent;
+    // Chromium 158+ computes flex-start / flex-end as flow-start / flow-end.
+    const justify = (el) => getComputedStyle(el).justifyContent.replace(/\bflow-(start|end)\b/, "flex-$1");
     const presenterScope = () => _$("[data-testid='present-edit-toggle']")?.closest("[style*='position: fixed']") || null;
     const scopeFor = (mode) => mode === "editor" ? _$("[data-testid='slide-viewport']") : presenterScope();
     const inset = (el) => {

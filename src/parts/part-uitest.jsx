@@ -1334,7 +1334,8 @@ uiSuite("Editor UX (CR1–CR3)", [
     const bigImage = { type: "image", src: "data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='200'%20height='3000'%3E%3Crect%20width='200'%20height='3000'%20fill='%23ef4444'/%3E%3C/svg%3E" };
     const heavy = Array.from({ length: 18 }, (_, i) => ({ type: "text", text: `OVERFLOW ROW ${i + 1} ` + "content ".repeat(12) }));
     const expected = { top: "flex-start", center: "safe center", bottom: "safe flex-end" };
-    const justify = (el) => getComputedStyle(el).justifyContent;
+    // Chromium 158+ computes flex-start / flex-end as flow-start / flow-end.
+    const justify = (el) => getComputedStyle(el).justifyContent.replace(/\bflow-(start|end)\b/, "flex-$1");
     const presenterScope = () => _$("[data-testid='present-edit-toggle']")?.closest("[style*='position: fixed']") || null;
     const scopeFor = (mode) => mode === "editor" ? _$("[data-testid='slide-viewport']") : presenterScope();
     const inset = (el) => {

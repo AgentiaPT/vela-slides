@@ -327,6 +327,10 @@ async function main() {
     if (scale > 1) await enableTimeScale(page, scale);
     await page.goto('file://' + htmlPath, { waitUntil: 'load', timeout: 30000 });
     await waitBoot(page);
+    // Park the pointer outside the viewport. Newer headless-shell builds send
+    // real hover events at the default pointer position (0,0) after a layout
+    // change; that is the left edge, where Present opens its TOC on hover.
+    await page.mouse.move(-10, -10);
     // Prefer the headless hook if present; else dispatch the event and scrape.
     const res = await page.evaluate(async () => {
       if (typeof window.__velaRunUITests === 'function') return await window.__velaRunUITests();

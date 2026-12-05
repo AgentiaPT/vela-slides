@@ -342,7 +342,7 @@ add_lane add_item batch_add_items remove_item remove_lane rename_item rename_lan
 
 ## Navigability debt (WARN — candidates for banners or splits)
 
-- part-imports.jsx: 935-line unbannered stretch after line 555
+- part-imports.jsx: 935-line unbannered stretch after line 556
 - part-blocks.jsx: 828-line unbannered stretch after line 1422
 - part-canvas.jsx: 688-line unbannered stretch after line 153
 - part-canvas.jsx: 358-line unbannered stretch after line 856
@@ -350,7 +350,7 @@ add_lane add_item batch_add_items remove_item remove_lane rename_item rename_lan
 - part-slides.jsx: 368-line unbannered stretch after line 1202
 - part-slidepanel.jsx: 372-line unbannered stretch after line 568
 - part-slidepanel.jsx: 530-line unbannered stretch after line 1812
-- part-uitest.jsx: 616-line unbannered stretch after line 1255
+- part-uitest.jsx: 617-line unbannered stretch after line 1255
 - part-uitest2.jsx: 448-line unbannered stretch after line 2
 - part-uitest2.jsx: 593-line unbannered stretch after line 1457
 - part-uitest2.jsx: 858-line unbannered stretch after line 2376
