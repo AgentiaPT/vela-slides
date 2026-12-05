@@ -114,8 +114,11 @@ acknowledgment before the deck mounts.
    ```
    grep -n "fsGuard.allow" resources/js/*.js
    ```
-   This caps the *file* blast radius to Vela's own data. It is not a full
-   sandbox — same-realm JS can never be fully contained — and it is one
+   This guard wraps the client-side `Neutralino.filesystem.*` object only.
+   It is enforced in the webview's JavaScript, not by the native runtime.
+   It is defense in depth, not a sandbox: same-realm JS can never be
+   reliably contained by it. Containment rests on the invariant that no
+   deck value reaches a script context (the sanitizers and the CSP). It is one
    layer of a two-layer model, not a standalone guarantee: the
    `nativeAllowList` (layer 2) is the deny-by-default **admission gate** —
    it decides which native methods same-realm JS can reach at all, and a
@@ -125,9 +128,11 @@ acknowledgment before the deck mounts.
    namespace wildcard in `nativeAllowList` would admit a path-taking method
    fs-guard never wraps (it only wraps `Neutralino.filesystem.*`), and a
    bug in fs-guard would widen the admitted methods' reach beyond the two
-   roots. Combined with no `os.spawnProcess`, this pair is what keeps
-   arbitrary file read/write out of same-realm JS's reach outside those two
-   roots — neither layer alone is that guarantee.
+   roots. Combined with no `os.spawnProcess`, this pair reduces the file
+   reach of shell code and of a partial bypass to those two roots. It does
+   not guarantee that same-realm script cannot read or write other files;
+   that guarantee comes only from keeping deck values out of script
+   contexts.
 
 4. **Inert error/UI surfaces** (`resources/js/nl-boot.js`). Strings that may
    contain attacker-controlled deck content (validator errors, agent

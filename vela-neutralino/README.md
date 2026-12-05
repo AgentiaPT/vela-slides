@@ -27,6 +27,8 @@ bash scripts/setup.sh          # pnpm install into ~/.local/vela-neutralino-tool
 bash scripts/run.sh            # neu run — opens a window with the placeholder page
 ```
 
+Directory mode (`neu run`, or the runtime flag `--load-dir-res`) is for development only. Do not use it to run Vela on real decks; use a release build.
+
 ## Build
 
 ```bash
