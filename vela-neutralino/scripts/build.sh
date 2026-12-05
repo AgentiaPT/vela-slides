@@ -15,4 +15,7 @@ python3 "$here/../tools/vela-dev/scripts/concat.py" --release --out "$here/../sk
 python3 "$here/scripts/sync-vela.py"
 # --embed-resources matches CI: resources.neu is injected into each per-OS
 # binary so dist/vela/* is a single self-contained executable per platform.
+# NOT a release build: this uses the upstream runtime binaries. Release builds
+# (CI, Dockerfile) rebuild the runtime from the pinned source with the
+# hardening patch (see SECURITY.md). Do not distribute this script's output.
 exec "$neu" build --release --embed-resources
