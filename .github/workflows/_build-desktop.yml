@@ -132,6 +132,9 @@ jobs:
         # vela-neutralino/Dockerfile use, so all three build identically.
         with:
           go-version: "1.26"
+          # No dependency cache: this job runs code from the checked-out ref,
+          # so it must not write a cache that a later run could restore.
+          cache: false
 
       - name: Install neu CLI
         # --ignore-workspace: repo root has a pnpm-workspace.yaml we must not
