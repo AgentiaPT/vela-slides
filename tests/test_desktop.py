@@ -292,6 +292,336 @@ class RuntimeFocusPatch(unittest.TestCase):
         self.assertIn('if [ "$XWIN_ACCEPT_LICENSE" != "1" ]', df)
 
 
+def _load_script(*rel):
+    import importlib.util
+    path = os.path.join(NEU, *rel)
+    spec = importlib.util.spec_from_file_location(rel[-1].replace("-", "_").replace(".py", ""), path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# Shapes of the 6.4.0 regions that runtime-patch/server_auth.py edits.
+SA_SETTINGS_H = "namespace settings {\nstring getGlobalVars();\n}\n"
+SA_SETTINGS_CPP = (
+    "namespace settings {\n\nstring getGlobalVars(){\n"
+    "    string jsSnippet = \"\";\n"
+    "    jsSnippet += \"var NL_TOKEN='\" + authbasic::getToken() + \"';\";\n"
+    "    return jsSnippet;\n}\n}\n"
+)
+SA_WINDOW_CPP = (
+    "bool __createWindow() {\n"
+    "    if(windowProps.injectGlobals) \n"
+    "        nativeWindow->init(settings::getGlobalVars() + \"var NL_GINJECTED = true;\");\n"
+    "    nativeWindow->navigate(windowProps.url);\n}\n"
+)
+SA_NEUSERVER_CPP = (
+    "namespace neuserver {\n\n"
+    "void handleHTTP(websocketpp::connection_hdl handler) {\n"
+    "    websocketserver::connection_ptr con = server->get_con_from_hdl(handler);\n"
+    "    string resource = con->get_resource();\n"
+    "    con->replace_header(\"Content-Type\", routerResponse.contentType);\n}\n\n"
+    "bool handleValidate(websocketpp::connection_hdl handler) {\n"
+    "    websocketserver::connection_ptr con = server->get_con_from_hdl(handler);\n"
+    "    string url = con->get_resource();\n\n"
+    "    if(!__hasConnectToken(url)) {\n        return false;\n    }\n"
+    "    return true;\n}\n}\n"
+)
+SA_AUTHBASIC_CPP = (
+    "namespace authbasic {\n\nvoid init() {\n}\n\nvoid exportAuthInfo() {\n    fs::writeFile(o);\n}\n\n"
+    "bool verifyToken(const string &accessToken) {\n    return token == accessToken;\n}\n\n"
+    "bool verifyConnectToken(const string &inConnectToken) {\n    return connectToken == inConnectToken;\n}\n}\n"
+)
+SA_EXT_CPP = (
+    '#include "auth/authbasic.h"\n#include "api/os/os.h"\n\nnamespace extensions {\n\n'
+    "void init() {\n    json jExtensions = settings::getOptionForCurrentMode(\"extensions\");\n"
+    "    for(const json &extension: extensions) {\n"
+    "            string command = \"x\";\n\n"
+    "            os::ChildProcessOptions processOptions;\n"
+    "            auto process = os::spawnProcess(command, processOptions);\n"
+    "        extensions::loadOne(extensionId);\n    }\n}\n}\n"
+)
+
+
+class RuntimeServerAuthPatch(unittest.TestCase):
+    """runtime-patch/server_auth.py hardens the local server of the pinned
+    runtime on every OS. Each edit must land in the right place, and the patch
+    must refuse any source it was not written for (fail closed)."""
+
+    def setUp(self):
+        self.mod = _load_script("runtime-patch", "server_auth.py")
+
+    def test_token_leaves_only_through_the_window_init_script(self):
+        cpp = self.mod.patch_settings_cpp(SA_SETTINGS_CPP)
+        self.assertNotIn("authbasic::getToken()", cpp)
+        fn = cpp.split("string getTokenVar() {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("window.location.origin==='http://127.0.0.1:", fn)
+        self.assertIn("authbasic::getTokenInternal()", fn)
+        body = cpp.split("string getGlobalVars(){", 1)[1]
+        self.assertNotIn("NL_TOKEN='", body)
+        self.assertIn("string getTokenVar();", self.mod.patch_settings_h(SA_SETTINGS_H))
+        win = self.mod.patch_window_cpp(SA_WINDOW_CPP)
+        self.assertLess(win.index("nativeWindow->init(settings::getTokenVar());"), win.index("nativeWindow->navigate("))
+        # Not conditional on a config option.
+        self.assertLess(win.index("nativeWindow->init(settings::getTokenVar());"), win.index("if(windowProps.injectGlobals)"))
+
+    def test_origin_and_host_checks(self):
+        out = self.mod.patch_neuserver_cpp(SA_NEUSERVER_CPP)
+        helper = out.index("bool __velaAllowedOrigin(")
+        http = out.index("void handleHTTP(")
+        ws = out.index("bool handleValidate(")
+        self.assertLess(helper, http)
+        http_body, ws_body = out[http:ws], out[ws:]
+        self.assertIn('velaHost == "localhost" || velaHost == "127.0.0.1"', http_body)
+        self.assertIn("websocketpp::http::status_code::forbidden", http_body)
+        # The guard runs before the resource is read.
+        self.assertLess(http_body.index("status_code::forbidden"), http_body.index("con->get_resource()"))
+        self.assertIn('"Cross-Origin-Resource-Policy", "same-origin"', http_body)
+        self.assertLess(ws_body.index('__velaAllowedOrigin(con->get_request_header("Origin"))'),
+                        ws_body.index("__hasConnectToken(url)"))
+        fn = out[helper:http]
+        self.assertIn('origin == "http://127.0.0.1:" + port || origin == "http://localhost:" + port', fn)
+
+    def test_constant_time_compare_and_no_token_file(self):
+        out = self.mod.patch_authbasic_cpp(SA_AUTHBASIC_CPP)
+        self.assertNotIn("token == accessToken", out)
+        self.assertNotIn("connectToken == inConnectToken", out)
+        self.assertIn("return __velaConstTimeEq(token, accessToken);", out)
+        self.assertIn("return __velaConstTimeEq(connectToken, inConnectToken);", out)
+        export = out.split("void exportAuthInfo() {\n", 1)[1]
+        self.assertTrue(export.startswith("    return;"), "the auth-info export must stop before it writes")
+
+    def test_extension_starts_only_after_the_integrity_check(self):
+        out = self.mod.patch_extensions_loader_cpp(SA_EXT_CPP)
+        self.assertLess(out.index("if(!__velaExtensionTrusted(extension, command))"), out.index("os::spawnProcess("))
+        guard = out.split("if(!__velaExtensionTrusted(extension, command))", 1)[1].split("os::ChildProcessOptions", 1)[0]
+        self.assertIn("continue;", guard)
+        fn = out.split("bool __velaExtensionTrusted(", 1)[1].split("\n}\n", 1)[0]
+        # No list, or an unreadable file: refuse.
+        self.assertIn('if(!helpers::hasField(extension, "sha256") || !extension["sha256"].is_array()) return false;', fn)
+        self.assertIn("if(actual.size() != 64) return false;", fn)
+        self.assertTrue(fn.rstrip().endswith("return false;"))
+
+    def test_refuses_patched_or_unknown_source(self):
+        cases = [
+            (self.mod.patch_settings_h, SA_SETTINGS_H, "string getGlobalVars();", "string getGlobals();"),
+            (self.mod.patch_settings_cpp, SA_SETTINGS_CPP, "authbasic::getToken()", "authbasic::token()"),
+            (self.mod.patch_window_cpp, SA_WINDOW_CPP, "if(windowProps.injectGlobals) \n", "if(windowProps.inject)\n"),
+            (self.mod.patch_neuserver_cpp, SA_NEUSERVER_CPP, "bool handleValidate(", "bool validate("),
+            (self.mod.patch_neuserver_cpp, SA_NEUSERVER_CPP, "void handleHTTP(", "void http("),
+            (self.mod.patch_authbasic_cpp, SA_AUTHBASIC_CPP, "return token == accessToken;", "return ok;"),
+            (self.mod.patch_extensions_loader_cpp, SA_EXT_CPP, "os::ChildProcessOptions processOptions;", "Opts o;"),
+        ]
+        for fn, src, old, new in cases:
+            once = fn(src)
+            for bad in (once, src.replace(old, new), src + src):
+                with self.assertRaises(ValueError, msg=f"{fn.__name__}: {old!r}"):
+                    fn(bad)
+        # A second spawn that the guard does not cover is refused.
+        with self.assertRaises(ValueError):
+            self.mod.patch_extensions_loader_cpp(SA_EXT_CPP.replace(
+                "        extensions::loadOne(extensionId);", "        os::spawnProcess(other, o);"))
+
+    def test_sha256_unit_matches_the_standard(self):
+        # The C++ unit carries the FIPS 180-4 constants; spot-check both ends.
+        self.assertIn("0x428a2f98", self.mod.SHA_CPP)
+        self.assertIn("0xc67178f2", self.mod.SHA_CPP)
+        self.assertIn("0x6a09e667", self.mod.SHA_CPP)
+        self.assertIn("0x5be0cd19", self.mod.SHA_CPP)
+
+
+class ExtensionHashPin(unittest.TestCase):
+    """scripts/pin-extension-hash.py writes the gatekeeper hashes that the
+    patched runtime checks. It must fail closed, and the committed config must
+    stay free of build artifacts."""
+
+    def setUp(self):
+        self.mod = _load_script("scripts", "pin-extension-hash.py")
+
+    def test_collects_and_pins(self):
+        import hashlib, tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            for osname, name, data in (("linux_x64", "vela-agent", b"a"), ("win_x64", "vela-agent.exe", b"b"),
+                                       ("mac_universal", "vela-agent", b"a"), ("linux_x64", "notes.txt", b"c")):
+                os.makedirs(os.path.join(tmp, osname), exist_ok=True)
+                with open(os.path.join(tmp, osname, name), "wb") as f:
+                    f.write(data)
+            from pathlib import Path
+            hashes = self.mod.collect(Path(tmp))
+        self.assertEqual(hashes, sorted({hashlib.sha256(b"a").hexdigest(), hashlib.sha256(b"b").hexdigest()}))
+        cfg = self.mod.pin({"extensions": [{"id": "ai.vela.agent"}]}, hashes)
+        self.assertEqual(cfg["extensions"][0]["sha256"], hashes)
+
+    def test_fails_closed(self):
+        for cfg, hashes in (({"extensions": [{"id": "ai.vela.agent"}]}, []),
+                            ({"extensions": []}, ["a" * 64]),
+                            ({"extensions": [{"id": "other"}]}, ["a" * 64]),
+                            ({"extensions": [{"id": "ai.vela.agent"}, {"id": "x"}]}, ["a" * 64])):
+            with self.assertRaises(ValueError):
+                self.mod.pin(cfg, hashes)
+
+    def test_committed_config_has_no_pinned_hash(self):
+        cfg = json.loads(read("vela-neutralino", "neutralino.config.json"))
+        for ext in cfg["extensions"]:
+            self.assertNotIn("sha256", ext, "the hash list is a build artifact; do not commit it")
+
+
+class PatchedRuntimeSwap(unittest.TestCase):
+    """scripts/swap-patched-runtime.py: only binaries from the patched source
+    reach `neu build`; every other Linux/macOS runtime binary is removed."""
+
+    def setUp(self):
+        self.script = os.path.join(NEU, "scripts", "swap-patched-runtime.py")
+        self.mod = _load_script("scripts", "swap-patched-runtime.py")
+
+    def _run(self, patched, bindir, *extra):
+        import subprocess, sys
+        return subprocess.run([sys.executable, self.script, patched, bindir, *extra], capture_output=True, text=True)
+
+    def _stage(self, tmp, names, proof=True, good_sha=True, magic=None):
+        import hashlib
+        patched, bindir = os.path.join(tmp, "patched"), os.path.join(tmp, "bin")
+        os.makedirs(patched, exist_ok=True); os.makedirs(bindir, exist_ok=True)
+        for name in names:
+            head = magic if magic is not None else (b"\x7fELF" if "-linux_" in name else b"\xcf\xfa\xed\xfe")
+            data = head + b"...." + (self.mod.PATCH_PROOF if proof else b"plain")
+            with open(os.path.join(patched, name), "wb") as f:
+                f.write(data)
+            with open(os.path.join(patched, name + ".sha256"), "w") as f:
+                f.write((hashlib.sha256(data).hexdigest() if good_sha else "0" * 64) + "\n")
+            with open(os.path.join(bindir, name), "wb") as f:
+                f.write(b"upstream")
+        return patched, bindir
+
+    def test_full_set_is_swapped_and_strays_removed(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            patched, bindir = self._stage(tmp, self.mod.REQUIRED)
+            for stray in ("neutralino-linux_armhf", "neutralino-win_x64.exe"):
+                with open(os.path.join(bindir, stray), "wb") as f:
+                    f.write(b"upstream")
+            r = self._run(patched, bindir)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            left = sorted(os.listdir(bindir))
+            self.assertEqual(left, sorted(self.mod.REQUIRED + ["neutralino-win_x64.exe"]))
+            for name in self.mod.REQUIRED:
+                with open(os.path.join(bindir, name), "rb") as f:
+                    self.assertIn(self.mod.PATCH_PROOF, f.read())
+
+    def test_fails_closed_and_changes_nothing(self):
+        import tempfile
+        for kw in ({"proof": False}, {"good_sha": False}, {"magic": b"MZ\x90\x00"}):
+            with tempfile.TemporaryDirectory() as tmp:
+                patched, bindir = self._stage(tmp, self.mod.REQUIRED, **kw)
+                r = self._run(patched, bindir)
+                self.assertEqual(r.returncode, 1, f"{kw}: {r.stdout}{r.stderr}")
+                for name in self.mod.REQUIRED:
+                    with open(os.path.join(bindir, name), "rb") as f:
+                        self.assertEqual(f.read(), b"upstream", f"{kw}: {name} was changed")
+        with tempfile.TemporaryDirectory() as tmp:
+            patched, bindir = self._stage(tmp, self.mod.REQUIRED[:-1])  # one target missing
+            self.assertEqual(self._run(patched, bindir).returncode, 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            patched, bindir = self._stage(tmp, self.mod.REQUIRED)
+            os.unlink(os.path.join(bindir, self.mod.REQUIRED[0]))  # no upstream binary to replace
+            self.assertEqual(self._run(patched, bindir).returncode, 1)
+
+    def test_only_mode_keeps_just_the_listed_targets(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            patched, bindir = self._stage(tmp, ["neutralino-linux_x64"])
+            for stray in ("neutralino-mac_arm64", "neutralino-linux_arm64", "neutralino-win_x64.exe"):
+                with open(os.path.join(bindir, stray), "wb") as f:
+                    f.write(b"upstream")
+            r = self._run(patched, bindir, "--only", "neutralino-linux_x64")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(sorted(os.listdir(bindir)), ["neutralino-linux_x64", "neutralino-win_x64.exe"])
+            self.assertEqual(self._run(patched, bindir, "--only", "neutralino-win_x64.exe").returncode, 1)
+
+
+class AllRuntimesComeFromPatchedSource(unittest.TestCase):
+    """Every shipped runtime binary is built from the one pinned source with
+    the local-server hardening patch: CI builds all targets natively; the
+    Dockerfile builds Windows and its own Linux architecture."""
+
+    def setUp(self):
+        self.wf = read(".github", "workflows", "_build-desktop.yml")
+        body = self.wf.split("\njobs:\n", 1)[1]
+        parts = re.split(r"^  ([A-Za-z0-9_-]+):\n", body, flags=re.M)
+        self.jobs = dict(zip(parts[1::2], parts[2::2]))
+        self.df = read("vela-neutralino", "Dockerfile")
+
+    @staticmethod
+    def steps(job):
+        return job.split("\n    steps:\n", 1)[1].split("\n      - ")
+
+    def idx(self, steps, needle):
+        hits = [i for i, st in enumerate(steps) if needle in st]
+        self.assertEqual(len(hits), 1, f"step {needle!r} must appear exactly once")
+        return hits[0]
+
+    def test_one_source_pin_everywhere(self):
+        pin = re.search(r"ARG NL_COMMIT=([0-9a-f]{40})\n", self.df).group(1)
+        self.assertRegex(self.df, r"ARG NL_COMMIT_LINUX=" + pin + r"\n")
+        for job in ("win-runtime", "linux-runtime", "mac-runtime"):
+            self.assertRegex(self.jobs[job], r"\n      NL_COMMIT: " + pin + r"\n", job)
+            self.assertIn('test "$(git rev-parse HEAD)" = "$NL_COMMIT"', self.jobs[job], job)
+
+    def test_patch_runs_before_every_runtime_build(self):
+        for job, build in (("win-runtime", "build_win_runtime.py"), ("linux-runtime", "build_unix_runtime.py"),
+                           ("mac-runtime", "build_unix_runtime.py")):
+            steps = self.steps(self.jobs[job])
+            patch = self.idx(steps, "name: Apply local-server hardening patch")
+            self.assertIn("vela-neutralino/runtime-patch/server_auth.py \"$RUNNER_TEMP/nl\"", steps[patch], job)
+            self.assertLess(patch, self.idx(steps, build), job)
+            self.assertNotIn("continue-on-error", self.jobs[job], job)
+        self.assertIn("x64 arm64 universal", self.jobs["mac-runtime"])
+        linux = self.jobs["linux-runtime"]
+        self.assertIn("image: ubuntu:20.04", linux)
+        self.assertRegex(linux, r"- arch: x64\n\s+runner: ubuntu-latest\n")
+        self.assertRegex(linux, r"- arch: arm64\n\s+runner: ubuntu-24\.04-arm\n")
+        # The build script itself refuses an unpatched tree and an unpatched binary.
+        src = read("vela-neutralino", "runtime-patch", "build_unix_runtime.py")
+        self.assertIn("source does not carry the local-server hardening patch", src)
+        self.assertIn("if PATCH_PROOF not in data:", src)
+        # Dockerfile: both runtime stages apply the patch before they build.
+        self.assertLess(self.df.index("python3 ../runtime-patch/server_auth.py ."), self.df.index("build_win_runtime.py . /home/build/xwin"))
+        self.assertLess(self.df.index("python3 vela-neutralino/runtime-patch/server_auth.py nl"),
+                        self.df.index("build_unix_runtime.py nl /home/build/out"))
+
+    def test_build_job_order(self):
+        build = self.jobs["build"]
+        steps = self.steps(build)
+        verify = self.idx(steps, "python3 vela-neutralino/scripts/verify-runtime.py")
+        swap = self.idx(steps, "name: Swap in patched Linux and macOS runtimes")
+        gk = self.idx(steps, "name: Build agent gatekeeper (test + cross-compile)")
+        pin = self.idx(steps, "name: Pin gatekeeper hashes into the config")
+        neu = self.idx(steps, "./node_modules/.bin/neu build --release --embed-resources")
+        self.assertLess(verify, swap)
+        self.assertLess(swap, neu)
+        self.assertLess(gk, pin)
+        self.assertLess(pin, neu)
+        self.assertIn('swap-patched-runtime.py "$RUNNER_TEMP/unix-runtime" vela-neutralino/bin\n', steps[swap])
+        self.assertNotIn("--only", steps[swap], "CI must require every Linux and macOS target")
+        self.assertIn('pin-extension-hash.py "$GITHUB_WORKSPACE/gatekeepers" vela-neutralino/neutralino.config.json', steps[pin])
+        for st in (steps[swap], steps[pin]):
+            self.assertNotIn("continue-on-error", st)
+            self.assertNotIn("|| true", st)
+
+    def test_dockerfile_order(self):
+        df = self.df
+        verify = df.index("python3 scripts/verify-runtime.py")
+        swap = df.index("swap-patched-runtime.py /patched-unix vela-neutralino/bin --only")
+        pin = df.index("pin-extension-hash.py /gatekeepers vela-neutralino/neutralino.config.json")
+        neu = df.index("neu build --release --embed-resources")
+        self.assertLess(verify, swap)
+        self.assertLess(swap, neu)
+        self.assertLess(df.index("COPY --from=gobuild /out /gatekeepers"), pin)
+        self.assertLess(pin, neu)
+        # A target with no patched runtime is not packaged.
+        self.assertIn('if [ ! -f "$bin" ]; then echo "skip $os', df)
+
+
 class CiPatchedWinRuntime(unittest.TestCase):
     """CI (no Docker) ships the same patched 6.4.0 Windows runtime as the
     Dockerfile: job win-runtime builds it natively with MSVC from the same
@@ -347,10 +677,10 @@ class CiPatchedWinRuntime(unittest.TestCase):
         self.assertIn("sha256: ${{ steps.build.outputs.sha256 }}", self.win)
 
     def test_swap_after_pin_check_and_before_build(self):
-        self.assertIn("\n    needs: win-runtime\n", self.build)
+        self.assertIn("\n    needs: [win-runtime, linux-runtime, mac-runtime]\n", self.build)
         steps = self.steps(self.build)
         verify = self.step_index(steps, "python3 vela-neutralino/scripts/verify-runtime.py")
-        dl = self.step_index(steps, "actions/download-artifact@")
+        dl = self.step_index(steps, "name: ${{ inputs.artifact_name }}-win-runtime")
         swap = self.step_index(steps, "name: Swap in patched Windows runtime")
         neu_build = self.step_index(steps, "./node_modules/.bin/neu build --release --embed-resources")
         self.assertLess(verify, dl)

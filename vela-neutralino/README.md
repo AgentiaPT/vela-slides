@@ -35,6 +35,8 @@ Directory mode (`neu run`, or the runtime flag `--load-dir-res`) is for developm
 bash scripts/build.sh          # neu build --release — produces dist/vela/ per OS
 ```
 
+Release builds do not use the upstream runtime binaries. CI and the Dockerfile rebuild the runtime from the pinned 6.4.0 source with a hardening patch (`runtime-patch/server_auth.py`, see `SECURITY.md`). `scripts/build.sh` uses the upstream binaries: its output is for local tests only, not for distribution. The Docker build packages Windows x64 and the Linux architecture of the build machine; CI packages every target.
+
 ## Sleep and hibernate
 
 After the PC sleeps or hibernates, Vela reconnects to its native runtime by itself (in the default window mode). It saves pending edits and reloads changes made to the deck file outside Vela. If the file also changed in Vela, Vela asks you to choose a version. Both versions are kept: the other one is saved as a `.conflict-<timestamp>.vela` file next to the deck. If a choice cannot be completed (for example, the disk cannot be read), **Keep editing** closes the dialog with saves paused; Vela asks again later. While edits wait to save, Vela does not open another deck. If the runtime itself has frozen, restart the app.

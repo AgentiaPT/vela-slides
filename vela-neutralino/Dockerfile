@@ -5,6 +5,10 @@
 # Both embed the same patched 6.4.0 Windows runtime (same source pin + patch):
 # here stage nlwin cross-builds it with xwin; CI job win-runtime builds it
 # natively with MSVC. The two binaries are not byte-identical.
+# Every packaged runtime comes from the pinned source with the local-server
+# hardening patch. This Docker build can build Windows x64 and the Linux
+# architecture of the build machine only, so it packages those two targets.
+# CI builds every target (Linux x64/arm64, macOS) on native runners.
 #
 # Run from the REPO ROOT (build context must include tools/ + skills/ for concat + sync):
 #
@@ -123,11 +127,43 @@ COPY --chown=build:build vela-neutralino/neutralino.config.json neutralino.confi
 RUN set -eux; \
     cd nl; \
     python3 ../runtime-patch/focus_on_activate.py .; \
+    python3 ../runtime-patch/server_auth.py .; \
     python3 ../runtime-patch/clang_compat.py .; \
     NL_EXPECT_VERSION="$(python3 -c 'import json; print(json.load(open("../neutralino.config.json"))["cli"]["binaryVersion"])')" \
     CLANG_CL="/usr/lib/llvm-19/bin/clang --driver-mode=cl" LLD_LINK=/usr/lib/llvm-19/bin/lld-link \
       python3 ../runtime-patch/build_win_runtime.py . /home/build/xwin /home/build/out/neutralino-win_x64.exe; \
     sha256sum /home/build/out/neutralino-win_x64.exe
+
+# ── Patched Linux runtime stage ─────────────────────────────────
+# Same pinned 6.4.0 source as stage nlwin, with the local-server hardening
+# patch (runtime-patch/server_auth.py), built with the upstream build script
+# in ubuntu:20.04 as upstream does (keeps the glibc floor). It builds the
+# architecture of the build machine only: the upstream script does not
+# cross-compile, and macOS cannot be built here. The local Docker build
+# therefore packages Windows x64 and this one Linux architecture; CI builds
+# every target natively (.github/workflows/_build-desktop.yml).
+FROM ubuntu:20.04 AS nllinux
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates git python3 g++ pkg-config \
+       libgtk-3-dev libwebkit2gtk-4.0-dev \
+    && rm -rf /var/lib/apt/lists/*
+RUN useradd -m build
+USER build
+WORKDIR /home/build
+ARG NL_COMMIT_LINUX=a46e622f34b0491e53e56591377952bf8a253f99
+RUN set -eux; \
+    git init -q nl && cd nl; \
+    git remote add origin https://github.com/neutralinojs/neutralinojs.git; \
+    git fetch -q --depth 1 origin "${NL_COMMIT_LINUX}"; \
+    git checkout -q FETCH_HEAD; \
+    test "$(git rev-parse HEAD)" = "${NL_COMMIT_LINUX}"
+COPY --chown=build:build vela-neutralino/runtime-patch/ vela-neutralino/runtime-patch/
+COPY --chown=build:build vela-neutralino/neutralino.config.json vela-neutralino/neutralino.config.json
+RUN set -eux; \
+    python3 vela-neutralino/runtime-patch/server_auth.py nl; \
+    case "$(uname -m)" in x86_64) a=x64 ;; aarch64) a=arm64 ;; *) echo "unsupported build machine"; exit 1 ;; esac; \
+    python3 vela-neutralino/runtime-patch/build_unix_runtime.py nl /home/build/out "$a"
 
 # ── Build stage ────────────────────────────────────────────────────────────
 # Node 22 matches CI. Node 25+ images no longer ship corepack, which the pnpm
@@ -180,6 +216,19 @@ COPY --from=nlwin --chown=node:node /home/build/out/neutralino-win_x64.exe vela-
 
 COPY --chown=node:node . .
 
+# Swap in the patched Linux runtime (stage nllinux) and remove every other
+# upstream Linux and macOS runtime binary: no unpatched runtime is packaged.
+COPY --from=nllinux --chown=node:node /home/build/out /patched-unix
+RUN set -eux; \
+    name="$(cd /patched-unix && ls neutralino-linux_* | grep -v '\.sha256$')"; \
+    python3 vela-neutralino/scripts/swap-patched-runtime.py /patched-unix vela-neutralino/bin --only "$name"
+
+# Gatekeepers first: the patched runtime starts the gatekeeper only if its
+# SHA256 is in the embedded config, so the hashes go into the config before
+# `neu build` embeds it.
+COPY --from=gobuild /out /gatekeepers
+RUN python3 vela-neutralino/scripts/pin-extension-hash.py /gatekeepers vela-neutralino/neutralino.config.json
+
 # Regenerate the monolith from parts, then preprocess it for the Neutralino shell.
 # Use --release so the shipped desktop bundle carries NO dev-only test-hook
 # surface: sync-vela.py flips VELA_LOCAL_MODE→true (which would otherwise open the
@@ -195,9 +244,6 @@ RUN python3 tools/vela-dev/scripts/concat.py --release --out skills/vela-slides/
 # is self-contained).
 RUN cd vela-neutralino \
     && ./node_modules/.bin/neu build --release --embed-resources
-
-# Bring in the cross-compiled gatekeepers.
-COPY --from=gobuild /out /gatekeepers
 
 # `neu build` copies the extension SOURCE dir into dist/vela/extensions/agent/.
 # Replace it with the compiled binaries so the raw dist/vela output is directly
@@ -220,6 +266,7 @@ RUN cd vela-neutralino/dist/vela \
         "mac_universal vela-mac_universal vela-agent" \
         "win_x64 vela-win_x64.exe vela-agent.exe"; do \
         set -- $entry; os="$1"; bin="$2"; gk="$3"; \
+        if [ ! -f "$bin" ]; then echo "skip $os: no patched runtime in the local Docker build"; continue; fi; \
         stage="/tmp/stage/$os"; \
         mkdir -p "$stage/extensions/agent"; \
         cp "$bin" "$stage/$bin"; \

@@ -219,6 +219,34 @@ acknowledgment before the deck mounts.
    and the response body is checked after read. This prevents memory
    exhaustion from a compromised endpoint serving a large response.
 
+8. **Hardened runtime local server** (`runtime-patch/server_auth.py`). Every
+   shipped runtime binary (Windows, Linux, macOS) is built from the one pinned
+   6.4.0 source with this patch; no upstream runtime binary is packaged
+   (`scripts/swap-patched-runtime.py` fails the build otherwise).
+   - The native access token is not part of any HTTP response. The window
+     gives it to the page through the webview's document-start script, and
+     only on the app's own loopback origin. A process that can only reach the
+     loopback port cannot read it.
+   - A WebSocket handshake that carries an `Origin` must name the app's own
+     loopback origin. HTTP requests must address a loopback `Host`; a foreign
+     `Origin` is refused; responses carry
+     `Cross-Origin-Resource-Policy: same-origin`. These checks are a coarse
+     filter. The token stays the gate.
+   - The token compare runs in constant time, and the runtime never writes
+     the token to disk.
+   - **Gatekeeper integrity.** The runtime starts the gatekeeper only if its
+     SHA256 is in the embedded config (`scripts/pin-extension-hash.py` writes
+     the list at build time). A missing list, an unreadable file or a mismatch
+     means the gatekeeper does not start, and local AI is off. Limits: the
+     check does not stop a writer that races the start, and it does not protect
+     the main binary. It is defense in depth against a changed or replaced
+     gatekeeper file, not a substitute for a signed installation.
+   - Not covered yet: the native side does not confine `filesystem.*` paths
+     (the page-side guard of layer 3 does that). Window mode only: this
+     runtime gives no token to browser, chrome or cloud mode.
+   - Development runs (`scripts/run.sh`, `scripts/build.sh`) use the upstream
+     runtime, without this layer. Do not distribute their output.
+
 ## Native connection recovery (sleep / hibernate)
 
 After sleep, hibernate or a network change, the WebSocket to the Neutralino
