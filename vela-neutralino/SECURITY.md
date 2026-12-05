@@ -114,8 +114,11 @@ acknowledgment before the deck mounts.
    ```
    grep -n "fsGuard.allow" resources/js/*.js
    ```
-   This caps the *file* blast radius to Vela's own data. It is not a full
-   sandbox — same-realm JS can never be fully contained — and it is one
+   This guard wraps the client-side `Neutralino.filesystem.*` object only.
+   It is enforced in the webview's JavaScript, not by the native runtime.
+   It is defense in depth, not a sandbox: same-realm JS can never be
+   reliably contained by it. Containment rests on the invariant that no
+   deck value reaches a script context (the sanitizers and the CSP). It is one
    layer of a two-layer model, not a standalone guarantee: the
    `nativeAllowList` (layer 2) is the deny-by-default **admission gate** —
    it decides which native methods same-realm JS can reach at all, and a
@@ -125,9 +128,11 @@ acknowledgment before the deck mounts.
    namespace wildcard in `nativeAllowList` would admit a path-taking method
    fs-guard never wraps (it only wraps `Neutralino.filesystem.*`), and a
    bug in fs-guard would widen the admitted methods' reach beyond the two
-   roots. Combined with no `os.spawnProcess`, this pair is what keeps
-   arbitrary file read/write out of same-realm JS's reach outside those two
-   roots — neither layer alone is that guarantee.
+   roots. Combined with no `os.spawnProcess`, this pair reduces the file
+   reach of shell code and of a partial bypass to those two roots. It does
+   not guarantee that same-realm script cannot read or write other files;
+   that guarantee comes only from keeping deck values out of script
+   contexts.
 
 4. **Inert error/UI surfaces** (`resources/js/nl-boot.js`). Strings that may
    contain attacker-controlled deck content (validator errors, agent
@@ -213,6 +218,34 @@ acknowledgment before the deck mounts.
    **Response size cap.** The fetch aborts if `Content-Length` exceeds 10 KB,
    and the response body is checked after read. This prevents memory
    exhaustion from a compromised endpoint serving a large response.
+
+8. **Hardened runtime local server** (`runtime-patch/server_auth.py`). Every
+   shipped runtime binary (Windows, Linux, macOS) is built from the one pinned
+   6.4.0 source with this patch; no upstream runtime binary is packaged
+   (`scripts/swap-patched-runtime.py` fails the build otherwise).
+   - The native access token is not part of any HTTP response. The window
+     gives it to the page through the webview's document-start script, and
+     only on the app's own loopback origin. A process that can only reach the
+     loopback port cannot read it.
+   - A WebSocket handshake that carries an `Origin` must name the app's own
+     loopback origin. HTTP requests must address a loopback `Host`; a foreign
+     `Origin` is refused; responses carry
+     `Cross-Origin-Resource-Policy: same-origin`. These checks are a coarse
+     filter. The token stays the gate.
+   - The token compare runs in constant time, and the runtime never writes
+     the token to disk.
+   - **Gatekeeper integrity.** The runtime starts the gatekeeper only if its
+     SHA256 is in the embedded config (`scripts/pin-extension-hash.py` writes
+     the list at build time). A missing list, an unreadable file or a mismatch
+     means the gatekeeper does not start, and local AI is off. Limits: the
+     check does not stop a writer that races the start, and it does not protect
+     the main binary. It is defense in depth against a changed or replaced
+     gatekeeper file, not a substitute for a signed installation.
+   - Not covered yet: the native side does not confine `filesystem.*` paths
+     (the page-side guard of layer 3 does that). Window mode only: this
+     runtime gives no token to browser, chrome or cloud mode.
+   - Development runs (`scripts/run.sh`, `scripts/build.sh`) use the upstream
+     runtime, without this layer. Do not distribute their output.
 
 ## Native connection recovery (sleep / hibernate)
 

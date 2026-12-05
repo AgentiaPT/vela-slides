@@ -28,7 +28,7 @@ ROOT = HERE.parent
 def parse_checksums(path: Path) -> dict[str, str]:
     """Return {relative_path: sha256} from a sha256sum-formatted file."""
     pins: dict[str, str] = {}
-    for line in path.read_text().splitlines():
+    for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
             continue
@@ -60,7 +60,7 @@ def verify(pins: dict[str, str], label: str) -> int:
 
 
 def main() -> int:
-    config = json.loads((ROOT / "neutralino.config.json").read_text())
+    config = json.loads((ROOT / "neutralino.config.json").read_text(encoding="utf-8"))
     binary_version = config["cli"]["binaryVersion"]
     client_version = config["cli"]["clientVersion"]
 

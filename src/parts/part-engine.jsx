@@ -60,7 +60,7 @@ async function callClaudeAPIActive(sysPrompt, messages, { temperature = 0, maxTo
     });
     velaSessionStats.add({
       type: _callType, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_create_tokens: 0,
-      model: window.__velaAgentActive || "cli-agent", tool_calls: 0,
+      model: velaHostValue("__velaAgentActive", "string") || "cli-agent", tool_calls: 0,
       duration_ms: Math.round(performance.now() - t0), stop_reason: "cli",
     });
     return text || "";

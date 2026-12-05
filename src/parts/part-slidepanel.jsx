@@ -1504,7 +1504,8 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
   const SCROLL_THRESHOLD = 120; // ~1 notch on most mice
   useEffect(() => {
     const el = containerRef.current;
-    if (!el || slides.length === 0) return;
+    // No guard on an empty module: the wheel must still leave it (as the keys do).
+    if (!el) return;
     const handler = (e) => {
       if (["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName)) return;
       // A modal over the slide (session dialog, any ModalBackdrop) owns the wheel.
@@ -1521,6 +1522,9 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
       if (Math.abs(scrollAccum.current) >= SCROLL_THRESHOLD) {
         const dir = scrollAccum.current > 0 ? 1 : -1;
         scrollAccum.current = 0;
+        // Present: one notch = one arrow key (same path as swipe), so the wheel
+        // skips hidden slides and modules with nothing to present, as the keys do.
+        if (fullscreen) { presentStep(dir); return; }
         if (storyStepRef.current(dir)) return; // one story step per notch
         const navSlides = fullscreen ? presSlides : slides;
         if (dir > 0) {

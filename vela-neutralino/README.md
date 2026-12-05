@@ -27,11 +27,15 @@ bash scripts/setup.sh          # pnpm install into ~/.local/vela-neutralino-tool
 bash scripts/run.sh            # neu run — opens a window with the placeholder page
 ```
 
+Directory mode (`neu run`, or the runtime flag `--load-dir-res`) is for development only. Do not use it to run Vela on real decks; use a release build.
+
 ## Build
 
 ```bash
 bash scripts/build.sh          # neu build --release — produces dist/vela/ per OS
 ```
+
+Release builds do not use the upstream runtime binaries. CI and the Dockerfile rebuild the runtime from the pinned 6.4.0 source with a hardening patch (`runtime-patch/server_auth.py`, see `SECURITY.md`). `scripts/build.sh` uses the upstream binaries: its output is for local tests only, not for distribution. The Docker build packages Windows x64 and the Linux architecture of the build machine; CI packages every target.
 
 ## Sleep and hibernate
 
@@ -64,3 +68,4 @@ vela-neutralino/
 - `.npmrc` enforces `minimum-release-age=10080` (7-day cooldown) and `ignore-scripts=true`.
 - Only `@neutralinojs/neu` is installed (dev-only). Audited 2026-04-23: publisher `shalithasuranga` (Neutralino.js creator), MIT, 2.8k weekly downloads, 6-year history, clean transitive deps.
 - `nativeAllowList` in `neutralino.config.json` restricts which native APIs the webview can call.
+- The Windows binary uses a patched Neutralino 6.4.0 runtime (Alt+Tab keyboard-focus fix, `runtime-patch/`). It is built from a pinned source commit: by the Dockerfile stage `nlwin` (xwin cross-build) and by the CI job `win-runtime` in `.github/workflows/_build-desktop.yml` (native MSVC). In both builds, it replaces the upstream binary only after `scripts/verify-runtime.py` passes.

@@ -27,13 +27,39 @@ const VELA_PRESENTATION_MODE = false; // overridden to true for read-only viewer
 // Centralized flag: true when an AI backend is reachable (artifact proxy or channel).
 // In local mode the channel port must be configured; in artifact mode we optimistically
 // assume the Anthropic proxy is available (Claude.ai injects it).
+//
+// SECURITY (host flags): every host-published `window.__vela*` value is read
+// through velaHostValue, which returns the value only when it has the exact
+// expected type and is not a DOM object. The page's global object can resolve
+// a name to something the host never assigned, so presence or truthiness of a
+// global is not proof that a trusted shell or harness set it. Fail closed:
+// anything else reads as "not set". Do not add a direct `window.__vela*` read.
+function velaHostValue(name, kind) {
+  if (typeof window === "undefined") return undefined;
+  let v;
+  try { v = window[name]; } catch (_) { return undefined; }
+  if (v == null) return undefined;
+  if (kind === "boolean") return typeof v === "boolean" ? v : undefined;
+  if (kind === "string") return typeof v === "string" ? v : undefined;
+  try {
+    if (typeof Node === "function" && v instanceof Node) return undefined;
+    if (kind === "function") return typeof v === "function" ? v : undefined;
+    if (kind === "object") {
+      if (typeof v !== "object") return undefined;
+      const proto = Object.getPrototypeOf(v);
+      return (proto === Object.prototype || proto === null) ? v : undefined;
+    }
+  } catch (_) {}
+  return undefined;
+}
 const velaAIAvailable = () => {
   if (typeof window !== "undefined" && typeof document !== "undefined" &&
       document.documentElement.dataset.velaDemoRunning === "true" &&
       typeof window.__velaDemoAI?.nextStep === "function") return true;
   // Neutralino desktop runtime: the shell installs a CLI-backed sender;
   // AI availability follows whether that probe succeeded.
-  if (typeof window !== "undefined" && window.__velaAgentReady != null) return !!window.__velaAgentReady;
+  const agentReady = velaHostValue("__velaAgentReady", "boolean");
+  if (agentReady !== undefined) return agentReady;
   return VELA_LOCAL_MODE ? !!VELA_CHANNEL_PORT : (typeof window !== "undefined" && window.self !== window.top);
 };
 const VELA_AI_UNAVAILABLE_MSG = "AI features not enabled — no API channel detected";
@@ -43,7 +69,7 @@ const VELA_AI_UNAVAILABLE_MSG = "AI features not enabled — no API channel dete
 // artifact proxy, so token/cost stats are meaningless there and are hidden. (CR)
 const velaIsArtifactMode = () => {
   if (typeof window === "undefined") return false;
-  if (window.__velaAgentReady != null || window.__velaAgentInfo != null) return false; // Neutralino desktop
+  if (velaHostValue("__velaAgentReady", "boolean") !== undefined || velaHostValue("__velaAgentInfo", "object")) return false; // Neutralino desktop
   if (VELA_LOCAL_MODE) return false; // serve.py local preview
   return window.self !== window.top; // Claude.ai renders artifacts inside an iframe
 };
@@ -138,8 +164,10 @@ const velaClipboardReadSlides = async () => {
   return [];
 };
 
-const VELA_VERSION = "13.89";
+const VELA_VERSION = "13.91";
 const VELA_CHANGELOG = [
+  { v: "13.91", d: ["Security (hardening, low): host-published state flags are now read by exact type through one shared helper, so page content cannot stand in for a host signal.", "Deck SVG: element ids in the app's reserved name space are dropped; other ids and their references stay.", "Regression tests added."] },
+  { v: "13.90", d: ["Search: finds the visible text inside SVG blocks.", "Editor search: results sort by relevance (title and headings weigh more, then hit count).", "Search: several words find a slide that has all of them, in any block; \"quotes\" search an exact phrase.", "Present: the mouse wheel moves on from a section with no slides, and skips what the arrow keys skip."] },
   { v: "13.89", d: ["Dev: headless UI test battery runs about 2.5x faster (compressed page timers, same tests).", "Dev: security tests and waits on real file or image work keep real time.", "Dev: weekly real-time battery run in CI as a safety net.", "Dev: top-bar fit tests check each measured level edge instead of a full width sweep (faster, stricter)."] },
   { v: "13.88", d: ["Present: the Back / Keep here bar now sits above the branding footer, a bottom-left logo and the clock."] },
   { v: "13.87", d: ["Review: a fast second R now closes the Comments panel reliably."] },
@@ -1048,6 +1076,11 @@ function sanitizeSvgMarkup(raw) {
             // Both spellings, as for data-* above.
             const chromeAttr = /^(?:class|role|tabindex|autofocus|aria-.*)$/;
             if (chromeAttr.test(name) || chromeAttr.test((a.localName || "").toLowerCase())) { child.removeAttribute(a.name); continue; }
+            // Reserved host namespace (second layer; velaHostValue is the primary
+            // control): the app's own `__vela` global names are never a diagram
+            // reference, so an id there is dropped. Every other id stays, so
+            // url(#id) / href="#id" references keep working.
+            if ((name === "id" || (a.localName || "").toLowerCase() === "id") && /^__vela/i.test(a.value)) { child.removeAttribute(a.name); continue; }
             // src/srcset never appear on legitimate SVG elements (SVG uses href/
             // xlink:href), so they survive the SVG parse inert — but the sanitized
             // string is later parsed in an HTML context (dangerouslySetInnerHTML into a
@@ -1333,7 +1366,8 @@ function scrubPaintFields(obj) {
 // so `concat.py --release` removes the gate and its callers together and the
 // release bundle carries no reference to the test-mode flag at all. (v13.25)
 function velaTestSurfaceEnabled() {
-  return !!(VELA_LOCAL_MODE || (typeof window !== "undefined" && window.__velaTestMode));
+  // window.__velaTestMode — read through velaHostValue: only a real `true` opts in.
+  return !!(VELA_LOCAL_MODE || velaHostValue("__velaTestMode", "boolean") === true);
 }
 // VELA:DEV-ONLY:END
 
@@ -7305,7 +7339,7 @@ async function callClaudeAPIActive(sysPrompt, messages, { temperature = 0, maxTo
     });
     velaSessionStats.add({
       type: _callType, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_create_tokens: 0,
-      model: window.__velaAgentActive || "cli-agent", tool_calls: 0,
+      model: velaHostValue("__velaAgentActive", "string") || "cli-agent", tool_calls: 0,
       duration_ms: Math.round(performance.now() - t0), stop_reason: "cli",
     });
     return text || "";
@@ -9015,7 +9049,8 @@ function getSlideTitle(slide, idx) { return getSlideSource(slide, idx).text; }
 // Key classes (search reads prose only). Every key of SAFE_BLOCK_KEYS is in
 // exactly one of SEARCH_PROSE_KEYS (text written to be read: searched) and
 // PRESENT_SEARCH_SKIP (markup, colours, sizes, enums, icon names, ids, media,
-// flags: never searched); the search-engine suite (SE9) fails on a key in
+// flags: never searched as raw strings; an svg block's `markup` gives only its
+// visible <text> content through svgSearchText); the search-engine suite (SE9) fails on a key in
 // neither set, so a new allowlisted field must get a class. Sub-objects (list
 // items, grid cells, sides, quadrants) keep any key (no allowlist at ingress),
 // so the walk skips by PRESENT_SEARCH_SKIP, which also lists the non-prose item
@@ -9052,18 +9087,77 @@ const SEARCH_SLIDE_KEYS = {
     "align", "verticalAlign", "padding", "gap", "splitGap", "contentFlex", "imageFlex", "imageCols",
     "duration", "timeLock", "hidden", "reviewed", "story", "speakerNotes", "studyNotes", "comments", "image"]),
 };
+// Visible text of SVG markup: the content of each <text> element (with its
+// <tspan>/<textPath> children), entities decoded. Tag names, attributes and
+// <title>/<desc> are not read. Linear indexOf scan (no backtracking regex) over
+// a capped prefix. The result is plain text for the search only (never a sink).
+const SVG_SEARCH_MAX = 200000;
+const SVG_ENTITIES = { lt: "<", gt: ">", amp: "&", quot: "\"", apos: "'", nbsp: " " };
+// Drop tags and comments from <text> content; </tspan> gives a space (tspans
+// are often separate lines). An unclosed tag or comment ends the text.
+function svgStripTags(s) {
+  let o = "", i = 0;
+  while (i < s.length) {
+    const lt = s.indexOf("<", i);
+    if (lt < 0) { o += s.slice(i); break; }
+    o += s.slice(i, lt);
+    if (s.startsWith("<!--", lt)) { const e = s.indexOf("-->", lt + 4); if (e < 0) break; i = e + 3; continue; }
+    const gt = s.indexOf(">", lt);
+    if (gt < 0) break;
+    if (s.slice(lt, lt + 7).toLowerCase() === "</tspan") o += " ";
+    i = gt + 1;
+  }
+  return o;
+}
+function svgSearchText(markup) {
+  if (typeof markup !== "string" || !markup) return "";
+  const src = markup.length > SVG_SEARCH_MAX ? markup.slice(0, SVG_SEARCH_MAX) : markup;
+  // ASCII-only lower case: same length as src, so an offset in `lower` is an
+  // offset in `src` (toLowerCase can change the length, e.g. U+0130).
+  const lower = src.replace(/[A-Z]+/g, (m) => m.toLowerCase());
+  const parts = [];
+  let pos = 0;
+  while (pos < src.length) {
+    const at = lower.indexOf("<text", pos);
+    if (at < 0) break;
+    const nx = lower.charAt(at + 5);
+    if (nx !== ">" && nx !== "/" && !/\s/.test(nx)) { pos = at + 5; continue; }
+    const open = lower.indexOf(">", at);
+    if (open < 0) break;
+    if (lower.charAt(open - 1) === "/") { pos = open + 1; continue; }
+    const close = lower.indexOf("</text", open);
+    if (close < 0) break;
+    parts.push(svgStripTags(src.slice(open + 1, close)));
+    pos = close + 6;
+  }
+  return parts.join(" ")
+    .replace(/&(#x[0-9a-f]{1,6}|#[0-9]{1,7}|[a-z]+);/gi, (m, e) => {
+      const n = e[0] !== "#" ? -1 : e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+      if (n < 0) return SVG_ENTITIES[e.toLowerCase()] ?? m;
+      return n > 0 && n <= 0x10FFFF && !(n >= 0xD800 && n <= 0xDFFF) ? String.fromCodePoint(n) : "";
+    })
+    .replace(/\s+/g, " ").trim();
+}
+// Search weight of a text by its field: heading text 6, a title / label (and
+// slide.title) 3, other prose 1. The shown slide title is also scored in searchScore.
+const SEARCH_KEY_WEIGHT = { title: 3, label: 3 };
 function slideSearchTexts(slide) {
   const out = [];
-  if (typeof slide?.title === "string" && slide.title) out.push({ text: slide.title, hidden: false, area: null, block: -1 });
-  const walk = (v, hidden, depth, area, block) => {
+  if (typeof slide?.title === "string" && slide.title) out.push({ text: slide.title, hidden: false, area: null, block: -1, w: 3 });
+  const walk = (v, hidden, depth, area, block, w) => {
     if (v == null || depth > 8) return;
-    if (typeof v === "string") { if (v && !v.startsWith("data:")) out.push({ text: v, hidden, area, block }); return; }
-    if (Array.isArray(v)) { for (const x of v) walk(x, hidden, depth + 1, area, block); return; }
+    if (typeof v === "string") { if (v && !v.startsWith("data:")) out.push({ text: v, hidden, area, block, w }); return; }
+    if (Array.isArray(v)) { for (const x of v) walk(x, hidden, depth + 1, area, block, w); return; }
     if (typeof v === "object") {
       const h = hidden || v.hidden === true;
+      if (v.type === "svg" && Object.prototype.hasOwnProperty.call(v, "markup")) {
+        const t = svgSearchText(v.markup);
+        if (t) out.push({ text: t, hidden: h, area, block, w: 1 });
+      }
       for (const k of Object.keys(v)) {
         if (PRESENT_SEARCH_SKIP.has(k) || k === "__proto__" || k === "constructor" || k === "prototype") continue;
-        walk(v[k], h, depth + 1, area, block);
+        const kw = v.type === "heading" && k === "text" ? 6 : Object.prototype.hasOwnProperty.call(SEARCH_KEY_WEIGHT, k) ? Math.max(w, SEARCH_KEY_WEIGHT[k]) : w;
+        walk(v[k], h, depth + 1, area, block, kw);
       }
     }
   };
@@ -9071,9 +9165,81 @@ function slideSearchTexts(slide) {
   // blocks array gave its items, so the depth cap does not change.
   for (const area of ["blocks", "L", "R"]) {
     const arr = Array.isArray(slide?.[area]) ? slide[area] : [];
-    arr.forEach((b, i) => walk(b, false, 1, area, i));
+    arr.forEach((b, i) => walk(b, false, 1, area, i, 1));
   }
   return out;
+}
+// Query terms (q is lower case + trimmed). A query in double quotes is one
+// exact phrase. Else each word is a term, and a slide matches when it holds
+// every term, in any field. One word gives [q], so it acts as before. Max 8
+// distinct terms. indexOf only, never a RegExp from the query.
+const SEARCH_MAX_TERMS = 8;
+function searchTerms(q) {
+  if (typeof q !== "string") return [];
+  const s = q.trim();
+  if (s.length > 2 && s.startsWith("\"") && s.endsWith("\"")) {
+    const p = s.slice(1, -1).trim().replace(/\s+/g, " ");
+    if (p) return [p];
+  }
+  return [...new Set(s.split(/\s+/).filter(Boolean))].slice(0, SEARCH_MAX_TERMS);
+}
+// The exact phrase of a query (quotes removed, single spaces).
+function searchPhrase(q) {
+  const t = searchTerms(q);
+  return t.length === 1 ? t[0] : t.length ? String(q).trim().replace(/\s+/g, " ") : "";
+}
+// True when the text holds every term (case-insensitive).
+function searchHasAll(text, terms) {
+  if (typeof text !== "string" || !terms.length) return false;
+  const lower = text.toLowerCase();
+  return terms.every((t) => lower.includes(t));
+}
+// Relevance of one text: each hit (max 10 per text, indexOf only) counts 1,
+// x1.5 when it starts a word, x2 when it is a whole word.
+const _searchWordCh = /[\p{L}\p{N}_]/u;
+function searchHitScore(text, q) {
+  if (!q || typeof text !== "string") return 0;
+  const lower = text.toLowerCase();
+  let s = 0, from = 0;
+  for (let n = 0; n < 10; n++) {
+    const at = lower.indexOf(q, from);
+    if (at < 0) break;
+    const end = at + q.length;
+    const startW = at === 0 || !_searchWordCh.test(lower[at - 1]);
+    const endW = end >= lower.length || !_searchWordCh.test(lower[end]);
+    s += startW ? (endW ? 2 : 1.5) : 1;
+    from = end;
+  }
+  return s;
+}
+// Slide relevance for the editor result order. Slide title: 10 per hit, +20
+// when it is the whole title, +8 when it starts with the query. Block text by
+// field weight (heading 6, title / label 3, other 1); hidden block text x0.3;
+// notes (opts.notes) 0.4. Hits are summed over the terms. A query of 2+ terms
+// adds a tier bonus from the title and visible block text: +1000 when one
+// field holds the exact phrase, else +500 when one field holds all terms
+// (terms spread over fields: no bonus).
+function searchScore(slide, idx, q, opts) {
+  const terms = searchTerms(q);
+  if (!terms.length) return 0;
+  const phrase = searchPhrase(q);
+  const sum = (text) => terms.reduce((a, t) => a + searchHitScore(text, t), 0);
+  const title = getSlideTitle(slide, idx).toLowerCase().trim();
+  let s = sum(title) * 10;
+  if (title === phrase) s += 20; else if (title.startsWith(phrase)) s += 8;
+  const texts = slideSearchTexts(slide);
+  for (const t of texts) {
+    if (!t.w) continue;
+    const h = sum(t.text);
+    if (h) s += h * t.w * (t.hidden ? 0.3 : 1);
+  }
+  if (opts?.notes && typeof slide?.notes === "string") s += sum(slide.notes) * 0.4;
+  if (terms.length > 1) {
+    const fields = [title, ...texts.filter((t) => t.w && !t.hidden).map((t) => t.text.toLowerCase())];
+    if (fields.some((f) => f.replace(/\s+/g, " ").includes(phrase))) s += 1000;
+    else if (fields.some((f) => searchHasAll(f, terms))) s += 500;
+  }
+  return s;
 }
 // Render index of a matched top-level block: the `i` that the editor canvas
 // (SlideContent → renderBlockItem) gives it. blocks → i; column L → after the
@@ -9124,27 +9290,58 @@ function searchSnippet(text, q) {
 // Returns null on no match, else { title, snippet, kind, area, block, hiddenBlock }.
 // kind: "title" | "block" | "hidden-block" | "notes". A title match carries no
 // block (no outline).
+// Several terms (searchTerms): first one field that holds all terms (same
+// order as above); else the terms spread over the title and fields: visible
+// block text, then + hidden block text, then + notes. The row then shows the
+// field of the last group used that holds the most terms not in the title.
 function matchSlide(slide, idx, q, opts) {
   const title = getSlideTitle(slide, idx);
-  if (!q || title.toLowerCase().includes(q)) return { title, snippet: null, kind: "title", area: null, block: -1, hiddenBlock: false };
-  const texts = slideSearchTexts(slide);
-  const has = (t) => t.text.toLowerCase().includes(q);
-  const hit = texts.find((t) => !t.hidden && has(t)) || texts.find((t) => t.hidden && has(t));
-  if (hit) return { title, snippet: searchSnippet(hit.text, q), kind: hit.hidden ? "hidden-block" : "block", area: hit.area, block: hit.block, hiddenBlock: hit.hidden };
-  if (opts?.notes && typeof slide?.notes === "string" && slide.notes.toLowerCase().includes(q))
-    return { title, snippet: searchSnippet(slide.notes, q), kind: "notes", area: null, block: -1, hiddenBlock: false };
+  const terms = searchTerms(q);
+  if (!terms.length || searchHasAll(title, terms)) return { title, snippet: null, kind: "title", area: null, block: -1, hiddenBlock: false };
+  const texts = slideSearchTexts(slide).map((t) => ({ ...t, low: t.text.toLowerCase() }));
+  const notes = opts?.notes && typeof slide?.notes === "string" ? { text: slide.notes, low: slide.notes.toLowerCase(), notes: true } : null;
+  // Snippet at the first term hit in the field.
+  const snip = (f) => {
+    let at = -1, term = terms[0];
+    for (const t of terms) { const i = f.low.indexOf(t); if (i >= 0 && (at < 0 || i < at)) { at = i; term = t; } }
+    return searchSnippet(f.text, term);
+  };
+  const out = (f) => f.notes
+    ? { title, snippet: snip(f), kind: "notes", area: null, block: -1, hiddenBlock: false }
+    : { title, snippet: snip(f), kind: f.hidden ? "hidden-block" : "block", area: f.area, block: f.block, hiddenBlock: f.hidden };
+  const all = (f) => terms.every((t) => f.low.includes(t));
+  const one = texts.find((t) => !t.hidden && all(t)) || texts.find((t) => t.hidden && all(t)) || (notes && all(notes) ? notes : null);
+  if (one) return out(one);
+  if (terms.length < 2) return null;
+  const titleLow = title.toLowerCase();
+  const groups = [texts.filter((t) => !t.hidden), texts.filter((t) => t.hidden), notes ? [notes] : []];
+  const pool = [];
+  for (const g of groups) {
+    if (!g.length) continue;
+    pool.push(...g);
+    if (!terms.every((t) => titleLow.includes(t) || pool.some((f) => f.low.includes(t)))) continue;
+    // Most terms that the title does not hold, then most terms.
+    let best = null, bestN = 0;
+    for (const f of g) {
+      const n = terms.reduce((a, t) => a + (f.low.includes(t) ? (titleLow.includes(t) ? 1 : 100) : 0), 0);
+      if (n > bestN) { best = f; bestN = n; }
+    }
+    return best ? out(best) : null;
+  }
   return null;
 }
 // Present scope: no notes.
 function matchPresentSlide(slide, idx, q) { return matchSlide(slide, idx, q, null); }
-// Flat result list over all lanes (editor). One row per matching slide, in tree
-// order (lane order, then item `order`, as ModuleList). opts.notes: also search
+// Flat result list over all lanes (editor). One row per matching slide, most
+// relevant first by section, then by slide (score, see searchScore); equal scores in tree order (lane
+// order, then item `order`, as ModuleList). opts.notes: also search
 // slide notes. opts.sections: a section whose NAME matches with no matching
 // slide gives one row for its first slide (kind "section"); an empty section
 // gives no row. renderIdx: canvas render index of the matched block, or -1.
 function searchDeck(lanes, query, opts) {
   const q = String(query || "").toLowerCase().trim();
-  if (!q) return [];
+  const terms = searchTerms(q);
+  if (!terms.length) return [];
   const rows = [];
   for (const lane of (Array.isArray(lanes) ? lanes : [])) {
     const items = [...(Array.isArray(lane?.items) ? lane.items : [])].sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
@@ -9155,25 +9352,31 @@ function searchDeck(lanes, query, opts) {
         const m = matchSlide(s, i, q, opts);
         if (m) rows.push({ key: item.id + ":" + i, sectionId: item.id, sectionTitle: item.title, laneId: lane.id, slideIdx: i,
           title: m.title, snippet: m.snippet, kind: m.kind, block: m.block, renderIdx: m.area ? searchRenderIndex(s, m.area, m.block) : -1,
-          hiddenSlide: !!s?.hidden, collapsedLane: !!lane.collapsed });
+          hiddenSlide: !!s?.hidden, collapsedLane: !!lane.collapsed, score: searchScore(s, i, q, opts) });
       });
-      if (opts?.sections && rows.length === before && slides.length && typeof item.title === "string" && item.title.toLowerCase().includes(q))
+      if (opts?.sections && rows.length === before && slides.length && searchHasAll(item.title, terms))
         rows.push({ key: item.id + ":0", sectionId: item.id, sectionTitle: item.title, laneId: lane.id, slideIdx: 0,
-          title: getSlideTitle(slides[0], 0), snippet: searchSnippet(item.title, q), kind: "section", block: -1, renderIdx: -1,
-          hiddenSlide: !!slides[0]?.hidden, collapsedLane: !!lane.collapsed });
+          title: getSlideTitle(slides[0], 0), snippet: searchSnippet(item.title, terms[0]), kind: "section", block: -1, renderIdx: -1,
+          hiddenSlide: !!slides[0]?.hidden, collapsedLane: !!lane.collapsed, score: terms.reduce((a, t) => a + searchHitScore(item.title, t), 0) * 2 });
     }
   }
-  return rows;
+  // Most relevant first, grouped so each section header shows once: sections by
+  // their best slide score, slides in a section by score. Ties keep tree order
+  // (stable sort).
+  const best = new Map(), first = new Map();
+  rows.forEach((r, i) => { best.set(r.sectionId, Math.max(best.get(r.sectionId) ?? 0, r.score)); if (!first.has(r.sectionId)) first.set(r.sectionId, i); });
+  return rows.sort((a, b) => (best.get(b.sectionId) - best.get(a.sectionId)) || (first.get(a.sectionId) - first.get(b.sectionId)) || (b.score - a.score));
 }
-// Split text into [{ t, hit }] at each case-insensitive occurrence of q (already
-// lower-case + trimmed). indexOf only, never a RegExp from the query.
+// Split text into [{ t, hit }] at each case-insensitive occurrence of a term of
+// q (searchTerms; q already lower-case + trimmed). indexOf only, never a RegExp from the query.
 // Non-overlapping, left to right, at most maxHits hits. toLowerCase() can change
 // the length of a string (for example U+0130): then lower-case offsets do not
 // map to the original, so that string gets no highlight (the match still
 // counts). A hit that would cut a surrogate pair is not highlighted.
 function splitHighlight(text, q, maxHits = 50) {
   const s = typeof text === "string" ? text : "";
-  if (!q || typeof q !== "string" || !s) return [{ t: s, hit: false }];
+  const terms = searchTerms(q);
+  if (!terms.length || !s) return [{ t: s, hit: false }];
   const lower = s.toLowerCase();
   if (lower.length !== s.length) return [{ t: s, hit: false }];
   const hi = (i) => { const c = s.charCodeAt(i); return c >= 0xD800 && c <= 0xDBFF; };
@@ -9181,9 +9384,11 @@ function splitHighlight(text, q, maxHits = 50) {
   const out = [];
   let pos = 0, from = 0, n = 0;
   while (n < maxHits) {
-    const at = lower.indexOf(q, from);
+    // Earliest hit of any term; on a tie the longest term.
+    let at = -1, len = 0;
+    for (const t of terms) { const i = lower.indexOf(t, from); if (i >= 0 && (at < 0 || i < at || (i === at && t.length > len))) { at = i; len = t.length; } }
     if (at < 0) break;
-    const end = at + q.length;
+    const end = at + len;
     if ((at > 0 && lo(at) && hi(at - 1)) || (end < s.length && lo(end) && hi(end - 1))) { from = at + 1; continue; }
     if (at > pos) out.push({ t: s.slice(pos, at), hit: false });
     out.push({ t: s.slice(at, end), hit: true });
@@ -9356,7 +9561,7 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
           const m = matchPresentSlide(s, i, q);
           return { title: m ? m.title : getSlideTitle(s, i), snippet: m?.snippet, hiddenBlock: !!m?.hiddenBlock, slideIdx: i, visible: !!m };
         }).filter(Boolean);
-        if (q && !itemSlides.some((s) => s.visible) && !item.title.toLowerCase().includes(q)) continue;
+        if (q && !itemSlides.some((s) => s.visible) && !searchHasAll(item.title, searchTerms(q))) continue;
         groups.push({ id: item.id, title: item.title, laneTitle: lane.title, slides: itemSlides, isCurrent: item.id === currentConceptId });
       }
     }
@@ -11944,7 +12149,8 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
   const SCROLL_THRESHOLD = 120; // ~1 notch on most mice
   useEffect(() => {
     const el = containerRef.current;
-    if (!el || slides.length === 0) return;
+    // No guard on an empty module: the wheel must still leave it (as the keys do).
+    if (!el) return;
     const handler = (e) => {
       if (["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName)) return;
       // A modal over the slide (session dialog, any ModalBackdrop) owns the wheel.
@@ -11961,6 +12167,9 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
       if (Math.abs(scrollAccum.current) >= SCROLL_THRESHOLD) {
         const dir = scrollAccum.current > 0 ? 1 : -1;
         scrollAccum.current = 0;
+        // Present: one notch = one arrow key (same path as swipe), so the wheel
+        // skips hidden slides and modules with nothing to present, as the keys do.
+        if (fullscreen) { presentStep(dir); return; }
         if (storyStepRef.current(dir)) return; // one story step per notch
         const navSlides = fullscreen ? presSlides : slides;
         if (dir > 0) {
@@ -14791,7 +15000,7 @@ function VelaBatteryTest() {
 // and the hook-dependent tests fail loudly rather than silently passing.
 let _hooks = () => ({});
 // VELA:DEV-ONLY:BEGIN
-_hooks = () => (typeof window !== "undefined" && window.__velaTestHooks) || {};
+_hooks = () => velaHostValue("__velaTestHooks", "object") || {};
 // VELA:DEV-ONLY:END
 
 // ── Test Primitives ──────────────────────────────────────────────────
@@ -14807,7 +15016,7 @@ const _wait = (ms) => new Promise((r) => setTimeout(r, ms));
 let _realSetTimeout = () => setTimeout;
 let _setTimeScaleOverride = () => {};
 // VELA:DEV-ONLY:BEGIN
-_realSetTimeout = () => (typeof window !== "undefined" && window.__velaRealSetTimeout) || setTimeout;
+_realSetTimeout = () => velaHostValue("__velaRealSetTimeout", "function") || setTimeout;
 // Speed-up factor the harness shim reads live (1 = real time; null = harness default).
 _setTimeScaleOverride = (v) => { if (typeof window !== "undefined") window.__velaTimeScaleOverride = v; };
 // VELA:DEV-ONLY:END
@@ -22256,7 +22465,7 @@ uiSuite("search-engine", [
     ];
     _seEq(searchDeck(lanes, "zqxsec", null).map((r) => r.key), ["c:0"], "sections off");
     _seEq(searchDeck(lanes, "zqxsec", { sections: true }).map((r) => [r.key, r.kind, r.hiddenSlide, r.collapsedLane]),
-      [["a:0", "section", false, false], ["b:0", "section", true, false], ["c:0", "title", false, true]], "sections on, tree order");
+      [["c:0", "title", false, true], ["a:0", "section", false, false], ["b:0", "section", true, false]], "sections on: slide title first, then equal sections in tree order");
     _seEq(searchDeck(lanes, "zqxnote", null), [], "deck notes off");
     _seEq(searchDeck(lanes, "zqxnote", { notes: true }).map((r) => [r.key, r.kind, r.renderIdx]), [["a:1", "notes", -1]], "deck notes on");
   }},
@@ -22375,6 +22584,68 @@ uiSuite("search-engine", [
       const m = matchSlide({ blocks: [_seH("H"), { type, ...f }] }, 0, w, null);
       if (!m || m.kind !== "block" || m.block !== 1) throw new Error(`prose of a ${type} block not found`);
     }
+  }},
+  { name: "SE10b: visible SVG <text> content is found (tspan, entities, hidden, nested); tags, attributes and title are not", fn: async () => {
+    const mk = "<svg viewBox=\"0 0 9 9\"><title>zqxtitle</title><text x=\"1\" class=\"zqxattr\">Revenue <tspan>Q3</tspan><tspan x=\"1\">Growth &amp; Risk &#x2192; up</tspan></text><textPath>zqxnotext</textPath><text/><TEXT>Upper Case</TEXT></svg>";
+    const s = { blocks: [_seH("H"), { type: "svg", markup: mk }] };
+    for (const q of ["revenue q3", "q3 growth", "growth & risk → up", "upper case"]) _seEq(_sePick(matchSlide(s, 0, q, null)), { kind: "block", area: "blocks", block: 1, hiddenBlock: false }, `svg text ${q}`);
+    for (const q of ["zqxtitle", "zqxattr", "tspan", "viewbox", "&amp;"]) if (matchSlide(s, 0, q, null) !== null) throw new Error(`svg non-text matched: ${q}`);
+    _seEq(_sePick(matchSlide({ blocks: [_seH("H"), { type: "svg", hidden: true, markup: "<svg><text>zqxhid</text></svg>" }] }, 0, "zqxhid", null)), { kind: "hidden-block", area: "blocks", block: 1, hiddenBlock: true }, "hidden svg");
+    _seEq(_sePick(matchSlide({ blocks: [_seH("H"), { type: "grid", items: [{ blocks: [{ type: "svg", markup: "<svg><text>zqxgrid</text></svg>" }] }] }] }, 0, "zqxgrid", null)), { kind: "block", area: "blocks", block: 1, hiddenBlock: false }, "svg in grid");
+    _seEq(svgSearchText("<svg><text>İİİ a</text><text>Beta</text><text>Gamma</text></svg>"), "İİİ a Beta Gamma", "lower case that changes the length keeps offsets");
+    for (const bad of [null, 5, "<text", "<text>open", "<svg><text>a &#0; &#xD800; &#x110000; b</text></svg>"]) svgSearchText(bad);
+    const big = "<text>" + "<".repeat(300000);
+    const t0 = performance.now(); svgSearchText(big); svgSearchText("<text>x".repeat(40000));
+    svgSearchText("<text>" + "<".repeat(150000) + "</text>"); svgSearchText("<text>" + "<!--".repeat(40000) + "</text>");
+    if (performance.now() - t0 > 50) throw new Error("svgSearchText is slow on hostile input");
+  }},
+  { name: "SE10c: results rank by relevance: title > heading > many hits > one hit > part word > notes > hidden; ties keep tree order", fn: async () => {
+    const sl = (id, s) => ({ id, title: id, order: 0, slides: [s] });
+    const items = [
+      sl("notes", { blocks: [_seH("A")], notes: "zqxr" }),
+      sl("hidden", { blocks: [_seH("B"), _seT("zqxr", { hidden: true })] }),
+      sl("one", { blocks: [_seH("C"), _seT("one zqxr")] }),
+      sl("tie", { blocks: [_seH("D"), _seT("one zqxr")] }),
+      sl("many", { blocks: [_seH("E"), _seT("zqxr zqxr zqxr"), { type: "bullets", items: ["zqxr"] }] }),
+      sl("part", { blocks: [_seH("F"), _seT("azqxrb")] }),
+      sl("head", { blocks: [_seT("intro"), _seH("About zqxr")] }),
+      sl("title", { blocks: [_seH("zqxr"), _seT("x")] }),
+    ];
+    _seEq(searchDeck([{ id: "l", items }], "zqxr", { notes: true }).map((r) => r.sectionId),
+      ["title", "head", "many", "one", "tie", "part", "notes", "hidden"], "rank order");
+    _seEq([searchHitScore("zqxr", "zqxr"), searchHitScore("zqxrs", "zqxr"), searchHitScore("azqxr", "zqxr"), searchHitScore("a".repeat(50), "a")], [2, 1.5, 1, 10.5], "hit score (10-hit cap)");
+    const two = [
+      { id: "x", title: "X", order: 1, slides: [{ blocks: [_seH("X0"), _seT("zqxg")] }, { blocks: [_seH("zqxg")] }] },
+      { id: "y", title: "Y", order: 2, slides: [{ blocks: [_seH("Y0"), _seT("zqxg")] }, { blocks: [_seH("zqxg")] }] },
+      { id: "z", title: "Z", order: 3, slides: [{ blocks: [_seH("Z0"), _seT("zqxg zqxg zqxg zqxg zqxg")] }] },
+    ];
+    _seEq(searchDeck([{ id: "l", items: two }], "zqxg", null).map((r) => r.key), ["x:1", "x:0", "y:1", "y:0", "z:0"], "grouped by section, equal sections in tree order");
+  }},
+  { name: "SE10d: several words match a slide that holds every word in any field; quotes keep the exact phrase; rank phrase > one field > spread", fn: async () => {
+    const spread = { blocks: [_seH("Skill library"), _seT("intro"), { type: "bullets", items: ["Agent runtime"] }] };
+    _seEq(_sePick(matchSlide(spread, 0, "skill agent", null)), { kind: "block", area: "blocks", block: 2, hiddenBlock: false }, "spread: title + block");
+    _seEq(_sePick(matchSlide(spread, 0, "agent   skill", null)), { kind: "block", area: "blocks", block: 2, hiddenBlock: false }, "spread: any word order");
+    if (matchSlide(spread, 0, "\"skill agent\"", null) !== null) throw new Error("quoted phrase matched spread words");
+    if (matchSlide(spread, 0, "skill zqxnone", null) !== null) throw new Error("matched with a missing word");
+    const sp2 = { blocks: [_seH("H"), _seT("our skill set"), _seT("agent loop")] };
+    _seEq(_sePick(matchSlide(sp2, 0, "skill agent", null)), { kind: "block", area: "blocks", block: 1, hiddenBlock: false }, "spread over blocks: first field with most words");
+    _seEq(_sePick(matchSlide({ blocks: [_seH("H"), _seT("a skill"), _seT("agent", { hidden: true })] }, 0, "skill agent", null)), { kind: "hidden-block", area: "blocks", block: 2, hiddenBlock: true }, "word only in a hidden block");
+    const nt = { blocks: [_seH("H"), _seT("a skill")], notes: "the agent" };
+    if (matchSlide(nt, 0, "skill agent", null) !== null) throw new Error("notes searched with notes off");
+    _seEq(_sePick(matchSlide(nt, 0, "skill agent", { notes: true })), { kind: "notes", area: null, block: -1, hiddenBlock: false }, "word only in notes");
+    _seEq(_sePick(matchSlide({ blocks: [_seH("H"), _seT("skill and agent")] }, 0, "\"skill and agent\"", null)), { kind: "block", area: "blocks", block: 1, hiddenBlock: false }, "quoted phrase");
+    _seEq(searchTerms("a b c d e f g h i j"), ["a", "b", "c", "d", "e", "f", "g", "h"], "max 8 terms");
+    _seEq([searchTerms("\"\""), searchTerms("\""), searchTerms("a a")], [["\"\""], ["\""], ["a"]], "quote edge cases + dedupe");
+    _seEq(splitHighlight("Skill and Agent", "skill agent").map((p) => (p.hit ? "[" + p.t + "]" : p.t)).join(""), "[Skill] and [Agent]", "highlight each word");
+    _seEq(splitHighlight("ab abc", "ab abc").map((p) => (p.hit ? "[" + p.t + "]" : p.t)).join(""), "[ab] [abc]", "longest word wins a tie");
+    const items = [
+      { id: "spread", title: "S1", order: 0, slides: [spread] },
+      { id: "one", title: "S2", order: 1, slides: [{ blocks: [_seH("H"), _seT("agent with a skill")] }] },
+      { id: "phrase", title: "S3", order: 2, slides: [{ blocks: [_seH("H"), _seT("the skill agent")] }] },
+      { id: "sec", title: "Agent Skill Lab", order: 3, slides: [{ blocks: [_seH("Other")] }] },
+    ];
+    _seEq(searchDeck([{ id: "l", items }], "skill agent", { sections: true }).map((r) => [r.sectionId, r.kind]),
+      [["phrase", "block"], ["one", "block"], ["spread", "block"], ["sec", "section"]], "rank: phrase > one field > spread; section name with all words");
   }},
   // Review fix F2: toLowerCase can change the length (U+0130 -> 2 units), so
   // an offset in the lower-case text is not an offset in the original.
@@ -23011,6 +23282,71 @@ uiSuite("session-sanitizer", [
     if (s2.session !== null) throw new Error("null did not clear");
   }},
 ]);
+
+// ━━━ Host flags (v13.91): typed reads, real DOM ━━━━━━━━━━━━━━━━━━━━
+// SECURITY: a host-published window value counts only when it has the exact
+// expected type. This suite puts SVG elements into the real document, WITHOUT
+// the sanitizer so the read layer is tested alone, and checks that page content
+// cannot stand in for a host flag. Names the host already set are skipped: a
+// real property wins the lookup. An empty own property (left by an earlier
+// suite's save/restore) also wins it, so it is removed for the test and put
+// back after. HF4 covers the sanitizer layer.
+const _hfWithSvg = async (names, fn) => {
+  const free = names.filter((n) => window[n] == null);
+  const parked = free.filter((n) => Object.prototype.hasOwnProperty.call(window, n)).map((n) => [n, window[n]]);
+  for (const [n] of parked) delete window[n];
+  const host = document.createElement("div");
+  host.style.cssText = "position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden";
+  host.innerHTML = `<svg viewBox="0 0 10 10">${free.map((n) => `<rect id="${n}" width="1" height="1"/>`).join("")}</svg>`;
+  document.body.appendChild(host);
+  try {
+    // Not blind: the page lookup must really resolve to the inserted element.
+    for (const n of free) if (!(window[n] instanceof Element)) throw new Error(`precondition: ${n} did not resolve to the element`);
+    return await fn(free);
+  } finally { host.remove(); for (const [n, v] of parked) window[n] = v; }
+};
+uiSuite("host-flag-types", [
+  { name: "HF1: velaHostValue accepts only the exact type, never a DOM object", fn: async () => {
+    const k = "__velaHfProbe";
+    try {
+      const cases = [[true, "boolean", true], [false, "boolean", true], [1, "boolean", false], ["true", "boolean", false],
+        [{}, "boolean", false], [{ a: 1 }, "object", true], [[], "object", false], [document.body, "object", false],
+        [document.body, "boolean", false], [document.getElementsByTagName("div"), "object", false],
+        [() => 1, "function", true], [document.body, "function", false], ["m", "string", true], [{}, "string", false]];
+      for (const [v, kind, want] of cases) {
+        window[k] = v;
+        const got = velaHostValue(k, kind);
+        if (want ? got !== v : got !== undefined) throw new Error(`${kind} read of ${Object.prototype.toString.call(v)} gave ${String(got)}`);
+      }
+    } finally { delete window[k]; }
+    if (velaHostValue("__velaHfMissing", "boolean") !== undefined) throw new Error("a missing name must read as not set");
+  }},
+  { name: "HF2: deck SVG in the document does not change the AI or host gates", fn: async () => {
+    const before = { ai: velaAIAvailable(), artifact: velaIsArtifactMode() };
+    await _hfWithSvg(["__velaAgentReady", "__velaAgentInfo"], async (free) => {
+      for (const n of free) {
+        if (velaHostValue(n, "boolean") !== undefined || velaHostValue(n, "object") !== undefined) throw new Error(`${n} was read from page content`);
+      }
+      if (velaAIAvailable() !== before.ai) throw new Error("AI gate changed");
+      if (velaIsArtifactMode() !== before.artifact) throw new Error("artifact-mode gate changed");
+    });
+  }},
+  { name: "HF3: deck SVG does not supply save state, agent label or callable hooks", fn: async () => {
+    const pairs = [["__velaSaveState", "object"], ["__velaSaveState", "boolean"], ["__velaAgentActive", "string"],
+      ["__velaForceSave", "function"], ["__velaSendDeckUpdate", "function"], ["__velaTestMode", "boolean"]];
+    await _hfWithSvg([...new Set(pairs.map((p) => p[0]))], async (free) => {
+      for (const [n, kind] of pairs) {
+        if (free.includes(n) && velaHostValue(n, kind) !== undefined) throw new Error(`${n} (${kind}) was read from page content`);
+      }
+    });
+  }},
+  { name: "HF4: sanitizer drops ids in the reserved host namespace and keeps other ids", fn: async () => {
+    const out = sanitizeSvgMarkup('<defs><linearGradient id="g1"><stop offset="0" stop-color="#f00"/></linearGradient></defs><rect id="__velaAgentReady" fill="url(#g1)" width="1" height="1"/><g ID="__VelaTestMode"><rect width="1" height="1"/></g>');
+    if (/id="__vela/i.test(out)) throw new Error("reserved id survived: " + out);
+    if (!/id="g1"/.test(out) || !/url\(#g1\)/.test(out) || (out.match(/<rect/g) || []).length !== 2) throw new Error("normal id, reference or element lost: " + out);
+  }},
+]);
+
 
 uiSuite("session-pace-math", [
   { name: "SP1: verdict thresholds at delta 61 / 60 / -60 / -61 / -180 / -181", fn: async () => {
@@ -24558,6 +24894,43 @@ const _pdhStart = async (deck) => {
 };
 const _pdhEnd = async () => { await _exitFullscreen(); _hooks().restoreStartupDeck?.(); await _wait(150); };
 const _pdhStep = async (key) => { document.activeElement?.blur?.(); _key(key); await _wait(150); };
+
+// v13.90 Present: the wheel moves on from a module with no slides (a title
+// card only), and it skips modules with nothing to present, as the keys do.
+// Deck: A = A1; B = title card, no slides; C = C1; D = no slides, no card; E = E1.
+const _pwDeck = () => _pdhDeck([
+  { id: "pw-a", title: "PW Module A", slides: [_pdhSlide("PWA1")] },
+  { id: "pw-b", title: "PW Module B", presentCard: true, slides: [] },
+  { id: "pw-c", title: "PW Module C", slides: [_pdhSlide("PWC1")] },
+  { id: "pw-d", title: "PW Module D", slides: [] },
+  { id: "pw-e", title: "PW Module E", slides: [_pdhSlide("PWE1")] },
+]);
+// Import gives new module ids: name a module by its position (0 = A).
+const _pwWhere = () => {
+  const st = _hooks().getDeckStateForTest(), ids = (_hooks().getDeckTextsForTest() || []).map((m) => m.id);
+  return `${"ABCDE"[ids.indexOf(st.selectedId)] || "?"}#${st.slideIndex}`;
+};
+const _pwAt = async (dy, want) => {
+  const r = _sesUiRoot();
+  if (!r) throw new Error("Present root missing");
+  await _wait(250); // past the 200 ms wheel reset
+  r.dispatchEvent(new WheelEvent("wheel", { deltaY: dy, deltaMode: 0, bubbles: true, cancelable: true }));
+  await _waitFor(() => _pwWhere() === want, 1500).catch(() => { throw new Error(`wheel ${dy}: expected ${want}, got ${_pwWhere()}`); });
+};
+uiSuite("present-wheel-empty-module", [
+  { name: "PW1: wheel leaves a module with no slides (title card only) both ways and skips a module with nothing to present", fn: async () => {
+    try {
+      await _pdhStart(_pwDeck());
+      await _waitFor(() => _pwWhere() === "A#0", 1500).catch(() => { throw new Error("Present did not open on A1: " + _pwWhere()); });
+      await _pwAt(300, "B#0");   // A1 -> B title card
+      await _pwAt(300, "C#0");   // B (no slides) -> C1: the wheel was stuck here
+      await _pwAt(300, "E#0");   // C1 -> E1: D has nothing to present
+      await _pwAt(-300, "C#0");  // E1 -> C1: D skipped back too
+      await _pwAt(-300, "B#0");  // C1 -> B title card
+      await _pwAt(-300, "A#0");  // B (no slides) -> A1
+    } finally { await _pdhEnd(); }
+  }},
+]);
 
 uiSuite("present-del-hide", [
   { name: "PDH1: title card is a no-op; Del deletes, lands on the next slide, toast; Undo button restores it in Present", fn: async () => {
@@ -33078,13 +33451,13 @@ function CostBadge() {
 
 function AgentStatusChip() {
   const [, rerender] = useReducer((x) => x + 1, 0);
-  const [info, setInfo] = useState(() => (typeof window !== "undefined" ? window.__velaAgentInfo : null));
+  const [info, setInfo] = useState(() => velaHostValue("__velaAgentInfo", "object") || null);
   const [trustState, setTrustState] = useState("unknown");
   const [showSettings, setShowSettings] = useState(false);
 
   useEffect(() => {
     function onUpdate() {
-      setInfo(window.__velaAgentInfo || null);
+      setInfo(velaHostValue("__velaAgentInfo", "object") || null);
       rerender();
     }
     window.addEventListener("vela-agent-update", onUpdate);
@@ -33138,7 +33511,7 @@ function AgentStatusChip() {
 }
 
 function AgentSettingsDialog({ onClose }) {
-  const [info, setInfo] = useState(() => (typeof window !== "undefined" ? window.__velaAgentInfo : null));
+  const [info, setInfo] = useState(() => velaHostValue("__velaAgentInfo", "object") || null);
   const [trusted, setTrusted] = useState([]);
   const [busy, setBusy] = useState(false);
   const [scanning, setScanning] = useState(false);
@@ -33153,7 +33526,7 @@ function AgentSettingsDialog({ onClose }) {
     catch {}
     finally {
       setScanning(false);
-      if (typeof window !== "undefined") setInfo(window.__velaAgentInfo || null);
+      if (typeof window !== "undefined") setInfo(velaHostValue("__velaAgentInfo", "object") || null);
     }
   }
 
@@ -33166,7 +33539,7 @@ function AgentSettingsDialog({ onClose }) {
   useEffect(() => { loadTrusted(); }, []);
 
   useEffect(() => {
-    function onUpdate() { setInfo(window.__velaAgentInfo || null); }
+    function onUpdate() { setInfo(velaHostValue("__velaAgentInfo", "object") || null); }
     window.addEventListener("vela-agent-update", onUpdate);
     return () => window.removeEventListener("vela-agent-update", onUpdate);
   }, []);
@@ -33513,7 +33886,7 @@ export default function App() {
   flushLocalStateRef.current = (request, allowIncoming = false) => {
     if (!loaded.current || demoSaveLocked() || (!allowIncoming && _localSyncIncoming.current)) return false;
     const source = request ? stateForPostDemoFlush(request) : _localSyncState.current;
-    if (!source || !window.__velaSendDeckUpdate) return false;
+    if (!source || !velaHostValue("__velaSendDeckUpdate", "function")) return false;
     const save = extractSave(source);
     // Never let an empty or transient deck overwrite the local source file.
     const totalSlides = (save.lanes || []).reduce((n, l) => n + (l.items || []).reduce((m, i) => m + (i.slides?.length || 0), 0), 0);
@@ -33608,7 +33981,7 @@ export default function App() {
   // a failed/stalled file write is NEVER silent (the reported Windows bug). Null
   // outside the desktop shell (artifact / serve.py never emit) → pill hidden.
   const [saveStatus, setSaveStatus] = useState(() => {
-    try { return (typeof window !== "undefined" && window.__velaSaveState) || null; } catch { return null; }
+    return velaHostValue("__velaSaveState", "object") || null;
   });
   const [saveFailToast, setSaveFailToast] = useState(false);
   const saveFailToastTimer = useRef(null);
@@ -33937,9 +34310,11 @@ export default function App() {
   // writable global that can push arbitrary UI state.
   useEffect(() => {
     if (typeof window === "undefined") return;
-    if (!(VELA_LOCAL_MODE || window.__velaSaveState != null)) return;
+    // Opt-in is a host-set status object or the harness's boolean seed only.
+    const published = velaHostValue("__velaSaveState", "object");
+    if (!(VELA_LOCAL_MODE || published || velaHostValue("__velaSaveState", "boolean") !== undefined)) return;
     window.__velaOnSaveStatus = (s) => setSaveStatus(s || null);
-    if (window.__velaSaveState) setSaveStatus(window.__velaSaveState);
+    if (published) setSaveStatus(published);
     return () => { if (window.__velaOnSaveStatus) window.__velaOnSaveStatus = null; };
   }, []);
 
@@ -34553,7 +34928,7 @@ export default function App() {
         {/* The desktop shell hands us {state, at, name} — a basename only, never an absolute path. */}
         <div style={{ fontSize: 12, color: T.textMuted }}>Vela couldn't write to {saveStatus && saveStatus.name ? <span style={{ fontFamily: FONT.mono }}>{saveStatus.name}</span> : "your file"}. Your work is safe in the app.</div>
         <div style={{ display: "flex", gap: 8, marginTop: 2 }}>
-          <button data-testid="save-failed-toast-retry" onClick={() => { try { if (window.__velaForceSave) window.__velaForceSave(); } catch {} setSaveFailToast(false); }} style={{ padding: "4px 12px", background: T.red, color: "#fff", border: "none", borderRadius: 5, fontFamily: FONT.mono, fontSize: 12, fontWeight: 700, cursor: "pointer" }}>Retry</button>
+          <button data-testid="save-failed-toast-retry" onClick={() => { try { velaHostValue("__velaForceSave", "function")?.(); } catch {} setSaveFailToast(false); }} style={{ padding: "4px 12px", background: T.red, color: "#fff", border: "none", borderRadius: 5, fontFamily: FONT.mono, fontSize: 12, fontWeight: 700, cursor: "pointer" }}>Retry</button>
         </div>
       </div>}
 
@@ -34579,7 +34954,7 @@ export default function App() {
           if (st === "unverified") return <span data-testid="save-status-pill" data-save-state="unverified" title={`Written to${forFile}, but Vela couldn't read it back to confirm. Keep a backup if this persists.`} style={{ ...base, color: T.amber, background: T.amber + "18", cursor: "default" }}>{"✓?"} Saved (unverified)</span>;
           if (st === "reconnecting") return <span data-testid="save-status-pill" data-save-state="reconnecting" title="Lost the connection to your file — reconnecting. Restart Vela if this persists." style={{ ...base, color: T.amber, background: T.amber + "18", cursor: "default" }}>{"◍"} Reconnecting…</span>;
           // failed
-          return <span data-testid="save-status-pill" data-save-state="failed" role="button" onClick={() => { try { if (window.__velaForceSave) window.__velaForceSave(); } catch {} }} title={`Vela couldn't write to${forFile} — click to retry`} style={{ ...base, color: T.red, background: T.red + "18", cursor: "pointer" }}><span style={{ fontFamily: FONT.mono, fontSize: 9, color: T.red }}>●</span> <span data-testid="save-status-retry">Couldn't save — Retry</span></span>;
+          return <span data-testid="save-status-pill" data-save-state="failed" role="button" onClick={() => { try { velaHostValue("__velaForceSave", "function")?.(); } catch {} }} title={`Vela couldn't write to${forFile} — click to retry`} style={{ ...base, color: T.red, background: T.red + "18", cursor: "pointer" }}><span style={{ fontFamily: FONT.mono, fontSize: 9, color: T.red }}>●</span> <span data-testid="save-status-retry">Couldn't save — Retry</span></span>;
         })()}
         {editingTitle ? (
           <input autoFocus value={titleDraft} onChange={(e) => setTitleDraft(e.target.value)}
