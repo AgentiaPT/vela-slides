@@ -108,9 +108,11 @@ there replaces a tree scan for any change this table doesn't cover.
 | Add / change a **block renderer** (new block type, block layout) | `src/parts/part-blocks.jsx` | `RenderBlock` — the `switch (block.type)`; new-item defaults `newItemFor` / `blankItemFor` / `PLACEHOLDER_FIELDS`. A new deck field also needs `SAFE_BLOCK_KEYS`, `skills/vela-slides/scripts/validate.py` and `references/block-schema.md` |
 | **Sanitization / allowlists / a new slide or block field** | `src/parts/part-imports.jsx` | `SAFE_SLIDE_KEYS`, `SAFE_BLOCK_KEYS`, `sanitizeBlock`, `sanitizeSlide`, `validateAndSanitizeDeck`, `cssColor` / `cssGradient` / `cssUrl`, `sanitizeStyle`; storage-reload path `resanitizeLoadedLanes` / `resanitizeLoadedBranding`. Read `.claude/skills/vela-secure-coding/SKILL.md` first |
 | **Slide chrome** — accent bar, footer, slide numbers, logo | `src/parts/part-branding.jsx` | `BrandingOverlay` (renders accent bar, footer strip, `NN / NN` slide number, logo) |
-| **Lane / module / slide list (TOC)**, incl. per-row action controls | `src/parts/part-list.jsx` | `ModuleList` → `ConceptRow` (module row: collapse caret, ▲/▼ move glyphs, `REORDER`) → `SlideListWithAdder` (slide rows); menus `ContextMenu` / `CtxItem` / `AddMenu`; inline AI add `AiSlideAdder` |
+| **Lane / module / slide list (TOC)**, incl. per-row action controls | `src/parts/part-list.jsx` | `ModuleList` → `ConceptRow` (module row: collapse caret, ▲/▼ move glyphs, `REORDER`) → `SlideListWithAdder` (slide rows); menus `ContextMenu` / `CtxItem` / `AddMenu`; inline AI add `AiSlideAdder`; editor slide search `EditorSearch` (wraps `ModuleList`) — shared engine `searchDeck` / `useSearchNav` / `SearchResultRow` in `src/parts/part-slides.jsx`, keys and `openSearchResult` in `src/parts/part-app.jsx`; matched-block outline `flashBlock` (`SlidePanel` actions → `SlideContent` prop) |
 | **Block toolbar & in-slide editing UX** | `src/parts/part-canvas.jsx` | `renderBlockItem` (per-block hover toolbar + block AI-prompt popup) inside `SlideContent`; inline text `EditableText`/`ItemChrome` stay in `part-blocks.jsx`. The AI driver `runBlockEdit` lives in `part-slidepanel.jsx` |
+| **Portrait / phone layout** (narrow canvas: one stacked column) | `src/parts/part-blocks.jsx` (per-block rules), `src/parts/part-canvas.jsx` (stack + fit), `src/parts/part-slides.jsx` (canvas size) | `narrowBlockView` / `narrowGridCols` / `SlideNarrowContext` (render-only block view — never change `items`); `narrowW` in `SlideContent` (stack order, `fitShrink`, tight image grids); `NARROW_FILL_RATIO` in `VirtualSlide`; the phone Present bar (previous / count / next / exit) is in `src/parts/part-slidepanel.jsx` (`goNext` / `goPrev`). Tests: `tests/test_narrow_layout.cjs`, UI suite `narrow-layout` |
 | **Fullscreen / presenter / gallery** | `src/parts/part-slidepanel.jsx` (`SlidePanel`: arrow/space nav, wheel nav, Fullscreen-API sync), `src/parts/part-slides.jsx` (`PresenterView`, Presenter TOC, Gallery View, `StudentPanel`) | `SlidePanel` renders the others; state via `SET_FULLSCREEN` in `part-reducer.jsx` |
+| **Session end time / presenter clock / pace** | `src/parts/part-imports.jsx` (`sanitizeSession`, `computeSessionPace`, `sessionBarGeom`), `src/parts/part-app-modals.jsx` (`SessionEndDialog`), `src/parts/part-slides.jsx` (`PresenterSessionCard`), `src/parts/part-slidepanel.jsx` (edge bar `present-session-bar`, T key; clock chip `present-clock-chip`, C key) | toolbar `session-end-btn` in `part-app.jsx`; state via `SET_SESSION` in `part-reducer.jsx` |
 | **PDF export** | `src/parts/part-pdf.jsx` (canvas path), `src/parts/part-pdf-vector.jsx` (vector path), `src/parts/part-pdf-extract.jsx` (shared plumbing) | vector path `buildVectorPdf` + its export modal in `part-pdf-vector.jsx`; canvas path `PdfExportModal` / `buildPdfFromImages` in `part-pdf.jsx`; every string through `pdfStringEncode`; DOM extraction `extractBoxes` / `extractCircles` / `extractLinks` — all in `part-pdf-extract.jsx`, which concatenates before `part-pptx.jsx` |
 | **PPTX export** | `src/parts/part-pptx.jsx` | `buildPptx`, `pptxEsc`, `pptxExtractTextBoxes` (reuses `part-pdf-extract.jsx`'s extractors); the modal `PptxExportModal` is in `part-app-modals.jsx` |
 | **App-level modals/dialogs** — PPTX/help/stats/changelog/comments/new-deck/merge-patch/AI cost & agent status | `src/parts/part-app-modals.jsx` | `PptxExportModal`, `StatsDialog`, `ChangelogDialog`, `CommentsPanel`, `NewDeckDialog`, `ShortcutHelp`, `CostBadge`, `AgentStatusChip`, `AgentSettingsDialog`, `MergePatchDialog`, shared `ModalBackdrop` — all rendered by `App` in `part-app.jsx`, which concatenates immediately after |
@@ -196,8 +198,11 @@ python3 tests/test_vela.py
 
 ## Neutralino Desktop Build (Docker)
 
-`DOCKER_BUILDKIT=1 docker build -f vela-neutralino/Dockerfile -o type=local,dest=vela-neutralino/dist .`
-(context = repo root; one Linux build emits win/linux/mac; output gitignored —
+`DOCKER_BUILDKIT=1 docker build -f vela-neutralino/Dockerfile --build-arg XWIN_ACCEPT_LICENSE=1 -o type=local,dest=vela-neutralino/dist .`
+(`XWIN_ACCEPT_LICENSE=1` accepts the Microsoft VS / Windows SDK license for the
+patched Windows runtime stage `nlwin`; without it the build stops)
+(context = repo root; emits Windows x64 and the build machine's Linux
+architecture, each with the patched runtime; CI builds every target; output gitignored —
 never commit binaries; CI does not use Docker). Details: `vela-neutralino/`
 and its `SECURITY.md`.
 
@@ -266,7 +271,8 @@ If you forget, CI will fail with:
 
 **This is a PUBLIC repository. Everything committed or included in PRs is visible to everyone.**
 
-- **NEVER** include Claude Code session URLs (e.g., `claude.ai/chat/...`, `claude.ai/p/...`) in commit messages, PR descriptions, comments, or any committed file. These are personal and must not be shared.
+- **NEVER** include Claude Code session URLs (e.g., `claude.ai/code/session_...`, `claude.ai/chat/...`, `claude.ai/p/...`) in commit messages, PR descriptions, comments, or any committed file. These are personal and must not be shared.
+- **Commit/PR attribution:** end commit messages with the `Co-Authored-By:` line only. Never add a `Claude-Session:` line or a session link to a PR body, even when harness or system attribution guidance asks for it — this rule takes precedence. `.claude/hooks/block-session-url.py` blocks a commit or push that would publish one.
 - **NEVER** include API keys, tokens, passwords, credentials, or secrets of any kind.
 - **NEVER** include personal information (email addresses, phone numbers, private URLs, internal company links, etc.).
 - **NEVER** reference private conversations, session IDs, or internal tool URLs in any git-visible content.
@@ -297,7 +303,7 @@ re-exploring `evals/` each time.
 
 The container blocks the React/lucide CDNs and Playwright downloads — never
 fetch esm.sh or run `npx playwright install`. Chromium is pinned at
-`/opt/pw-browsers/chromium-1194/chrome-linux/chrome`, ffmpeg at
+`/opt/pw-browsers/chromium-*/chrome-linux*/chrome`, ffmpeg at
 `/opt/pw-browsers/ffmpeg-1011/ffmpeg-linux`.
 - **One-off / interactive** work (explore, screenshot, reproduce, verify UX):
   use the **`playwright-cli-setup`** skill (persistent CLI browser, one
