@@ -528,6 +528,32 @@ func TestReadNlPortValidHandshake(t *testing.T) {
 	}
 }
 
+// The handshake line carries the native access token. It must never reach
+// agent-ext.log, which outlives the process.
+func TestReadNlPortDoesNotLogToken(t *testing.T) {
+	const secret = "TEST-SECRET-VALUE-NOT-A-REAL-TOKEN"
+	withStdin(t, func(w *os.File) {
+		_, _ = w.WriteString(`{"nlPort":57784,"nlToken":"` + secret + `","nlConnectToken":"` + secret + `"}` + "\n")
+		_ = w.Close()
+	})
+
+	dir := t.TempDir()
+	t.Setenv("VELA_AGENT_LOG_DIR", dir)
+	if port, _ := readNlPort(dir); port != "57784" {
+		t.Fatalf("readNlPort port = %q, want 57784", port)
+	}
+	logged, err := os.ReadFile(filepath.Join(dir, "agent-ext.log"))
+	if err != nil {
+		t.Fatalf("read agent-ext.log: %v", err)
+	}
+	if strings.Contains(string(logged), secret) {
+		t.Fatalf("agent-ext.log holds the handshake token: %q", logged)
+	}
+	if !strings.Contains(string(logged), `nlPort="57784"`) {
+		t.Fatalf("agent-ext.log lacks the handshake outcome: %q", logged)
+	}
+}
+
 func TestReadNlPortMalformedHandshake(t *testing.T) {
 	withStdin(t, func(w *os.File) {
 		_, _ = w.WriteString("not json\n")

@@ -166,7 +166,7 @@ jobs:
 
   # ─────────────────────────────────────────────────────────────────────
   # build-desktop — unsigned Neutralino binaries. Delegated to a reusable
-  # workflow shared with release.yml (push to main), so the preview ZIP
+  # workflow shared with release.yml (stable release on a version tag), so the preview ZIP
   # and the stable ZIP are bit-for-bit equivalent. Failure here does not
   # block the skill publish.
   # ─────────────────────────────────────────────────────────────────────
@@ -257,7 +257,7 @@ jobs:
           {
             echo "## Preview Release — PR #${PR_NUMBER}"
             echo
-            echo "> **Pre-release for testing.** The official release is created when the PR merges to main."
+            echo "> **Pre-release for testing.** Official releases are cut by hand with a version tag on main."
             echo
             echo "${CHANGELOG}"
             echo
