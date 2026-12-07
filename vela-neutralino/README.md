@@ -2,9 +2,7 @@
 
 Vela slides desktop app shell, built on [Neutralino.js](https://github.com/neutralinojs/neutralinojs).
 
-This wraps the existing Vela monolith (`skills/vela-slides/app/vela.jsx`) in a native window and will route Vera's LLM calls to local CLI coding agents (Claude Code, GitHub Copilot CLI, Codex CLI). See `/home/rquintino/.claude/plans/i-would-like-to-curried-simon.md` for the full design.
-
-**Status:** PR1 scaffold — placeholder page only, no Vela yet.
+This wraps the existing Vela monolith (`skills/vela-slides/app/vela.jsx`) in a native window and routes Vera's LLM calls to local CLI coding agents (Claude Code, GitHub Copilot CLI).
 
 ## Prerequisites
 

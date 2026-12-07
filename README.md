@@ -19,7 +19,7 @@ Create, edit, and present beautiful slide decks — entirely through conversatio
 
 > **No human has reviewed the source code.**
 >
-> Every line of Vela — 14,000+ lines of JSX, Python CLI tools, and build scripts — was generated entirely by AI (Claude). The codebase is validated by extensive AI code reviews, 270+ automated tests, and static analysis, but no human has ever read or audited the code.
+> Every line of Vela — 35,000+ lines of JSX, Python CLI tools, and build scripts — was generated entirely by AI (Claude). The codebase is validated by extensive AI code reviews, 270+ automated tests, and static analysis, but no human has ever read or audited the code.
 >
 > **You are responsible for your own review before using this in any production or sensitive context.**
 >
@@ -129,7 +129,7 @@ Vela ships as a **skill** — a structured prompt + reference architecture (mark
 └──────────────────────────────────────────────────┘
 ```
 
-The Vela engine is a **14,000+ line React application**. The same engine renders in three runtimes — Claude.ai's artifact sandbox, a local browser server, and the Neutralino desktop window — with Vera transparently routed to whichever AI backend is available (artifact proxy, channel bridge to a local coding-agent CLI, or the desktop's bundled adapter). No servers, no deploys, no accounts; your data stays where you put it.
+The Vela engine is a **35,000+ line React application**. The same engine renders in three runtimes — Claude.ai's artifact sandbox, a local browser server, and the Neutralino desktop window — with Vera transparently routed to whichever AI backend is available (artifact proxy, channel bridge to a local coding-agent CLI, or the desktop's bundled adapter). No servers, no deploys, no accounts; your data stays where you put it.
 
 ---
 
@@ -151,7 +151,7 @@ Code blocks ship with a one-click copy button. Callouts can be set to `reveal: t
 Decks use the `.vela` extension — a standard JSON file with a dedicated identity. All CLI tools, the local server, and imports recognize both `.vela` and `.json`.
 
 ### Presenter Mode
-Fullscreen presentation with arrow keys (Up/Down/Left/Right), Space, and Escape — PowerPoint-style navigation across slides and modules. Designed for 16:9 projection.
+Fullscreen presentation with arrow keys (Up/Down/Left/Right), Space, the mouse wheel, and Escape — PowerPoint-style navigation across slides and modules. Designed for 16:9 projection. Press Ctrl+E to search the deck (several words find a slide that holds all of them; `"quotes"` match an exact phrase) and jump to a result; a Back / Keep here bar then returns you to where you were. Press E for an AI edit of the current slide, with an undo toast. Press `?` for every shortcut.
 
 ### Vector PDF Export
 Canvas-rendered PDF output with clickable links, branding overlays, and watermarks. Every slide exports as a crisp vector page.

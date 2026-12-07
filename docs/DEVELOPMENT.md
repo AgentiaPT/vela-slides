@@ -62,7 +62,7 @@ All Node.js dependency management follows strict supply chain security practices
 | **7-day release cooldown** | `pnpm-workspace.yaml: minimumReleaseAge: 10080` | New releases must age 7 days before install |
 | **Lockfile with integrity** | `pnpm-lock.yaml` (SHA-512 hashes) | Pins exact versions + verifies content |
 | **Lockfile committed** | Checked into git | Reproducible builds, detects tampering |
-| **Minimal dependencies** | 5 devDependencies, 0 production | Smallest possible attack surface |
+| **Minimal dependencies** | 6 devDependencies, 0 production | Smallest possible attack surface |
 
 ### Before adding any dependency
 
@@ -84,9 +84,10 @@ All dev-only (no production deps):
 |---|---|---|
 | `react` | 18.3.1 | E2E test rendering |
 | `react-dom` | 18.3.1 | E2E test rendering |
-| `@babel/standalone` | 7.26.10 | E2E JSX transpilation |
-| `lucide-react` | 0.344.0 | E2E icon rendering |
-| `playwright` | 1.58.2 | E2E browser automation |
+| `@babel/standalone` | 7.29.8 | E2E JSX transpilation |
+| `lucide-react` | 1.31.0 | E2E icon rendering |
+| `playwright` | 1.61.1 | E2E browser automation |
+| `jsdom` | 30.0.1 | DOM for Node-based sanitizer tests (`tests/test_svg_mxss.cjs`) |
 
 ### Python
 
