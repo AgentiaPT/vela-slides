@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for tools/vela-dev/scripts/release-notes.py and the manual release trigger.
+"""Tests for tools/vela-dev/scripts/release-notes.py, the manual release trigger
+and the PR release-preview workflow.
 
 Run: python3 -m unittest tests.test_release_notes -v
 (CI: tools/vela-dev/scripts/ci-local.sh --gate release)
@@ -13,6 +14,7 @@ import unittest
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 SCRIPT = os.path.join(ROOT, "tools", "vela-dev", "scripts", "release-notes.py")
 WORKFLOW = os.path.join(ROOT, ".github", "workflows", "release.yml")
+PREVIEW_WORKFLOW = os.path.join(ROOT, ".github", "workflows", "release-preview.yml")
 
 _spec = importlib.util.spec_from_file_location("release_notes", SCRIPT)
 rn = importlib.util.module_from_spec(_spec)
@@ -129,6 +131,91 @@ class WorkflowTriggerTests(unittest.TestCase):
         top = re.search(r"(?m)^permissions:\n((?:[ \t]+\S.*\n)+)", self.wf).group(1)
         self.assertIn("contents: read", top)
         self.assertNotIn("write", top)
+
+
+class PreviewWorkflowTests(unittest.TestCase):
+    """release-preview.yml builds PR code. Pin least privilege and the
+    split between jobs that run PR code and the jobs that write.
+    Plain-text parsing: no YAML dependency in the CI gate."""
+
+    UNTRUSTED = ("inputs.", "github.ref", "github.head_ref", "github.event.")
+    WRITE_JOBS = {"publish", "comment-pr"}
+    RUN_RE = re.compile(r"(?:run|script): \|\n((?:[ \t]{10,}.*\n|\n)+)")
+
+    @classmethod
+    def setUpClass(cls):
+        with open(PREVIEW_WORKFLOW, encoding="utf-8") as f:
+            cls.wf = f.read()
+        body = cls.wf.split("\njobs:\n", 1)[1]
+        parts = re.split(r"(?m)^  ([a-z][a-z0-9-]*):\n", body)
+        cls.jobs = dict(zip(parts[1::2], parts[2::2]))
+
+    @staticmethod
+    def _perms(text, indent):
+        m = re.search(rf"(?m)^{indent}permissions:\n((?:{indent}  \S.*\n)+)", text)
+        if not m:
+            return None
+        return dict(re.findall(r"(?m)^\s+([a-z-]+): (\w+)", m.group(1)))
+
+    @staticmethod
+    def _checkouts(job):
+        return re.findall(r"uses: actions/checkout@[^\n]*\n((?:[ \t]{8,}.*\n)*)", job)
+
+    def test_jobs_parsed(self):
+        self.assertEqual(set(self.jobs),
+                         {"prepare", "build-skill", "build-desktop", "publish", "comment-pr"})
+
+    def test_top_level_permissions_read_only(self):
+        top = self.wf.split("\njobs:\n", 1)[0]
+        self.assertEqual(self._perms(top, ""), {"contents": "read"})
+
+    def test_every_checkout_drops_credentials(self):
+        checkouts = [c for job in self.jobs.values() for c in self._checkouts(job)]
+        self.assertEqual(len(checkouts), 2)
+        for c in checkouts:
+            self.assertIn("persist-credentials: false", c)
+
+    def test_only_write_jobs_get_write_scopes(self):
+        for name, job in self.jobs.items():
+            perms = self._perms(job, "    ") or {}
+            if name not in self.WRITE_JOBS:
+                self.assertNotIn("write", perms.values(), f"{name} must stay read-only")
+                self.assertNotIn("write-all", job)
+
+    def test_write_scopes_are_exact(self):
+        self.assertEqual(self._perms(self.jobs["publish"], "    "),
+                         {"contents": "write", "id-token": "write", "attestations": "write"})
+        self.assertEqual(self._perms(self.jobs["comment-pr"], "    "),
+                         {"pull-requests": "write"})
+
+    def test_write_jobs_never_check_out_or_run_pr_code(self):
+        for name in self.WRITE_JOBS:
+            job = self.jobs[name]
+            self.assertEqual(self._checkouts(job), [], f"{name} must not check out code")
+            self.assertIsNone(re.search(r"(?m)^    uses:", job), f"{name}: no reusable workflow")
+            self.assertNotIn("uses: ./", job, f"{name} must not run local actions")
+            for block in self.RUN_RE.findall(job):
+                for pr_code in ("python", "node ", "npm ", "tests/", "tools/", "./"):
+                    self.assertNotIn(pr_code, block, f"{name} must not run PR code")
+
+    def test_untrusted_context_not_interpolated_into_scripts(self):
+        blocks = self.RUN_RE.findall(self.wf)
+        self.assertGreater(len(blocks), 5)
+        for block in blocks:
+            for ctx in self.UNTRUSTED:
+                self.assertNotIn(ctx, block)
+
+    def test_changelog_uses_shared_parser_and_random_delimiter(self):
+        step = self.jobs["prepare"].split("id: changelog", 1)[1]
+        self.assertIn("tools/vela-dev/scripts/release-notes.py", step)
+        self.assertIn("openssl rand -hex", step)
+        self.assertNotIn('"notes<<EOF"', step)
+
+    def test_tag_delete_limited_to_preview_tags(self):
+        step = self.jobs["publish"].split("name: Delete existing preview release", 1)[1]
+        step = step.split("- name:", 1)[0]
+        self.assertIn(r"^v[0-9]+\.[0-9]+-rc\.pr[0-9]+$", step)
+        self.assertNotIn("git push", step)
 
 
 if __name__ == "__main__":
