@@ -282,4 +282,5 @@ We gratefully acknowledge the following security researchers:
 | Researcher | Contribution | Date |
 |------------|-------------|------|
 | Mirochill | XSS Vuln., Beacon Vuln., Origin Checks, SymLink| 2026-May, 2026-Jul, 2026-Aug |
+| Eftasib Araf Depro | DOM Clobbering, Desktop Local Server Auth | 2026-Dec |
 

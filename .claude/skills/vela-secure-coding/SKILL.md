@@ -289,7 +289,8 @@ result.
 
 CLAUDE.md is the source of truth for these; the operative points for a change:
 
-- **Version bump**: any change under `skills/vela-slides/` or `src/parts/` needs
+- **Version bump**: any change under `skills/vela-slides/`, `src/parts/` or
+  `vela-neutralino/` (except Markdown) needs
   `VELA_VERSION` + `VELA_CHANGELOG` in `part-imports.jsx` and a matching
   `SKILL.md` version (CI blocks otherwise). Changelog entries are concise bullets
   — see CLAUDE.md for the exact format.

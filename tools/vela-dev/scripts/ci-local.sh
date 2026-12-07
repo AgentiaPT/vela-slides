@@ -52,7 +52,7 @@ run_gate() {
     lint)     python3 tools/vela-dev/scripts/lint.py --parts src/parts ;;
     routing)  python3 tools/vela-dev/scripts/check-routing.py ;;
     codemap)  python3 tools/vela-dev/scripts/gen-codemap.py --check ;;
-    release)  node tests/test_release_build.cjs ;;
+    release)  node tests/test_release_build.cjs && python3 -m unittest tests.test_release_notes -v ;;
     unit)     python3 tests/test_vela.py --unit ;;
     integ)    python3 tests/test_vela.py --integration ;;
     server)   python3 -m unittest tests.test_serve -v ;;
