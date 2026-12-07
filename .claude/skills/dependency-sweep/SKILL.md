@@ -114,8 +114,10 @@ before assuming the tooling misfired.
   the root `pnpm-workspace.yaml` and silently rewrites the ROOT
   `pnpm-lock.yaml`. Always use `--ignore-workspace`, exactly as
   `_build-desktop.yml` does. Check `git status` afterwards regardless.
-- **Version bump:** only needed if `skills/vela-slides/` or `src/parts/` changed.
-  A pure dependency sweep touches neither, so no `VELA_VERSION` bump.
+- **Version bump:** needed if `skills/vela-slides/`, `src/parts/` or
+  `vela-neutralino/` (except Markdown) changed. A desktop bump (Go modules,
+  pnpm deps, Neutralino runtime under `vela-neutralino/`) needs a
+  `VELA_VERSION` bump; a sweep of only root/CI deps does not.
 - **Disclosure discipline** (CLAUDE.md): describe security fixes by class and
   effect. No payloads, no reproduction steps, no session URLs — public repo.
 

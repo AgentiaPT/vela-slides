@@ -110,7 +110,8 @@ Engine globals exposed in the classic-script build: `callClaudeAPI`, `callVera`,
   uncommitted) rather than editing `.gitignore`.
 
 ## Sprint conventions (repo-specific)
-- Any `skills/vela-slides/**` change → bump `VELA_VERSION` + add a `VELA_CHANGELOG` entry
+- Any change under `skills/vela-slides/`, `src/parts/` or `vela-neutralino/` (except
+  Markdown) → bump `VELA_VERSION` + add a `VELA_CHANGELOG` entry
   in `part-imports.jsx` (CI blocks otherwise); keep SKILL.md `version` in sync when app
   code changes. **Do the bump ONCE centrally at integration** so parallel workers don't
   collide on `part-imports.jsx`.
