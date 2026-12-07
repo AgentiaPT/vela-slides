@@ -153,10 +153,14 @@ Decks use the `.vela` extension — a standard JSON file with a dedicated identi
 ### Presenter Mode
 Fullscreen presentation with arrow keys (Up/Down/Left/Right), Space, and Escape — PowerPoint-style navigation across slides and modules. Designed for 16:9 projection.
 
+Edit while you present: `Del` or `Backspace` deletes the current slide, `H` hides it, and `E` (or **✨ AI Edit**, also in the Presenter View) opens an AI edit box for the slide — each with an undo toast. After a jump from the slides TOC or search, a **Back / Keep here** bar returns you to where you were (`B`) or stays (`K`).
+
+On a phone held upright, slides switch to a one-column portrait layout that fills the screen: columns, split images and grids stack, and flows and timelines run top to bottom. The deck itself does not change.
+
 Set a session end time (a clock button before **Present**, or the Presenter View panel) and Present shows the current time, the time left, and whether you are ahead of or behind your slides — with a thin pace bar on the slide's bottom edge (`T` hides it) and an optional clock chip (`C`). The times are saved in the deck as an optional `session` field.
 
 ### Slide Search
-Search slide titles and content from the editor's slide list or in Present (`Ctrl+E` or `/`, then ↑ ↓ Enter). Opening a result outlines the matched block on the slide.
+Search slide titles and content — including the visible text inside SVG diagrams — from the editor's slide list or in Present (`Ctrl+E` or `/`, then ↑ ↓ Enter). Several words find a slide that holds all of them; editor results sort by relevance. Opening a result outlines the matched block on the slide.
 
 ### Vector PDF Export
 Canvas-rendered PDF output with clickable links, branding overlays, and watermarks. Every slide exports as a crisp vector page.
