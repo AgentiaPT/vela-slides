@@ -588,12 +588,15 @@ func readNlPort(dir string) (string, <-chan struct{}) {
 	go func() {
 		r := bufio.NewReader(os.Stdin)
 		line, _ := r.ReadString('\n')
-		logf(dir, "stdin handshake: %.200s", strings.TrimSpace(line))
 		port := ""
 		var h nlHandshake
-		if json.Unmarshal([]byte(strings.TrimSpace(line)), &h) == nil {
+		parsed := json.Unmarshal([]byte(strings.TrimSpace(line)), &h) == nil
+		if parsed {
 			port = parsePort(h.NlPort)
 		}
+		// Never log the raw handshake line: it carries the native access
+		// token, and agent-ext.log is a long-lived file. Log the outcome only.
+		logf(dir, "stdin handshake: parsed=%v nlPort=%q", parsed, port)
 		ch <- port
 		_, _ = io.Copy(io.Discard, r) // blocks until stdin EOF (app exit)
 		close(stdinClosed)
