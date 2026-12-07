@@ -258,7 +258,7 @@ If you forget, CI will fail with:
 - `STARTUP_PATCH` — marker in template where deck JSON gets injected by assemble.py
 - `VELA_VERSION` — must be incremented on every skill code change (format: `major.minor`)
 - `VELA_CHANGELOG` — should get a new entry on every code change
-- SKILL.md `version` — must use same `major.minor` format. Bump when app changes; may also bump independently for skill-only changes. Release workflow triggers only when `skills/vela-slides/**` changes.
+- SKILL.md `version` — must use same `major.minor` format. Bump when app changes; may also bump independently for skill-only changes. Releases are manual: push a version tag from `main` (`git tag v<VELA_VERSION> origin/main && git push origin v<VELA_VERSION>`). The tag must equal `VELA_VERSION`, the commit must be on `main`, and the notes list every changelog entry since the last release.
 - Virtual canvas: 960×540px (16:9)
 - All styling is inline (artifact sandbox — no CSS/Tailwind)
 
