@@ -246,7 +246,7 @@ jobs:
           {
             echo "## Preview Release — PR #${PR_NUMBER}"
             echo
-            echo "> **Pre-release for testing.** The official release is created when the PR merges to main."
+            echo "> **Pre-release for testing.** Official releases are cut by hand from main (Release workflow)."
             echo
             echo "${CHANGELOG}"
             echo
