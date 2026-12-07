@@ -142,7 +142,7 @@ RUN set -eux; \
 # cross-compile, and macOS cannot be built here. The local Docker build
 # therefore packages Windows x64 and this one Linux architecture; CI builds
 # every target natively (.github/workflows/_build-desktop.yml).
-FROM ubuntu:20.04 AS nllinux
+FROM ubuntu:25.10 AS nllinux
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates git python3 g++ pkg-config \
