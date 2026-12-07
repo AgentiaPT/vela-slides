@@ -114,7 +114,7 @@ Server-side coverage is **strong** (121 tests). The residual server gaps are the
 
 ## 4. Gatekeeper coverage (Go `main.go` + desktop invariants)
 
-### Go unit tests (`main_test.go`, 20 funcs — run in CI via `go test`)
+### Go unit tests (`main_test.go`, 21 funcs — run in CI via `go test`)
 
 | Invariant / function | Go test | Status |
 |---|---|---|
@@ -129,7 +129,7 @@ Server-side coverage is **strong** (121 tests). The residual server gaps are the
 | Origin allow logic | `TestAllowedOrigin` | ✅ |
 | Provider detection | `TestDetectProvider` | ✅ |
 | Subprocess exec: binary-not-found, real subprocess, timeout | `TestExecAgent{BinaryNotFound,RealSubprocess,Timeout}` | ✅ |
-| JSON writer, vela dir, nlPort handshake (valid/malformed) | `TestWriteJSON`, `TestVelaDir`, `TestReadNlPort{ValidHandshake,MalformedHandshake}` | ✅ |
+| JSON writer, vela dir, nlPort handshake (valid/malformed; token never logged) | `TestWriteJSON`, `TestVelaDir`, `TestReadNlPort{ValidHandshake,MalformedHandshake,DoesNotLogToken}` | ✅ |
 
 ### Desktop source-invariant tests (`test_desktop.py`, 28 — run in CI)
 

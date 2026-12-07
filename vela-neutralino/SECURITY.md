@@ -158,6 +158,10 @@ acknowledgment before the deck mounts.
      file/shell/web/edit tools; Copilot is `--deny-tool`'d for shell/write/read/
      url and never given `--allow-tool`/`--allow-all-tools`. The agents act as
      chat-completion endpoints only.
+   - **No secrets in its log.** The startup handshake from the runtime carries
+     the native access token. The gatekeeper logs only the outcome of that
+     handshake (parsed or not, and the port) to `~/.vela/agent-ext.log`, never
+     the handshake line itself.
    - **Consent.** The webview gates the first AI use of each session behind a
      confirm modal (`trust.js`); when more than one agent is installed the user
      picks one there and can switch later.
