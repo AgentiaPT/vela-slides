@@ -217,16 +217,19 @@ APIs used by the Vela app at runtime in the browser:
 
 | Action | Version | Used in workflow |
 |--------|---------|-----------------|
-| `actions/checkout` | v6.0.3 | `_build-desktop.yml`, `ci.yml`, `copilot-setup-steps.yml`, `evals-check.yml`, `pages.yml`, `release-preview.yml`, `release.yml` |
-| `actions/setup-python` | v6.2.0 | `_build-desktop.yml`, `ci.yml`, `copilot-setup-steps.yml`, `evals-check.yml`, `pages.yml`, `release-preview.yml`, `release.yml` |
-| `actions/setup-node` | v6.4.0 | `_build-desktop.yml`, `ci.yml`, `copilot-setup-steps.yml`, `release.yml` |
-| `actions/setup-go` | v6.5.0 | `ci.yml`, `copilot-setup-steps.yml` |
+| `actions/checkout` | v7.0.1 | `_build-desktop.yml`, `ci.yml`, `copilot-setup-steps.yml`, `evals-check.yml`, `pages.yml`, `release-preview.yml`, `release.yml`, `uitest-realtime.yml` |
+| `actions/setup-python` | v7.1.0 | `_build-desktop.yml`, `ci.yml`, `copilot-setup-steps.yml`, `evals-check.yml`, `pages.yml`, `release-preview.yml`, `release.yml` |
+| `actions/setup-node` | v7.1.0 | `_build-desktop.yml`, `ci.yml`, `copilot-setup-steps.yml`, `release-preview.yml`, `release.yml`, `uitest-realtime.yml` |
+| `actions/setup-go` | v7.1.0 | `_build-desktop.yml`, `ci.yml`, `copilot-setup-steps.yml` |
 | `actions/github-script` | v9.0.0 | `ci.yml` (PR comment posting), `release-preview-trigger.yml`, `release-preview.yml` |
-| `actions/upload-artifact` | v7.0.1 | `_build-desktop.yml`, `release-preview.yml`, `release.yml` |
-| `actions/download-artifact` | v8.0.1 | `release-preview.yml`, `release.yml` |
+| `actions/upload-artifact` | v7.0.2 | `_build-desktop.yml`, `release-preview.yml`, `release.yml` |
+| `actions/download-artifact` | v8.0.2 | `_build-desktop.yml`, `release-preview.yml`, `release.yml` |
 | `actions/upload-pages-artifact` | v5.0.0 | `pages.yml` |
-| `actions/deploy-pages` | v5.0.0 | `pages.yml` |
-| `actions/attest-build-provenance` | v1 | `release-preview.yml`, `release.yml` |
+| `actions/deploy-pages` | v5.0.1 | `pages.yml` |
+| `actions/attest-build-provenance` | v4.2.2 | `release-preview.yml`, `release.yml` |
+| `pnpm/action-setup` | v6.1.1 | `_build-desktop.yml` |
+
+`release.yml` runs only on a pushed stable version tag (`vX.Y`), never on a push to a branch. See the release note in `CLAUDE.md`.
 
 ### CI runner
 
@@ -241,8 +244,8 @@ APIs used by the Vela app at runtime in the browser:
 |------|---------|---------|
 | `python3` | All workflows | Run tests, build scripts |
 | `git` | `ci.yml` | Diff detection for version-bump check |
-| `zip` | `release.yml` | Create skill ZIP for GitHub Release |
-| `gh` (GitHub CLI) | `release.yml` | Create/check GitHub Releases |
+| `zip` | `_build-desktop.yml` | Pack desktop binaries (the skill ZIP is built by `package-skill.py`) |
+| `gh` (GitHub CLI) | `release.yml`, `release-preview.yml` | Check the tag is on `main`, find the previous release, create GitHub Releases |
 | `diff` | `ci.yml` | Verify template sync |
 
 ---
@@ -260,6 +263,7 @@ All build scripts use **only Python stdlib**. No external packages.
 | `serve.py` | `tools/vela-dev/scripts/serve.py` | `hashlib`, `hmac`, `http.server`, `http.cookies`, `secrets`, `threading`, `concurrent.futures`, `urllib.parse`, `webbrowser`, `os`, `sys`, `json`, `re`, `time` | `webbrowser.open()` or `cmd.exe` (Windows) |
 | `sync-skill-docs.py` | `tools/vela-dev/scripts/sync-skill-docs.py` | `subprocess`, `os`, `re` | `git` |
 | `lint.py` | `tools/vela-dev/scripts/lint.py` | `sys`, `os`, `re` | — |
+| `release-notes.py` | `tools/vela-dev/scripts/release-notes.py` | `argparse`, `json`, `os`, `re`, `sys` | — (release notes from `VELA_CHANGELOG` since the previous release; used by `release.yml`) |
 
 ---
 

@@ -222,7 +222,8 @@ tools/vela-dev/          ← DEV/TEST/CI TOOLCHAIN (never shipped)
   local.html             ← local-preview shell
   scripts/               ← concat.py, parts_manifest.py, partsize.py, serve.py,
                             agent_backend.py, render-offline.js, vela-drive.js,
-                            lint.py, sync-skill-docs.py, dep-sweep.py
+                            lint.py, sync-skill-docs.py, dep-sweep.py,
+                            release-notes.py
   channel/               ← Node/pnpm MCP bridge
   evals/, references/    ← evals.json, app-editing.md
 examples/                ← vela-demo.vela, themed example decks
