@@ -86,7 +86,7 @@ class CollectTests(unittest.TestCase):
 
 
 class WorkflowTriggerTests(unittest.TestCase):
-    """Releases are cut by hand. Pin the controls that make that safe."""
+    """Releases are cut by hand with a version tag. Pin the controls that make that safe."""
 
     @classmethod
     def setUpClass(cls):
@@ -95,25 +95,35 @@ class WorkflowTriggerTests(unittest.TestCase):
         m = re.search(r"^on:\n((?:[ \t].*\n|\n)*?)^\S", cls.wf, re.M)
         cls.on_block = m.group(1) if m else ""
 
-    def test_only_manual_trigger(self):
-        self.assertIn("workflow_dispatch:", self.on_block)
-        for ev in ("push:", "pull_request", "schedule:", "release:", "workflow_run:"):
+    def test_only_version_tag_trigger(self):
+        # A release starts only from a pushed version tag: no branch push,
+        # no manual dispatch, no PR or scheduled run.
+        self.assertIn("push:", self.on_block)
+        self.assertIn("'v[0-9]+.[0-9]+'", self.on_block)
+        for ev in ("branches", "workflow_dispatch", "pull_request", "schedule:",
+                   "release:", "workflow_run:", "workflow_call"):
             self.assertNotIn(ev, self.on_block, f"release.yml must not trigger on {ev}")
 
-    def test_runs_from_main_only(self):
-        self.assertIn("refs/heads/main", self.wf)
+    def test_tag_must_match_version_and_commit_on_main(self):
+        self.assertIn('"$TAG" != "v$VERSION"', self.wf)
+        self.assertIn('compare/$SHA...main', self.wf)
 
-    def test_tag_pinned_to_built_commit(self):
-        self.assertRegex(self.wf, r'--target\s+"\$\{?SHA\}?"')
+    def test_never_creates_or_moves_a_tag(self):
+        self.assertIn("--verify-tag", self.wf)
+        self.assertNotIn("--target", self.wf)
+        for block in re.findall(r"run: \|\n((?:[ \t]{10}.*\n|\n)+)", self.wf):
+            self.assertNotIn("git push", block)
+            self.assertNotIn("git tag", block)
 
     def test_no_concurrent_releases(self):
-        self.assertRegex(self.wf, r"(?m)^concurrency:\n\s+group: release\n\s+cancel-in-progress: false")
+        self.assertRegex(self.wf, r"(?m)^concurrency:\n[ \t]+group: release\n[ \t]+cancel-in-progress: false")
 
-    def test_input_not_interpolated_into_scripts(self):
-        # The typed version reaches shell only through env, never `${{ inputs.* }}`
-        # inside a run: block (script injection).
+    def test_untrusted_context_not_interpolated_into_scripts(self):
+        # The tag name and any input reach the shell only through env, never
+        # as `${{ ... }}` inside a run: block (script injection).
         for block in re.findall(r"run: \|\n((?:[ \t]{10}.*\n|\n)+)", self.wf):
-            self.assertNotIn("inputs.", block)
+            for ctx in ("inputs.", "github.ref", "github.head_ref", "github.event."):
+                self.assertNotIn(ctx, block)
 
     def test_write_permissions_scoped_to_publish(self):
         top = re.search(r"(?m)^permissions:\n((?:[ \t]+\S.*\n)+)", self.wf).group(1)
