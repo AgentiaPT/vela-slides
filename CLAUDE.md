@@ -240,7 +240,7 @@ tokens, session cost tracking. All in `src/parts/part-engine.jsx`.
 
 ## IMPORTANT: Version Bump Required for Skill Changes
 
-**Any change to the shipped skill (`skills/vela-slides/`) or the app source (`src/parts/`) MUST include a `VELA_VERSION` bump.** CI will block the PR otherwise.
+**Any change to the shipped skill (`skills/vela-slides/`), the app source (`src/parts/`) or the desktop shell (`vela-neutralino/`, except Markdown) MUST include a `VELA_VERSION` bump.** CI will block the PR otherwise. Releases start from a `v<VELA_VERSION>` tag, so an unbumped shipped change cannot be released.
 
 - `VELA_VERSION` lives in `src/parts/part-imports.jsx` (format: `major.minor`, e.g. `"10.2"` → `"10.3"`)
 - Increment the minor version for each change. Bump major only for large rewrites.
@@ -250,7 +250,7 @@ tokens, session cost tracking. All in `src/parts/part-engine.jsx`.
 
 If you forget, CI will fail with:
 ```
-❌ Files under skills/vela-slides/ changed but VELA_VERSION was not bumped.
+❌ Shipped files (skills/vela-slides/, src/parts/ or vela-neutralino/) changed but VELA_VERSION was not bumped.
 ```
 
 ## Important Constants

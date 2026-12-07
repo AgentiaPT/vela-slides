@@ -21,24 +21,29 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Check VELA_VERSION bump for skill file changes
+      - name: Check VELA_VERSION bump for shipped file changes
         id: version_check
         run: |
           BASE_SHA="${{ github.event.pull_request.base.sha }}"
           IMPORTS_FILE="src/parts/part-imports.jsx"
 
-          # Check if any skill payload OR app-source files changed. The version
-          # source of truth (part-imports.jsx) lives under src/parts/
-          # now; the shipped vela.jsx regen still trips the skills/vela-slides/ path.
-          SKILL_CHANGES=$(git diff --name-only "$BASE_SHA"...HEAD -- 'skills/vela-slides/' 'src/parts/' || true)
+          # Check if any shipped file changed: the skill payload, the app source
+          # (the version source of truth, part-imports.jsx, lives under
+          # src/parts/), or the desktop shell, whose binaries ship in every
+          # release. Releases start from a v<VELA_VERSION> tag, so a shipped
+          # change without a bump could never be released. Markdown under
+          # vela-neutralino/ does not ship and does not need a bump.
+          SKILL_CHANGES=$(git diff --name-only "$BASE_SHA"...HEAD -- \
+            'skills/vela-slides/' 'src/parts/' 'vela-neutralino/' \
+            ':(exclude,glob)vela-neutralino/**/*.md' || true)
 
           if [ -z "$SKILL_CHANGES" ]; then
-            echo "✅ No skill files changed — version bump not required."
+            echo "✅ No shipped files changed — version bump not required."
             echo "skip=true" >> $GITHUB_OUTPUT
             exit 0
           fi
 
-          echo "Skill files changed:"
+          echo "Shipped files changed:"
           echo "$SKILL_CHANGES"
           echo ""
 
@@ -62,7 +67,7 @@ jobs:
           fi
 
           if [ "$PR_VERSION" = "$BASE_VERSION" ]; then
-            echo "❌ Files under skills/vela-slides/ changed but VELA_VERSION was not bumped."
+            echo "❌ Shipped files (skills/vela-slides/, src/parts/ or vela-neutralino/) changed but VELA_VERSION was not bumped."
             echo "   Current: $PR_VERSION (same as base branch)"
             echo "   Update VELA_VERSION in part-imports.jsx and add a VELA_CHANGELOG entry."
             exit 1
