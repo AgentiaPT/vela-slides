@@ -55,7 +55,7 @@ try {
   const lkey = grab(/const CSS_LAYOUT_KEY = .+;/, "CSS_LAYOUT_KEY");
   const lfn = grab(/function scrubLayoutFields\(obj\)\s*\{[\s\S]*?\n\}/, "scrubLayoutFields");
   const ckey = grab(/const CSS_COLOR_OK = .+;/, "CSS_COLOR_OK");
-  const cu = grab(/function cssUrl\(u\)\s*\{[\s\S]*?\n\}/, "cssUrl");
+  const cu = grab(/function deckText\(v\)\s*\{[\s\S]*?\n\}/, "deckText") + "\n" + grab(/function cssUrl\(u\)\s*\{[\s\S]*?\n\}/, "cssUrl");
   const cc = grab(/function cssColor\(c\)\s*\{[\s\S]*?\n\}/, "cssColor");
   // v13.26 (F-1/F-11/F-13 fix): the gradient encoder + the paint-key scrubber
   // (used for CSS_PAINT_KEY-matched sub-object keys via scrubSubObject).
@@ -863,6 +863,10 @@ else bad("scrubSubObject missing scrubber/`_`-drop wiring");
           grab(/function sanitizeStyle\(style\)\s*\{[\s\S]*?\n\}/, "sanitizeStyle (branding)"),
           grab(/const MAX_SUBOBJECT_DEPTH = .+;/, "MAX_SUBOBJECT_DEPTH (branding)"),
           grab(/function scrubSubObject\(obj, depth = 0\)\s*\{[\s\S]*?\n\}/, "scrubSubObject (branding)"),
+          // v13.94: the reload path also clamps the numeric sizing fields.
+          grab(/const defaultBranding = \{[\s\S]*?\n\};/, "defaultBranding (branding)"),
+          grab(/function clampBrandingNumber\([\s\S]*?\n\}/, "clampBrandingNumber (branding)"),
+          grab(/const BRANDING_NUMERIC_BOUNDS = \{[\s\S]*?\n\};/, "BRANDING_NUMERIC_BOUNDS (branding)"),
           grab(/function resanitizeLoadedBranding\(branding\)\s*\{[\s\S]*?\n\}/, "resanitizeLoadedBranding"),
           "module.exports = { resanitizeLoadedBranding, cssColor };"].join("\n"),
         ctx6, { filename: "part-imports-slice-branding.js" });

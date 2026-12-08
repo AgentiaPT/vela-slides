@@ -86,11 +86,20 @@ def _is_gradient(v):
     return isinstance(v, str) and bool(_GRADIENT_TOKEN.search(v))
 
 
-def check_block_gradients(node, loc, errors, path=""):
+# Nesting cap for the block-tree walk. The app drops sub-objects deeper than
+# its own cap at load, so content below this depth never renders; the cap keeps
+# a deeply nested deck from ending the validator with a RecursionError.
+MAX_WALK_DEPTH = 64
+
+
+def check_block_gradients(node, loc, errors, path="", depth=0):
     """Report a gradient in any solid-color-only bg field of a block tree."""
+    if depth > MAX_WALK_DEPTH:
+        errors.append(f"{loc}: block is nested deeper than {MAX_WALK_DEPTH} levels")
+        return
     if isinstance(node, list):
         for i, child in enumerate(node):
-            check_block_gradients(child, loc, errors, f"{path}[{i}]")
+            check_block_gradients(child, loc, errors, f"{path}[{i}]", depth + 1)
     elif isinstance(node, dict):
         for key, val in node.items():
             here = f"{path}.{key}" if path else key
@@ -101,7 +110,7 @@ def check_block_gradients(node, loc, errors, path=""):
                     f"color shows). Use a solid color here; put slide "
                     f"gradients in the slide's 'bgGradient'")
             elif isinstance(val, (dict, list)):
-                check_block_gradients(val, loc, errors, here)
+                check_block_gradients(val, loc, errors, here, depth + 1)
 
 
 # Optional deck-level `session` { start, end } (epoch ms). Same rule as the app's
@@ -132,12 +141,27 @@ def _check_session(deck, warnings):
         warnings.append(f"session ignored by the app: {reason}")
 
 
+def _is_number(v):
+    """A finite JSON number. bool is an int subclass in Python: reject it."""
+    return (not isinstance(v, bool)) and isinstance(v, (int, float)) and v == v and v not in (float("inf"), float("-inf"))
+
+
 def validate(path):
+    """Validate a deck file. Returns (errors, warnings, stats).
+
+    TOTAL on any JSON input: a value of the wrong type is reported as an error
+    and skipped. It must never end the validator with a traceback, because the
+    file content is untrusted.
+    """
+    stats = {"slides": 0, "blocks": 0, "duration": 0, "block_types": {}}
     with open(path, 'r', encoding="utf-8") as f:
-        deck = json.load(f)
+        try:
+            deck = json.load(f)
+        except RecursionError:
+            return ["Deck JSON is nested too deep"], [], stats
 
     # Auto-expand compact/turbo format to full format before validating
-    if "S" in deck or isinstance(deck, list):
+    if (isinstance(deck, dict) and "S" in deck) or isinstance(deck, list):
         try:
             script_dir = os.path.dirname(os.path.abspath(__file__))
             sys.path.insert(0, script_dir)
@@ -153,35 +177,58 @@ def validate(path):
         except ImportError as e:
             emit(f"WARNING: could not expand compact/turbo deck ({e}); "
                   f"validating the un-expanded form", file=sys.stderr)
+        except (TypeError, ValueError, KeyError, IndexError, AttributeError, RecursionError) as e:
+            return [f"Could not expand compact/turbo deck ({type(e).__name__}) — the deck structure is not valid"], [], stats
 
     errors = []
     warnings = []
-    stats = {"slides": 0, "blocks": 0, "duration": 0, "block_types": {}}
 
+    if not isinstance(deck, dict):
+        return ["Deck must be a JSON object"], warnings, stats
     if not deck.get("deckTitle"):
         errors.append("Missing 'deckTitle' — every deck needs a title")
-    if isinstance(deck, dict):
-        _check_session(deck, warnings)
+    _check_session(deck, warnings)
 
     lanes = deck.get("lanes", [])
+    if not isinstance(lanes, list):
+        errors.append("'lanes' must be an array")
+        return errors, warnings, stats
     if not lanes:
         errors.append("No lanes found in deck")
         return errors, warnings, stats
 
     for li, lane in enumerate(lanes):
-        for ii, item in enumerate(lane.get("items", [])):
+        if not isinstance(lane, dict):
+            errors.append(f"L{li+1}: lane must be an object")
+            continue
+        lane_items = lane.get("items", [])
+        if not isinstance(lane_items, list):
+            errors.append(f"L{li+1}: 'items' must be an array")
+            continue
+        for ii, item in enumerate(lane_items):
+            if not isinstance(item, dict):
+                errors.append(f"L{li+1}/I{ii+1}: item must be an object")
+                continue
             slides = item.get("slides", [])
+            if not isinstance(slides, list):
+                errors.append(f"L{li+1}/I{ii+1}: 'slides' must be an array")
+                continue
             if not slides:
                 warnings.append(f"Lane '{lane.get('title','?')}' → Item '{item.get('title','?')}' has no slides")
 
             for si, slide in enumerate(slides):
                 loc = f"L{li+1}/I{ii+1}/S{si+1}"
+                if not isinstance(slide, dict):
+                    errors.append(f"{loc}: slide must be an object")
+                    continue
                 stats["slides"] += 1
 
                 # Duration check
                 dur = slide.get("duration")
                 if dur is None:
                     errors.append(f"{loc}: Missing 'duration'")
+                elif not _is_number(dur):
+                    errors.append(f"{loc}: 'duration' must be a number of seconds (got {type(dur).__name__})")
                 else:
                     stats["duration"] += dur
                     if dur < 10:
@@ -205,7 +252,7 @@ def validate(path):
                     # Auto-fix low contrast: light text on light bg or dark text on dark bg
                     bg_hex = slide.get("bg", "#0A0F1C")
                     color_hex = slide.get("color", "#E6F1FF")
-                    if bg_hex and color_hex and bg_hex.startswith("#") and color_hex.startswith("#"):
+                    if isinstance(bg_hex, str) and isinstance(color_hex, str) and bg_hex.startswith("#") and color_hex.startswith("#"):
                         try:
                             bg_r, bg_g, bg_b = [int(bg_hex.lstrip("#")[i:i+2], 16) for i in (0,2,4)]
                             fg_r, fg_g, fg_b = [int(color_hex.lstrip("#")[i:i+2], 16) for i in (0,2,4)]
@@ -252,6 +299,9 @@ def validate(path):
 
                 # Block checks
                 blocks = slide.get("blocks", [])
+                if not isinstance(blocks, list):
+                    errors.append(f"{loc}: 'blocks' must be an array")
+                    blocks = []
                 has_cols_content = slide.get("layout") == "cols" and (bool(slide.get("L")) or bool(slide.get("R")))
                 if not blocks and not has_cols_content:
                     warnings.append(f"{loc}: Empty blocks array")
@@ -272,23 +322,36 @@ def validate(path):
                     errors.append(f"{loc}: story must be a boolean (true or false)")
 
                 for bi, block in enumerate(blocks):
+                    if not isinstance(block, dict):
+                        errors.append(f"{loc}/B{bi+1}: block must be an object")
+                        continue
                     check_block_gradients(block, f"{loc}/B{bi+1}", errors)
                     stats["blocks"] += 1
                     bt = block.get("type", "unknown")
+                    if not isinstance(bt, str):
+                        errors.append(f"{loc}/B{bi+1}: block 'type' must be a string")
+                        continue
                     stats["block_types"][bt] = stats["block_types"].get(bt, 0) + 1
 
                     if bt not in VALID_BLOCK_TYPES:
                         errors.append(f"{loc}/B{bi+1}: Unknown block type '{bt}'. Valid: {', '.join(sorted(VALID_BLOCK_TYPES))}")
 
+                    # List-type checks below read `items` as an array.
+                    block_items = block.get("items", [])
+                    if not isinstance(block_items, list):
+                        if bt in ("grid", "checklist", "flow"):
+                            errors.append(f"{loc}/B{bi+1}: 'items' must be an array")
+                        block_items = []
+
                     # Check grid items have blocks
                     if bt == "grid":
-                        for gi, gitem in enumerate(block.get("items", [])):
-                            if not gitem.get("blocks"):
+                        for gi, gitem in enumerate(block_items):
+                            if not isinstance(gitem, dict) or not gitem.get("blocks"):
                                 errors.append(f"{loc}/B{bi+1}/Grid{gi+1}: Grid cell missing 'blocks'")
 
                     # Check checklist item labels (custom status text)
                     if bt == "checklist":
-                        for ci, citem in enumerate(block.get("items", [])):
+                        for ci, citem in enumerate(block_items):
                             lb = citem.get("label") if isinstance(citem, dict) else None
                             if lb is not None and not isinstance(lb, str):
                                 errors.append(f"{loc}/B{bi+1}/Item{ci+1}: checklist label must be a string")
@@ -297,16 +360,26 @@ def validate(path):
 
                     # Check flow items
                     if bt == "flow":
-                        items = block.get("items", [])
+                        items = block_items
                         if len(items) > 6:
                             warnings.append(f"{loc}/B{bi+1}: Flow has {len(items)} items — max 5-6 recommended")
 
                 # L/R blocks (cols layout)
                 for col_key in ("L", "R"):
-                    for bi, block in enumerate(slide.get(col_key, [])):
+                    col_blocks = slide.get(col_key, [])
+                    if not isinstance(col_blocks, list):
+                        errors.append(f"{loc}: '{col_key}' must be an array")
+                        continue
+                    for bi, block in enumerate(col_blocks):
+                        if not isinstance(block, dict):
+                            errors.append(f"{loc}/{col_key}{bi+1}: block must be an object")
+                            continue
                         check_block_gradients(block, f"{loc}/{col_key}{bi+1}", errors)
                         stats["blocks"] += 1
                         bt = block.get("type", "unknown")
+                        if not isinstance(bt, str):
+                            errors.append(f"{loc}/{col_key}{bi+1}: block 'type' must be a string")
+                            continue
                         stats["block_types"][bt] = stats["block_types"].get(bt, 0) + 1
                         if bt not in VALID_BLOCK_TYPES:
                             errors.append(f"{loc}/{col_key}{bi+1}: Unknown block type '{bt}'. Valid: {', '.join(sorted(VALID_BLOCK_TYPES))}")

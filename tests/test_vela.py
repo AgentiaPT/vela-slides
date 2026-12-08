@@ -100,6 +100,7 @@ NODE_LIFEBOAT_SUITES = [
     ("tests/test_block_toolbar_clip.cjs", "Block toolbar clip (CR4)"),
     ("tests/test_icon_picker_escape.cjs", "Icon picker Escape (CR5)"),
     ("tests/test_deck_key_allowlist.cjs", "Deck-ingress key allowlist (drop/survive/clamp/depth)"),
+    ("tests/test_sanitizer_robustness.cjs", "Deck sanitizer robustness (total, linear time, typed)"),
     ("tests/test_story_logic.cjs",        "Story images (state machine, drop filter, grid plans)"),
     ("tests/test_narrow_layout.cjs",      "Narrow (portrait) layout rules (grid columns, flow direction, safe widths)"),
     ("tests/test_reducer.cjs",            "Reducer state transitions (62 actions + UNDO/REDO)"),
@@ -290,9 +291,12 @@ def test_security():
         fail("sanitizeString NULL byte stripping", "required for parseInline link sentinel safety")
 
     # 6b. sanitizeString hardened against incomplete single-pass tag stripping:
-    #     repeat /<[^>]*>/ to a fixpoint, then drop any residual tag-opening "<"
-    #     (CodeQL js/incomplete-multi-character-sanitization).
-    if 'while (out !== prev)' in all_jsx and 'replace(/<(?=[a-zA-Z!/])/g' in all_jsx:
+    #     strip /<[^>]*>/ to a fixpoint, then drop any residual tag-opening "<"
+    #     (CodeQL js/incomplete-multi-character-sanitization). Since v13.94 the
+    #     fixpoint is one linear pass over the part up to the last ">" (the
+    #     behaviour is pinned by tests/test_sanitizer_robustness.cjs against the
+    #     previous loop); the loop form must not come back (quadratic time).
+    if 'out.lastIndexOf(">")' in all_jsx and 'while (out !== prev)' not in all_jsx and 'replace(/<(?=[a-zA-Z!/])/g' in all_jsx:
         ok("sanitizeString loops tag strip to fixpoint + drops residual '<'")
     else:
         fail("sanitizeString incomplete-sanitization hardening",
@@ -445,7 +449,7 @@ def test_security():
     # (1) isSvgStyleSafe rejects non-url() functions fed a string literal
     #     (image-set/image/cross-fade/src string sources — the residual bypass).
     if re.search(r"isSvgStyleSafe[\s\S]*?\[a-z\]\\\[\\w-\\\]\*\\s\*\\\(\\s\*\['\"\]", all_jsx) or \
-       re.search(r"isSvgStyleSafe[\s\S]*?some\(\(m\)\s*=>\s*!/\^url", all_jsx):
+       re.search(r"isSvgStyleSafe[\s\S]*?some\(\(f\)\s*=>\s*f\.quoted\s*&&\s*f\.name\.toLowerCase\(\)\s*!==\s*\"url\"", all_jsx):
         ok("isSvgStyleSafe rejects string-source CSS functions (image-set/image/cross-fade/src)")
     else:
         fail("isSvgStyleSafe string-source function reject",
@@ -4036,6 +4040,106 @@ def test_slide_numeric_fields():
 # cssColor(), a fail-closed solid-color allowlist, so a gradient there is
 # dropped and the default color shows. validate.py must report it and point
 # the author to `bgGradient`.
+def test_validate_total_on_hostile_shapes():
+    """validate.py reads an untrusted file: a value of the wrong JSON type must
+    give an error line (or be skipped), never a traceback."""
+    print("\n── validate.py is total on wrong-type deck values ──")
+    import contextlib, importlib, io
+    sys.path.insert(0, SCRIPTS)
+    vmod = importlib.import_module("validate")
+    importlib.reload(vmod)
+
+    def nested(n, leaf=None):
+        v = leaf
+        for _ in range(n):
+            v = [v]
+        return v
+
+    hostile = [None, {}, [], [None], [[None]], {"toString": 1}, {"type": {}}, {"type": []}, {"items": 5},
+               5, -1, 0, float("inf"), True, False, "", "x", "S", "#", nested(50), "<" * 50000]
+
+    def good_slide():
+        return {"bg": "#0f172a", "color": "#e2e8f0", "duration": 60,
+                "blocks": [{"type": "heading", "text": "Hi"}]}
+
+    def deck_of(slide):
+        return {"deckTitle": "T", "lanes": [{"title": "L", "items": [{"title": "I", "slides": [slide]}]}]}
+
+    cases = []
+    for h in hostile:
+        cases.append(("deck", h))
+        cases.append(("lanes", {"deckTitle": "T", "lanes": h}))
+        cases.append(("lane", {"deckTitle": "T", "lanes": [h]}))
+        cases.append(("lane.items", {"deckTitle": "T", "lanes": [{"items": h}]}))
+        cases.append(("item", {"deckTitle": "T", "lanes": [{"items": [h]}]}))
+        cases.append(("item.slides", {"deckTitle": "T", "lanes": [{"items": [{"slides": h}]}]}))
+        cases.append(("slide", deck_of(h)))
+        cases.append(("session", dict(deck_of(good_slide()), session=h)))
+        cases.append(("deckTitle", dict(deck_of(good_slide()), deckTitle=h)))
+        for k in ("duration", "bg", "bgGradient", "color", "blocks", "L", "R", "layout", "studyNotes",
+                  "story", "imageCols", "gap", "title"):
+            sl = good_slide(); sl[k] = h
+            cases.append((f"slide.{k}", deck_of(sl)))
+        for k in ("text", "diagram", "questions", "glossary"):
+            sl = good_slide(); sl["studyNotes"] = {"text": "t", k: h}
+            cases.append((f"studyNotes.{k}", deck_of(sl)))
+        for col in ("blocks", "L", "R"):
+            sl = good_slide(); sl[col] = [h, {"type": h}]
+            cases.append((f"{col}[]", deck_of(sl)))
+            for bt in ("grid", "checklist", "flow", "bullets"):
+                sl = good_slide()
+                sl[col] = [{"type": bt, "items": h}, {"type": bt, "items": [h, {"blocks": h, "label": h, "bg": h}]}]
+                cases.append((f"{col} {bt}.items", deck_of(sl)))
+
+    tmpdir = tempfile.mkdtemp()
+    failures = []
+    try:
+        p = os.path.join(tmpdir, "h.vela")
+
+        def run(label, text):
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(text)
+            try:
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    res = vmod.validate(p)
+                if not (isinstance(res, tuple) and len(res) == 3 and isinstance(res[0], list)):
+                    failures.append(f"{label}: bad result")
+            except SystemExit:
+                pass  # a clean, deliberate exit of the format expander
+            except BaseException as e:  # noqa: BLE001 - the test is about ANY exception
+                failures.append(f"{label}: {type(e).__name__}")
+
+        for label, deck in cases:
+            run(label, json.dumps(deck))
+        sl = good_slide(); sl["blocks"] = [{"type": "grid", "items": nested(400, {"bg": "x"})}]
+        run("deep block tree", json.dumps(deck_of(sl)))
+        run("deep JSON", "[" * 100000 + "]" * 100000)
+
+        if not failures:
+            ok(f"validate() returns a result for {len(cases) + 2} wrong-type decks (no exception)")
+        else:
+            fail("validate() raised on a wrong-type deck", "; ".join(failures[:6]) + f" ({len(failures)} total)")
+
+        # A wrong-type duration is an error, and the CLI prints no traceback.
+        sl = good_slide(); sl["duration"] = "60"
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(deck_of(sl), f)
+        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "validate.py"), p], capture_output=True, text=True)
+        if r.returncode == 1 and "Traceback" not in (r.stdout + r.stderr) and "'duration' must be a number" in r.stdout:
+            ok("CLI: wrong-type duration is a validation error, no traceback")
+        else:
+            fail("CLI: wrong-type duration", (r.stdout + r.stderr)[-300:])
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(deck_of(good_slide()), f)
+        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "validate.py"), p], capture_output=True, text=True)
+        if r.returncode == 0:
+            ok("CLI: a valid deck still passes")
+        else:
+            fail("CLI: a valid deck still passes", (r.stdout + r.stderr)[-300:])
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 def test_bg_gradient_validation():
     print("\n── Gradient in solid-color bg fields (validate.py) ──")
     G = "linear-gradient(135deg, #0f172a 0%, #1e3a5f 100%)"
@@ -5277,6 +5381,7 @@ if __name__ == "__main__":
         test_deck_session()
         test_story_slide_fields()
         test_bg_gradient_validation()
+        test_validate_total_on_hostile_shapes()
         test_deck_key_allowlist_structure()
         test_pdf_title_cards()
         test_review_fix_title_and_shortcuts()
