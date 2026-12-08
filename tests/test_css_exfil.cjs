@@ -839,6 +839,7 @@ else bad("scrubSubObject missing scrubber/`_`-drop wiring");
       vm.createContext(ctx6);
       vm.runInContext(
         [grab(/const SVG_ALLOWED_TAGS = new Set\(\[[\s\S]*?\]\);/, "SVG_ALLOWED_TAGS (branding)"),
+          grab(/const SVG_ALLOWED_ATTRS = new Set\(\[[\s\S]*?\]\);/, "SVG_ALLOWED_ATTRS (branding)"),
           grab(/const SVG_URL_REF_ATTRS = new Set\(\[[\s\S]*?\]\);/, "SVG_URL_REF_ATTRS (branding)"),
           grab(/function isSvgStyleSafe\(css\)\s*\{[\s\S]*?\n\}/, "isSvgStyleSafe (branding)"),
           grab(/function sanitizeSvgMarkup\(raw\)\s*\{[\s\S]*?\n\}/, "sanitizeSvgMarkup (branding)"),

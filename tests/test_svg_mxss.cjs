@@ -70,6 +70,9 @@ function extractOne(re, label) {
 // jsdom window so DOMParser/document mirror the artifact.
 const schemeMatch = extractOne(/const CSS_FETCH_SCHEME = .+;/, "CSS_FETCH_SCHEME");
 const allowedMatch = extractOne(/const SVG_ALLOWED_TAGS = new Set\(\[[\s\S]*?\]\);/, "SVG_ALLOWED_TAGS");
+const allowedAttrsMatch = extractOne(/const SVG_ALLOWED_ATTRS = new Set\(\[[\s\S]*?\]\);/, "SVG_ALLOWED_ATTRS");
+// The canonical link gate: the SVG anchor path must route through it.
+const sanitizeUrlMatch = extractOne(/function sanitizeUrl\(url[\s\S]*?\n\}/, "sanitizeUrl");
 const refAttrsMatch = extractOne(/const SVG_URL_REF_ATTRS = new Set\(\[[\s\S]*?\]\);/, "SVG_URL_REF_ATTRS");
 const stylePropsMatch = extractOne(/const SVG_STYLE_PROPS = new Set\(\[[\s\S]*?\]\);/, "SVG_STYLE_PROPS");
 const rootBlockedMatch = extractOne(/const SVG_ROOT_BLOCKED = new Set\(\[[\s\S]*?\]\);/, "SVG_ROOT_BLOCKED");
@@ -85,12 +88,15 @@ const ctx = {
   DOMParser: dom.window.DOMParser,
   document: dom.window.document,
   window: dom.window,
+  URL,
   console,
 };
 // Wrap and evaluate the extracted code in the jsdom context
 const harness = `
 ${schemeMatch[0]}
 ${allowedMatch[0]}
+${allowedAttrsMatch[0]}
+${sanitizeUrlMatch[0]}
 ${refAttrsMatch[0]}
 ${stylePropsMatch[0]}
 ${rootBlockedMatch[0]}
@@ -100,7 +106,7 @@ ${keyStemMatch[0]}
 ${isSafeMatch[0]}
 ${isInlineSafeMatch[0]}
 ${sanitizeMatch[0]}
-module.exports = { SVG_ALLOWED_TAGS, SVG_URL_REF_ATTRS, SVG_STYLE_PROPS, isSvgStyleSafe, isSvgInlineStyleSafe, sanitizeSvgMarkup };
+module.exports = { SVG_ALLOWED_TAGS, SVG_ALLOWED_ATTRS, sanitizeUrl, SVG_URL_REF_ATTRS, SVG_STYLE_PROPS, isSvgStyleSafe, isSvgInlineStyleSafe, sanitizeSvgMarkup };
 `;
 const vm = require("vm");
 const sandbox = { ...ctx, module: { exports: {} }, exports: {}, require };
@@ -714,6 +720,167 @@ if (/href="#sym"/.test(keepImg)) {
   const keep = sanitizeSvgMarkup('<defs><clipPath id="_x31_"><rect width="1" height="1"/></clipPath><linearGradient id="vela"><stop offset="0" stop-color="#f00"/></linearGradient></defs><rect clip-path="url(#_x31_)" fill="url(#vela)" width="1" height="1"/>');
   if (/id="_x31_"/.test(keep) && /id="vela"/.test(keep) && /url\(#_x31_\)/.test(keep) && /url\(#vela\)/.test(keep)) { passed++; console.log("  ✅ other ids and their url(#id) references are kept"); }
   else { failed++; console.log("  ❌ non-reserved id or reference lost — output:", keep); }
+}
+
+// ── v13.95: attribute pass decides on namespace + local name, by allowlist ──
+// The sanitized string has TWO readers: the HTML parser at the render sink and
+// XML consumers (PPTX/standalone exports, the data-URI image path). The checks
+// above look at the HTML view. xmlViewProblems looks at the XML view, where
+// namespaces are resolved, and states the invariant every output must hold:
+// only unprefixed SVG-namespace elements; only no-namespace attributes from the
+// allowlist, an `xlink:href` same-document reference, xml:space / xml:lang, and
+// the two standard namespace declarations; no handler name; every href either a
+// same-document reference or (on <a> only) a value the canonical link gate
+// returns unchanged.
+const NS = { svg: "http://www.w3.org/2000/svg", xlink: "http://www.w3.org/1999/xlink", xml: "http://www.w3.org/XML/1998/namespace", xmlns: "http://www.w3.org/2000/xmlns/" };
+const { SVG_ALLOWED_ATTRS, sanitizeUrl } = sandbox.module.exports;
+const parseXml = (s) => new dom.window.DOMParser().parseFromString(s, "image/svg+xml");
+const allEls = (d) => Array.from(d.querySelectorAll("*"));
+function xmlViewProblems(out) {
+  if (!out) return [];
+  const d = parseXml(out);
+  if (d.querySelector("parsererror")) return ["output is not well-formed XML"];
+  const problems = [];
+  for (const el of allEls(d)) {
+    if (el.prefix || el.namespaceURI !== NS.svg) problems.push(`element ${el.nodeName}`);
+    const tag = el.localName.toLowerCase();
+    for (const a of el.attributes) {
+      const local = a.localName.toLowerCase();
+      const bad = () => problems.push(`${el.nodeName} ${a.name}="${a.value}"`);
+      if (local.startsWith("on")) { bad(); continue; }
+      if (a.namespaceURI === null) {
+        if (!SVG_ALLOWED_ATTRS.has(local) && !(local === "type" && tag.startsWith("fe"))) bad();
+        else if (local === "href" && !a.value.startsWith("#") && !(tag === "a" && sanitizeUrl(a.value) === a.value)) bad();
+      } else if (a.namespaceURI === NS.xlink) {
+        if (a.name !== "xlink:href" || !a.value.startsWith("#")) bad();
+      } else if (a.namespaceURI === NS.xml) {
+        if (a.name !== "xml:space" && a.name !== "xml:lang") bad();
+      } else if (a.namespaceURI === NS.xmlns) {
+        if (!(a.name === "xmlns" && a.value === NS.svg) && !(a.name === "xmlns:xlink" && a.value === NS.xlink)) bad();
+      } else bad();
+    }
+  }
+  return problems;
+}
+function report(label, problems) {
+  if (problems.length === 0) { passed++; console.log("  ✅ " + label); }
+  else { failed++; console.log("  ❌ " + label + ": " + JSON.stringify(problems.slice(0, 6))); }
+}
+
+// Namespace/prefix corpus: every way a document can spell an attribute or an
+// element through a prefix of its own choosing, plus foreign vocabularies.
+{
+  const E = "https://evil.example/x";
+  const corpus = [
+    `<svg xmlns="${NS.svg}" xmlns:x="${NS.xlink}"><image x:href="${E}" width="1" height="1"/><rect/></svg>`,
+    `<svg xmlns="${NS.svg}" xmlns:x="${NS.xlink}"><filter id="f"><feImage x:href="${E}"/></filter><rect filter="url(#f)" width="1" height="1"/></svg>`,
+    `<svg xmlns="${NS.svg}" xmlns:x="${NS.xlink}"><a x:href="javascript:void 0"><rect width="1" height="1"/></a></svg>`,
+    `<svg xmlns="${NS.svg}" xmlns:x="${NS.xlink}"><a x:href="${E}"><rect width="1" height="1"/></a></svg>`,
+    `<svg xmlns="${NS.svg}" xmlns:x="${NS.xlink}"><image x:HREF="${E}" width="1" height="1"/><rect/></svg>`,
+    `<svg xmlns="${NS.svg}" xmlns:xlink="${NS.xlink}"><image xlink:href="${E}" xlink:show="new" xlink:actuate="onLoad" xlink:title="t" width="1" height="1"/><rect/></svg>`,
+    `<svg xmlns="${NS.svg}" xmlns:s="${NS.svg}"><rect s:style="fill:url(${E})" s:onload="void 0" s:filter="url(${E}#a)" s:href="${E}" width="1" height="1"/></svg>`,
+    `<svg xmlns="${NS.svg}" xmlns:s="${NS.svg}"><s:rect onload="void 0" width="1" height="1"/><s:image href="${E}"/><rect/></svg>`,
+    `<s:svg xmlns:s="${NS.svg}"><s:rect width="1" height="1"/></s:svg><rect/>`,
+    `<svg xmlns="${NS.svg}" xml:base="${E}/"><rect fill="url(#g)" width="1" height="1"/></svg>`,
+    `<svg xmlns="${NS.svg}" xmlns:ev="http://www.w3.org/2001/xml-events"><rect ev:event="click" ev:handler="#h" width="1" height="1"/></svg>`,
+    `<svg xmlns="${NS.svg}" xmlns:h="http://www.w3.org/1999/xhtml"><rect h:onclick="void 0" h:href="${E}" h:src="${E}" width="1" height="1"/></svg>`,
+    `<svg xmlns="${NS.svg}" xmlns:xlink="urn:not-xlink"><rect xlink:href="${E}" width="1" height="1"/></svg>`,
+    `<rect xmlns:q="urn:q" q:href="${E}" q:style="x" q:onclick="void 0" width="1" height="1"/>`,
+    `<g xmlns:x="${NS.xlink}" xmlns:y="${NS.xlink}"><image x:href="${E}" y:HREF="#ok"/><rect/></g>`,
+  ];
+  const problems = [];
+  for (const p of corpus) {
+    const out = sanitizeSvgMarkup(p);
+    if (!/<rect/i.test(out)) problems.push("benign <rect> lost (check would be vacuous): " + p.slice(0, 60));
+    if (/evil\.example|xml:base|xml-events|urn:/.test(out)) problems.push("foreign reference kept: " + out.slice(0, 120));
+    problems.push(...xmlViewProblems(out));
+    const why = isDangerous(out);
+    if (why) problems.push("html view: " + why);
+  }
+  report("prefix-alias / foreign-namespace corpus: XML view holds the invariant", problems);
+}
+
+// A same-document XLink reference keeps working, and an aliased prefix is
+// re-emitted under the standard one. An unused xlink declaration is dropped.
+{
+  const std = sanitizeSvgMarkup(`<svg xmlns="${NS.svg}" xmlns:xlink="${NS.xlink}"><defs><path id="p" d="M0 0h9"/></defs><text><textPath xlink:href="#p">t</textPath></text></svg>`);
+  const alias = sanitizeSvgMarkup(`<svg xmlns="${NS.svg}" xmlns:x="${NS.xlink}"><defs><path id="p" d="M0 0h9"/></defs><text><textPath x:href="#p">t</textPath></text></svg>`);
+  const unused = sanitizeSvgMarkup(`<svg xmlns="${NS.svg}" xmlns:xlink="${NS.xlink}" xml:space="preserve" xml:lang="en"><rect width="1" height="1"/></svg>`);
+  const problems = [...xmlViewProblems(std), ...xmlViewProblems(alias), ...xmlViewProblems(unused)];
+  if (!/xlink:href="#p"/.test(std)) problems.push("standard xlink:href=#id lost: " + std);
+  if (!/xlink:href="#p"/.test(alias) || /x:href|xmlns:x=/.test(alias)) problems.push("alias not normalized: " + alias);
+  if (/xmlns:xlink/.test(unused) || !/xml:space="preserve"/.test(unused) || !/xml:lang="en"/.test(unused)) problems.push("unused declaration kept, or xml:space/xml:lang lost: " + unused);
+  report("same-document xlink:href kept, alias normalized, unused xlink declaration dropped", problems);
+}
+
+// <a href> uses the canonical link gate (sanitizeUrl) — one gate, not a second
+// weaker copy — and carries no navigation attribute other than href.
+{
+  const values = [
+    "https://example.com/a?b=1#c", "http://example.com", "mailto:a@example.com", "#local",
+    "//evil.example/x", "\\\\evil.example\\x", "/\\evil.example", "https:evil.example", "https:/evil.example",
+    "evil.example/x", "./x", "x", "tel:+100", "ftp://evil.example/", "javascript:void 0", "java\tscript:void 0",
+    " data:text/html,x", "vbscript:x", "file:///etc/hosts", "blob:https://evil.example/1", "HTTPS://EXAMPLE.com/A",
+  ];
+  const problems = [];
+  for (const v of values) {
+    const esc = v.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/\t/g, "&#9;");
+    const out = sanitizeSvgMarkup(`<a href="${esc}"><rect width="1" height="1"/></a>`);
+    if (!/<rect/.test(out)) { problems.push("anchor content lost for " + JSON.stringify(v)); continue; }
+    const a = parseXml(out).querySelector("a");
+    const got = a ? a.getAttribute("href") : null;
+    const want = v.startsWith("#") ? v : (sanitizeUrl(v) || null);
+    if (got !== want) problems.push(`${JSON.stringify(v)} -> ${JSON.stringify(got)}, canonical gate says ${JSON.stringify(want)}`);
+    problems.push(...xmlViewProblems(out));
+  }
+  if (sanitizeSvgMarkup('<a href="https://example.com/"><rect/></a>').indexOf('href="https://example.com/"') < 0) problems.push("plain https link lost (positive control)");
+  report("<a href> agrees with the canonical link gate on every form", problems);
+
+  const nav = sanitizeSvgMarkup('<a href="https://example.com/" ping="https://example.com/p" target="_top" download="x" rel="opener" referrerpolicy="unsafe-url" hreflang="en" type="text/html" fill="red"><rect width="1" height="1"/></a>');
+  const navLeak = /\b(ping|target|download|rel|referrerpolicy|hreflang|type)=/.test(nav) || !/href="https:\/\/example\.com\/"/.test(nav) || !/fill="red"/.test(nav);
+  report("<a> keeps href + presentation attributes only", navLeak ? [nav] : xmlViewProblems(nav));
+}
+
+// Attribute ALLOWLIST: an attribute nobody listed is dropped; the vocabulary
+// real diagrams use is kept verbatim (positive control — without it an
+// always-drop sanitizer would pass).
+{
+  const junk = sanitizeSvgMarkup('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9" contenteditable="true" foo="1" draggable="true" hidden="" inert="" popover="" is="x" slot="s" part="p" nonce="n" accesskey="k" crossorigin="x" formaction="x" action="x" background="x" poster="x" attributeName="href" begin="0s" to="x"><rect foo="1" FOO="2" width="1" height="1"/></svg>');
+  const kept = allEls(parseXml(junk)).flatMap((el) => Array.from(el.attributes).map((a) => a.name)).sort().join(",");
+  report("unknown attributes are dropped (allowlist, not denylist)", kept === "height,viewBox,width,xmlns" ? [] : [kept]);
+
+  const good = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100" preserveAspectRatio="xMidYMid meet"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox" gradientTransform="rotate(45)" spreadMethod="pad"><stop offset="0" stop-color="#f00" stop-opacity="0.5"/></linearGradient><marker id="m" markerWidth="6" markerHeight="6" refX="3" refY="3" orient="auto" markerUnits="strokeWidth" overflow="visible"><path d="M0 0L6 3L0 6z"/></marker><filter id="f" x="-10%" y="-10%" width="120%" height="120%" filterUnits="objectBoundingBox"><feGaussianBlur in="SourceGraphic" stdDeviation="2" result="b"/><feColorMatrix type="matrix" values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 1 0"/><feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="1"/><feComponentTransfer><feFuncA type="linear" slope="0.5"/></feComponentTransfer></filter><clipPath id="c" clipPathUnits="userSpaceOnUse"><rect width="50" height="50"/></clipPath><pattern id="p" patternUnits="userSpaceOnUse" patternTransform="scale(2)" width="4" height="4"><circle cx="2" cy="2" r="1"/></pattern><mask id="k" maskUnits="userSpaceOnUse" maskContentUnits="userSpaceOnUse"><rect width="9" height="9" fill="#fff"/></mask></defs><g transform="translate(1 2)" opacity="0.9" style="fill:#123456"><rect x="1" y="1" rx="2" ry="2" width="8" height="8" fill="url(#g)" stroke="#000" stroke-width="1" stroke-dasharray="2 1" stroke-linecap="round" stroke-linejoin="round" filter="url(#f)" clip-path="url(#c)" mask="url(#k)" fill-rule="evenodd" vector-effect="non-scaling-stroke"/><line x1="0" y1="0" x2="9" y2="9" marker-end="url(#m)"/><polyline points="0,0 1,1"/><ellipse cx="5" cy="5" rx="3" ry="2" fill="url(#p)"/><text x="5" y="5" dx="1" dy="1" text-anchor="middle" dominant-baseline="middle" font-family="Inter, sans-serif" font-size="12" font-weight="600" font-style="italic" letter-spacing="1" textLength="20" lengthAdjust="spacing"><tspan fill="#f00">a</tspan></text><a href="https://example.com/"><circle cx="1" cy="1" r="1"/></a></g></svg>';
+  const out = sanitizeSvgMarkup(good);
+  const shape = (s) => allEls(parseXml(s)).map((el) => el.localName + ":" + Array.from(el.attributes).map((a) => a.name + "=" + a.value).sort().join("|")).join("\n");
+  report("diagram vocabulary (geometry, paint, gradient, marker, filter, text, link) is kept verbatim", out && shape(out) === shape(good) ? xmlViewProblems(out) : ["attributes changed: " + out.slice(0, 300)]);
+}
+
+// Every SVG in the shipped example decks: sanitizing never empties a diagram,
+// the output holds the XML-view invariant, and a second pass changes nothing.
+{
+  const svgs = [];
+  const visit = (v) => {
+    if (typeof v === "string") { if (/<(?:svg|g|rect|path|circle|line|text|defs)\b/.test(v)) svgs.push(v); }
+    else if (Array.isArray(v)) v.forEach(visit);
+    else if (v && typeof v === "object") Object.values(v).forEach(visit);
+  };
+  for (const dir of ["examples", "skills/vela-slides/examples"]) {
+    const abs = path.join(REPO, dir);
+    if (!fs.existsSync(abs)) continue;
+    for (const f of fs.readdirSync(abs)) {
+      if (!/\.(vela|json)$/.test(f)) continue;
+      try { visit(JSON.parse(fs.readFileSync(path.join(abs, f), "utf8"))); } catch (_) { /* not a deck */ }
+    }
+  }
+  const problems = [];
+  for (const s of svgs) {
+    const out = sanitizeSvgMarkup(s);
+    if (!out) problems.push("example SVG emptied: " + s.slice(0, 80));
+    problems.push(...xmlViewProblems(out));
+    if (out && sanitizeSvgMarkup(out) !== out) problems.push("not idempotent: " + s.slice(0, 80));
+  }
+  if (svgs.length === 0) problems.push("no example SVG found (check would be vacuous)");
+  report(`example-deck SVGs (${svgs.length}) survive and hold the XML-view invariant`, problems);
 }
 
 console.log(`\n  ${passed} passed, ${failed} failed`);

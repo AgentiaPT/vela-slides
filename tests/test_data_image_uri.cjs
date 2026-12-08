@@ -34,6 +34,7 @@ const source = fs.readFileSync(SRC, "utf8");
 const grabs = {
   scheme:   source.match(/const CSS_FETCH_SCHEME = .+;/),
   allowed:  source.match(/const SVG_ALLOWED_TAGS = new Set\(\[[\s\S]*?\]\);/),
+  allowedAttrs: source.match(/const SVG_ALLOWED_ATTRS = new Set\(\[[\s\S]*?\]\);/),
   refAttrs: source.match(/const SVG_URL_REF_ATTRS = new Set\(\[[\s\S]*?\]\);/),
   styleProps: source.match(/const SVG_STYLE_PROPS = new Set\(\[[\s\S]*?\]\);/),
   valueFns: source.match(/const SVG_VALUE_FNS = new Set\(\[[\s\S]*?\]\);/),
@@ -51,6 +52,7 @@ const grabs = {
 // Mirrors extractOne in tests/test_svg_mxss.cjs.
 for (const [k, re] of Object.entries({
   scheme: /const CSS_FETCH_SCHEME = .+;/g, allowed: /const SVG_ALLOWED_TAGS = new Set\(\[[\s\S]*?\]\);/g,
+  allowedAttrs: /const SVG_ALLOWED_ATTRS = new Set\(\[[\s\S]*?\]\);/g,
   refAttrs: /const SVG_URL_REF_ATTRS = new Set\(\[[\s\S]*?\]\);/g, styleProps: /const SVG_STYLE_PROPS = new Set\(\[[\s\S]*?\]\);/g, valueFns: /const SVG_VALUE_FNS = new Set\(\[[\s\S]*?\]\);/g,
   paintKey: /const CSS_PAINT_KEY = .+;/g, keyStem: /const cssKeyStem = .+;/g,
   isSafe: /function isSvgStyleSafe\(css\) \{[\s\S]*?\n\}/g, rootBlocked: /const SVG_ROOT_BLOCKED = new Set\(\[[\s\S]*?\]\);/g, isInlineSafe: /function isSvgInlineStyleSafe\(css[\s\S]*?\n\}/g,
@@ -84,6 +86,7 @@ vm.createContext(sandbox);
 vm.runInContext(`
 ${grabs.scheme[0]}
 ${grabs.allowed[0]}
+${grabs.allowedAttrs[0]}
 ${grabs.refAttrs[0]}
 ${grabs.styleProps[0]}
 ${grabs.valueFns[0]}

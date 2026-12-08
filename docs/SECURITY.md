@@ -111,6 +111,8 @@ Both layers strip:
 - `javascript:` URIs in `href`
 - `xlink:href` pointing to external resources
 - CSS `url(javascript:...)` and `expression()` in style attributes
+- Any attribute that is not on the SVG attribute allowlist. Attributes are judged by namespace and local name, not by their prefixed spelling; foreign-namespace attributes, custom namespace bindings, and prefixed elements are dropped
+- `<a href>` values that the shared deck-link check rejects, and every other navigation attribute on `<a>`
 
 ### Import Validation
 

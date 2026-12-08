@@ -164,8 +164,9 @@ const velaClipboardReadSlides = async () => {
   return [];
 };
 
-const VELA_VERSION = "13.93";
+const VELA_VERSION = "13.95";
 const VELA_CHANGELOG = [
+  { v: "13.95", d: ["Security (hardening, low): Deck SVG: attributes are now judged by namespace and local name against an explicit allowlist, so alternative spellings and unknown attributes are dropped.", "Deck SVG: links use the same link check as all other deck links and keep no extra navigation attributes.", "Regression tests added."] },
   { v: "13.93", d: ["Security (hardening, low): Desktop: the agent gatekeeper no longer writes its startup secret to the extension log.", "Regression tests added."] },
   { v: "13.92", d: ["Dev: headless UI test battery parks the pointer outside the page, so newer headless browsers send no hover events to Present.", "Dev: a layout test accepts the alignment names that newer Chromium reports."] },
   { v: "13.91", d: ["Security (hardening, low): host-published state flags are now read by exact type through one shared helper, so page content cannot stand in for a host signal.", "Deck SVG: element ids in the app's reserved name space are dropped; other ids and their references stay.", "Regression tests added."] },
@@ -734,6 +735,64 @@ const SVG_URL_REF_ATTRS = new Set([
   "marker", "marker-start", "marker-mid", "marker-end", "cursor", "color-profile",
 ]);
 
+// SECURITY (v13.95): ATTRIBUTE allowlist for deck SVG — the attribute side of
+// SVG_ALLOWED_TAGS. Names are LOWER-CASED LOCAL names of attributes in NO
+// namespace; sanitizeSvgMarkup decides on (namespaceURI, localName), never on
+// the qualified name, because the qualified name is only one spelling: the
+// prefix is chosen by the document, and the output is read again by an HTML
+// parser (render) and by XML consumers (exports), which do not agree on what a
+// prefixed name means. Anything not listed here is dropped, so an unknown or
+// future attribute fails closed instead of depending on a denylist entry.
+// The set is the geometry / presentation / filter-primitive vocabulary of the
+// elements in SVG_ALLOWED_TAGS. Deliberately absent: every event handler,
+// class / role / aria-* / tabindex / data-* (app-chrome tie-ins),
+// pointer-events, src / srcset, all animation-timing attributes, and the
+// navigation attributes of <a> other than href. The VALUE gates (href,
+// style, url-reference attributes, reserved ids, root-blocked attributes) still
+// run on the attributes this list admits — it is an additional gate, not a
+// replacement.
+const SVG_ALLOWED_ATTRS = new Set([
+  // core / structure
+  "id", "lang", "style", "href", "version", "baseprofile", "systemlanguage",
+  "viewbox", "preserveaspectratio", "x", "y", "width", "height", "transform",
+  "transform-origin",
+  // shapes / paths
+  "cx", "cy", "r", "rx", "ry", "x1", "y1", "x2", "y2", "d", "points", "pathlength",
+  // paint
+  "fill", "fill-opacity", "fill-rule", "stroke", "stroke-opacity", "stroke-width",
+  "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray",
+  "stroke-dashoffset", "paint-order", "vector-effect", "opacity", "color",
+  "display", "visibility", "overflow", "cursor", "shape-rendering",
+  "image-rendering", "text-rendering", "color-rendering", "color-interpolation",
+  "color-interpolation-filters", "clip-path", "clip-rule", "mask", "mask-type",
+  "filter", "marker", "marker-start", "marker-mid", "marker-end",
+  // gradients / patterns / markers / masks / clips
+  "offset", "stop-color", "stop-opacity", "gradientunits", "gradienttransform",
+  "spreadmethod", "fx", "fy", "fr", "patternunits", "patterncontentunits",
+  "patterntransform", "markerwidth", "markerheight", "markerunits", "refx", "refy",
+  "orient", "maskunits", "maskcontentunits", "clippathunits",
+  // text
+  "dx", "dy", "rotate", "textlength", "lengthadjust", "startoffset", "method",
+  "spacing", "side", "text-anchor", "dominant-baseline", "alignment-baseline",
+  "baseline-shift", "font-family", "font-size", "font-size-adjust", "font-stretch",
+  "font-style", "font-variant", "font-weight", "letter-spacing", "word-spacing",
+  "text-decoration", "kerning", "direction", "unicode-bidi", "writing-mode",
+  "glyph-orientation-horizontal", "glyph-orientation-vertical",
+  // SVG fonts (deprecated, declarative only)
+  "unicode", "glyph-name", "glyphref", "format", "arabic-form", "orientation",
+  "horiz-adv-x", "horiz-origin-x", "horiz-origin-y", "vert-adv-y", "vert-origin-x",
+  "vert-origin-y", "u1", "u2", "g1", "g2", "k",
+  // filters and filter primitives ("type" is admitted on fe* elements only)
+  "filterunits", "primitiveunits", "in", "in2", "result", "mode", "values",
+  "tablevalues", "slope", "intercept", "amplitude", "exponent", "operator",
+  "k1", "k2", "k3", "k4", "order", "kernelmatrix", "divisor", "bias", "targetx",
+  "targety", "edgemode", "kernelunitlength", "preservealpha", "surfacescale",
+  "diffuseconstant", "specularconstant", "specularexponent", "lighting-color",
+  "scale", "xchannelselector", "ychannelselector", "azimuth", "elevation",
+  "stddeviation", "flood-color", "flood-opacity", "radius", "z", "pointsatx",
+  "pointsaty", "pointsatz", "limitingconeangle", "basefrequency", "numoctaves",
+  "seed", "stitchtiles",
+]);
 // A URL scheme token that the browser will fetch. Used by isSvgStyleSafe below:
 // the `//` reject there assumes an authority is written with its slashes, but the
 // URL parser canonicalizes the SPECIAL schemes without them (`https:host/p` is
@@ -1011,6 +1070,40 @@ function isSvgInlineStyleSafe(css, tag) {
 function sanitizeSvgMarkup(raw) {
   if (typeof raw !== "string") return "";
   try {
+    const SVG_NS = "http://www.w3.org/2000/svg";
+    const XLINK_NS = "http://www.w3.org/1999/xlink";
+    const XML_NS = "http://www.w3.org/XML/1998/namespace";
+    const XMLNS_NS = "http://www.w3.org/2000/xmlns/";
+
+    // (Nested, like the output checks below, so the sanitizer stays self-contained.)
+    // The decision on ONE attribute of a deck SVG element, taken on its namespace
+    // and local name. Shared by the sanitizing walk and by the output check in
+    // sanitizeSvgMarkup so the two cannot drift. Returns the lower-cased local name
+    // under which the value gates must judge the attribute ("href" for an XLink
+    // href too), or "" when the attribute must be dropped, or "ns" for a permitted
+    // namespace attribute that carries no value to gate.
+    //  - no namespace: the name must be in SVG_ALLOWED_ATTRS;
+    //  - XLink: only href — an XLink href is a real reference whatever prefix the
+    //    document bound to that namespace;
+    //  - xml: only space / lang (never base, which re-aims relative references);
+    //  - xmlns: only the default SVG declaration and the standard xlink binding —
+    //    a custom binding is how a prefix alias is made, and a foreign vocabulary
+    //    has no use in a diagram;
+    //  - any other namespace: dropped.
+    function svgAttrKind(a, tag) {
+      const ns = a.namespaceURI, local = a.localName || "", name = local.toLowerCase();
+      if (ns === null) {
+        if (!SVG_ALLOWED_ATTRS.has(name) && !(name === "type" && tag.startsWith("fe"))) return "";
+        return name;
+      }
+      if (ns === XLINK_NS) return name === "href" ? "href" : "";
+      if (ns === XML_NS) return a.prefix === "xml" && (local === "space" || local === "lang") ? "ns" : "";
+      if (ns === XMLNS_NS) {
+        if (a.name === "xmlns" && a.value === SVG_NS) return "ns";
+        if (a.name === "xmlns:xlink" && a.value === XLINK_NS) return "ns";
+      }
+      return "";
+    }
     // Output-side mutation-XSS backstop (nested so the whole sanitizer stays
     // self-contained). The sanitized string is about to be handed to
     // dangerouslySetInnerHTML, which re-parses it in HTML mode. Re-parse it here
@@ -1030,9 +1123,35 @@ function sanitizeSvgMarkup(raw) {
       }
       return true;
     };
+    // The same backstop for the XML view. The HTML re-parse above is what the
+    // render sink sees; the exporters and the data-URI image path hand the same
+    // string to XML consumers, which resolve namespaces. Re-parse the output as
+    // XML and require every element and attribute to pass the SAME decision the
+    // walk applied (svgAttrKind), with every XLink href a same-document
+    // reference under the standard prefix. Fails closed if serialization, or a
+    // future edit of the walk, lets a prefix alias or a foreign namespace
+    // through. (v13.95)
+    const xmlViewIsClean = (str) => {
+      const d = new DOMParser().parseFromString(str, "image/svg+xml");
+      if (d.querySelector("parsererror")) return false;
+      for (const el of d.querySelectorAll("*")) {
+        if (el.prefix || el.namespaceURI !== SVG_NS) return false;
+        const tag = (el.localName || "").toLowerCase();
+        for (const a of el.attributes) {
+          const kind = svgAttrKind(a, tag);
+          if (!kind || kind.startsWith("on")) return false;
+          if (a.namespaceURI === XLINK_NS && (a.name !== "xlink:href" || !a.value.startsWith("#"))) return false;
+        }
+      }
+      return true;
+    };
     const doc = new DOMParser().parseFromString(`<svg xmlns="http://www.w3.org/2000/svg">${raw}</svg>`, "image/svg+xml");
     const err = doc.querySelector("parsererror");
     if (err) return "";
+    // xmlns:xlink declarations seen, and whether any XLink attribute was kept:
+    // the declaration is dropped when nothing uses it.
+    const xlinkDecls = [];
+    let xlinkKept = false;
     const walk = (node) => {
       const children = Array.from(node.childNodes);
       for (const child of children) {
@@ -1054,7 +1173,13 @@ function sanitizeSvgMarkup(raw) {
           // point, or a parser quirk) is exactly the construct that re-parses
           // differently at the HTML dangerouslySetInnerHTML sink. Drop anything
           // outside the SVG namespace. Mirrors DOMPurify's _checkValidNamespace.
-          if (child.namespaceURI !== "http://www.w3.org/2000/svg") { child.remove(); continue; }
+          if (child.namespaceURI !== SVG_NS) { child.remove(); continue; }
+          // A PREFIXED element in the SVG namespace is the element form of a
+          // prefix alias: an XML consumer reads it as the allowlisted element,
+          // the HTML sink reads the qualified name as an unknown one. The two
+          // views must not differ, and no deck diagram needs a prefix on an
+          // SVG element, so drop it with its subtree. (v13.95)
+          if (child.prefix) { child.remove(); continue; }
           // <style> is not in SVG_ALLOWED_TAGS (removed at the allowlist check
           // above) — an inline stylesheet is document-global, not SVG-scoped, so
           // it is dropped outright rather than filtered. isSvgStyleSafe still runs
@@ -1062,59 +1187,78 @@ function sanitizeSvgMarkup(raw) {
           // in the attribute pass below.
           const attrs = Array.from(child.attributes);
           for (const a of attrs) {
-            const name = a.name.toLowerCase();
-            if (name.startsWith("on")) { child.removeAttribute(a.name); continue; }
+            const drop = () => child.removeAttributeNode(a);
+            // SECURITY (v13.95): one decision per attribute, on namespace + LOCAL
+            // name (svgAttrKind), and by allowlist. Every check below uses the
+            // normalized `name`, so a prefixed spelling and the plain spelling of
+            // the same attribute are always judged the same way, and an attribute
+            // nobody listed is dropped here rather than surviving by default.
+            const name = svgAttrKind(a, tag);
+            if (!name) { drop(); continue; }
+            if (name === "ns") { if (a.name === "xmlns:xlink") xlinkDecls.push([child, a]); continue; }
+            // The checks from here to the href gate name attributes the allowlist
+            // already excludes. They stay as a second layer (§0.2: a denylist only
+            // on top of an allowlist) so that a later addition to
+            // SVG_ALLOWED_ATTRS cannot re-admit one of these classes.
+            if (name.startsWith("on")) { drop(); continue; }
             // UI-integrity (namespace forgery, §3.13): the app marks its own chrome
             // and export plumbing with data-* attributes and queries them. No deck
-            // feature needs data-* in SVG, so drop every one (both spellings: a
-            // prefixed name keeps "data-…" as its localName).
-            if (name.startsWith("data-") || (a.localName || "").toLowerCase().startsWith("data-")) { child.removeAttribute(a.name); continue; }
+            // feature needs data-* in SVG, so drop every one.
+            if (name.startsWith("data-")) { drop(); continue; }
             // UI-integrity (§3.15): class lets deck SVG opt into the app's global
             // stylesheet rules (hover transforms etc. on the root <svg>, which
             // SVG_ROOT_BLOCKED forbids as attributes). role / aria-* / tabindex /
             // autofocus let deck SVG take focus and pose as app widgets that the
             // keyboard handlers treat specially. No deck diagram needs them; paint
             // uses presentation attributes and refs use id, which stays.
-            // Both spellings, as for data-* above.
-            const chromeAttr = /^(?:class|role|tabindex|autofocus|aria-.*)$/;
-            if (chromeAttr.test(name) || chromeAttr.test((a.localName || "").toLowerCase())) { child.removeAttribute(a.name); continue; }
+            if (/^(?:class|role|tabindex|autofocus|aria-.*)$/.test(name)) { drop(); continue; }
             // Reserved host namespace (second layer; velaHostValue is the primary
             // control): the app's own `__vela` global names are never a diagram
             // reference, so an id there is dropped. Every other id stays, so
             // url(#id) / href="#id" references keep working.
-            if ((name === "id" || (a.localName || "").toLowerCase() === "id") && /^__vela/i.test(a.value)) { child.removeAttribute(a.name); continue; }
+            if (name === "id" && /^__vela/i.test(a.value)) { drop(); continue; }
             // src/srcset never appear on legitimate SVG elements (SVG uses href/
             // xlink:href), so they survive the SVG parse inert — but the sanitized
             // string is later parsed in an HTML context (dangerouslySetInnerHTML into a
             // <div>), where <image> is the HTML alias for <img> and src/srcset become a
             // zero-click external fetch on render. Strip them outright. (v12.62)
-            if (name === "src" || name === "srcset") { child.removeAttribute(a.name); continue; }
-            // SECURITY: href/xlink:href are ALLOWLIST after DOMParser normalization.
-            // Entities (&#x3a;, &#58;, &#115;) are already decoded by the parser; we strip
-            // ASCII control/whitespace (browsers ignore them inside a scheme — "java\tscript:"
-            // is "javascript:"), then check via fixed allowlists. Mixed-case is folded by
-            // toLowerCase(). Blocklist alone would let file:, blob:, chrome:, intent:, etc.
-            if (name === "href" || name === "xlink:href") {
-              const norm = a.value.replace(/[\u0000-\u0020]+/g, "");
-              const lower = norm.toLowerCase();
-              // <a href> = BUCKET B (click nav): http/https/mailto/tel only.
-              // Every OTHER href/xlink:href (image/feImage/use/tref/altGlyph/…) =
-              // BUCKET A (auto-fetched on render): same-document #fragment ONLY — no
-              // external, no data:, no blob:. Vela decks load nothing external. Closes
-              // <feImage href> (Roundcube-class) + external <image href> zero-click
-              // beacons the old http/https allowance left open on non-anchors. (v12.59)
-              if (name === "href" && tag === "a") {
-                const m = norm.match(/^([a-z][a-z0-9+\-.]*):/i);
-                if (m && !["http", "https", "mailto", "tel"].includes(m[1].toLowerCase())) { child.removeAttribute(a.name); continue; }
-              } else if (!lower.startsWith("#")) {
-                child.removeAttribute(a.name); continue;
+            if (name === "src" || name === "srcset") { drop(); continue; }
+            // SECURITY: href, in no namespace or in the XLink namespace under ANY
+            // prefix, is an ALLOWLIST with ONE URL gate. Entities are already
+            // decoded by the parser.
+            //  - A same-document "#fragment" reference is kept on every element.
+            //    Leading control/whitespace (which a URL parser skips) is removed
+            //    so the emitted value is the one that was judged.
+            //  - <a href> = BUCKET B (click navigation): the canonical sanitizeUrl
+            //    gate, the same one block.link uses — explicit absolute scheme
+            //    from its allowlist, no backslash or schemeless-authority forms —
+            //    and its canonical result is what is written back (§3.1). There is
+            //    no second, weaker copy of that gate here (§0.4).
+            //  - Every OTHER href (image/feImage/tref/altGlyph/…) = BUCKET A
+            //    (auto-fetched on render): same-document #fragment ONLY — no
+            //    external, no data:, no blob:. Vela decks load nothing external.
+            //    An XLink href is held to this bar on <a> too. (v12.59, v13.95)
+            if (name === "href") {
+              const xlink = a.namespaceURI === XLINK_NS;
+              const ref = a.value.replace(/^[\u0000-\u0020]+/, "");
+              if (ref.startsWith("#")) {
+                if (ref !== a.value) a.value = ref;
+              } else if (tag === "a" && !xlink) {
+                const safe = sanitizeUrl(a.value);
+                if (!safe) { drop(); continue; }
+                if (safe !== a.value) a.value = safe;
+              } else { drop(); continue; }
+              if (xlink) {
+                // Re-emit under the standard prefix, with the standard binding in
+                // scope (ancestors were visited first, so any binding still in
+                // scope is the standard one). No document-chosen alias reaches
+                // the output, whatever prefix a serializer would pick on its own.
+                if (a.name !== "xlink:href") { const v = a.value; drop(); child.setAttributeNS(XLINK_NS, "xlink:href", v); }
+                if (child.lookupNamespaceURI("xlink") !== XLINK_NS) child.setAttributeNS(XMLNS_NS, "xmlns:xlink", XLINK_NS);
+                xlinkKept = true;
               }
+              continue;
             }
-            const val = a.value.trim().toLowerCase();
-            // Scheme check ignores ASCII whitespace/control chars (browsers strip tab/newline/CR inside URL schemes — "java\tscript:" === "javascript:")
-            const scheme = a.value.replace(/[\u0000-\u0020]+/g, "").toLowerCase();
-            if ((name === "href" || name === "xlink:href") && (scheme.startsWith("javascript:") || scheme.startsWith("data:") || scheme.startsWith("vbscript:"))) { child.removeAttribute(a.name); continue; }
-            if (name === "xlink:href" && !val.startsWith("#")) { child.removeAttribute(a.name); continue; }
             // BUCKET A — CSS / presentation references that auto-fetch on render:
             // style="…" plus paint/filter/mask/marker/clip-path/cursor attributes.
             // isSvgStyleSafe allows only url(#fragment); rejects external url(),
@@ -1140,15 +1284,15 @@ function sanitizeSvgMarkup(raw) {
             // sibling blocks and the branding layer. Strip it there. Inner
             // viewport-establishing elements keep it: <marker overflow="visible">
             // is the standard arrowhead idiom and cannot escape the root's clip.
-            if (tag === "svg" && SVG_ROOT_BLOCKED.has(name)) { child.removeAttribute(a.name); continue; }
+            if (tag === "svg" && SVG_ROOT_BLOCKED.has(name)) { drop(); continue; }
             // pointer-events is named in isSvgStyleSafe's UI-integrity denylist but
             // was reachable as a presentation attribute — the same asymmetry the
             // property allowlist exists to remove. It makes an interceptor that
             // paints nothing at all (fill="none"/opacity:0) still take clicks, so
             // it amplifies any relocation primitive. Strip it in both spellings.
-            if (name === "pointer-events") { child.removeAttribute(a.name); continue; }
+            if (name === "pointer-events") { drop(); continue; }
             const urlRefAttr = SVG_URL_REF_ATTRS.has(name) || CSS_PAINT_KEY.test(cssKeyStem(name));
-            if (urlRefAttr && !cssOk(a.value)) { child.removeAttribute(a.name); continue; }
+            if (urlRefAttr && !cssOk(a.value)) { drop(); continue; }
           }
           walk(child);
         }
@@ -1156,6 +1300,7 @@ function sanitizeSvgMarkup(raw) {
     };
     const root = doc.documentElement;
     walk(root);
+    if (!xlinkKept) for (const [el, decl] of xlinkDecls) el.removeAttributeNode(decl);
     // The sanitized markup is injected via dangerouslySetInnerHTML into an HTML
     // <div>. If the returned string is not SVG-scoped at the top level, the HTML
     // parser runs in HTML insertion mode, where <image> is the spec alias for <img>
@@ -1170,8 +1315,9 @@ function sanitizeSvgMarkup(raw) {
       ? top[0].outerHTML
       : root.outerHTML;
     // Defense in depth: reject the whole payload if an HTML re-parse would expose
-    // script/handlers the SVG parse hid (mutation-XSS backstop). (v13.19)
-    return outputIsClean(out) ? out : "";
+    // script/handlers the SVG parse hid (mutation-XSS backstop, v13.19), or if
+    // the XML view of the output does not hold the attribute invariant (v13.95).
+    return outputIsClean(out) && xmlViewIsClean(out) ? out : "";
   } catch (_) { return ""; }
 }
 

@@ -434,16 +434,51 @@ uiSuite("SVG Sanitizer (XSS)", [
            !has('<a href="chrome://settings"><text>x</text></a>', "chrome:") &&
            !has('<a href="intent://x"><text>x</text></a>', "intent:");
   }},
-  // Allowlisted schemes + fragment + relative must SURVIVE the allowlist (regression guard).
-  { name: "Allowlisted href schemes preserved (http/https/mailto/tel/#frag/relative)", fn: async () => {
+  // The link forms the canonical gate (sanitizeUrl) admits, plus a same-document
+  // fragment, must SURVIVE (regression guard). v13.95: the SVG anchor uses that
+  // one gate, so a form it rejects for block.link (no explicit scheme, tel:) is
+  // dropped here too — see the next test.
+  { name: "Allowlisted href forms preserved (http/https/mailto/#frag)", fn: async () => {
     const keptHref = (mk) => { const d = document.createElement("div"); d.innerHTML = sanitizeSvgMarkup(mk);
       const a = d.querySelector("a"); return a && a.getAttribute("href"); };
     return !!keptHref('<a href="https://example.com/x"><text>x</text></a>') &&
            !!keptHref('<a href="http://example.com/x"><text>x</text></a>') &&
            !!keptHref('<a href="mailto:a@b.c"><text>x</text></a>') &&
-           !!keptHref('<a href="tel:+15551234"><text>x</text></a>') &&
-           !!keptHref('<a href="#anchor"><text>x</text></a>') &&
-           !!keptHref('<a href="path/to/x.svg"><text>x</text></a>');
+           !!keptHref('<a href="#anchor"><text>x</text></a>');
+  }},
+  // v13.95 — the attribute pass decides on namespace + local name, by allowlist.
+  // These run in the real browser parser and serializer (the Node suite in
+  // tests/test_svg_mxss.cjs covers the same invariant under jsdom).
+  { name: "SVG anchor href agrees with the canonical link gate; no navigation attributes", fn: async () => {
+    const anchor = (mk) => new DOMParser().parseFromString(sanitizeSvgMarkup(mk), "image/svg+xml").querySelector("a");
+    const forms = ["https://example.com/a", "http://example.com", "mailto:a@b.c", "//example.com/x", "/\\example.com", "https:example.com", "path/to/x.svg", "tel:+15551234", "ftp://example.com/"];
+    const agree = forms.every((v) => { const a = anchor(`<a href="${v}"><text>x</text></a>`); return a && a.getAttribute("href") === (sanitizeUrl(v) || null); });
+    const nav = anchor('<a href="https://example.com/" ping="https://example.com/p" target="_top" download="x" rel="opener" referrerpolicy="unsafe-url" type="text/html"><text>x</text></a>');
+    return agree && !!nav && Array.from(nav.attributes).map((x) => x.name).join(",") === "href";
+  }},
+  { name: "SVG attributes: unknown names dropped, diagram vocabulary kept", fn: async () => {
+    const d = new DOMParser().parseFromString(sanitizeSvgMarkup('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9" contenteditable="true" foo="1"><defs><linearGradient id="g" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#f00"/></linearGradient><filter id="f"><feColorMatrix type="saturate" values="0.5"/></filter></defs><rect foo="1" draggable="true" x="1" y="1" width="5" height="5" fill="url(#g)" filter="url(#f)" stroke-width="2"/></svg>'), "image/svg+xml");
+    const names = (sel) => Array.from(d.querySelector(sel).attributes).map((x) => x.name).sort().join(",");
+    return names("svg") === "viewBox,xmlns" && names("rect") === "fill,filter,height,stroke-width,width,x,y" &&
+           names("linearGradient") === "gradientUnits,id" && names("feColorMatrix") === "type,values";
+  }},
+  { name: "SVG namespaces: prefix aliases and foreign vocabularies leave no trace in the XML view", fn: async () => {
+    const X = "http://www.w3.org/1999/xlink", S = "http://www.w3.org/2000/svg", E = "https://example.invalid/x";
+    const cases = [
+      `<svg xmlns="${S}" xmlns:x="${X}"><image x:href="${E}" width="1" height="1"/><rect/></svg>`,
+      `<svg xmlns="${S}" xmlns:x="${X}"><a x:href="${E}"><rect/></a></svg>`,
+      `<svg xmlns="${S}" xmlns:s="${S}"><rect s:style="fill:url(${E})" s:onload="void 0" s:filter="url(${E}#a)"/><s:image href="${E}"/></svg>`,
+      `<svg xmlns="${S}" xml:base="${E}/" xmlns:ev="http://www.w3.org/2001/xml-events"><rect ev:event="click"/></svg>`,
+    ];
+    const clean = cases.every((mk) => {
+      const out = sanitizeSvgMarkup(mk);
+      if (!/<rect/.test(out) || /example\.invalid/.test(out)) return false;
+      return Array.from(new DOMParser().parseFromString(out, "image/svg+xml").querySelectorAll("*")).every((el) =>
+        !el.prefix && el.namespaceURI === S && Array.from(el.attributes).every((a) => a.namespaceURI === null || a.name === "xmlns"));
+    });
+    const ref = sanitizeSvgMarkup(`<svg xmlns="${S}" xmlns:x="${X}"><defs><path id="p" d="M0 0h9"/></defs><text><textPath x:href="#p">t</textPath></text></svg>`);
+    const tp = new DOMParser().parseFromString(ref, "image/svg+xml").querySelector("textPath");
+    return clean && !!tp && tp.getAttributeNS(X, "href") === "#p" && /xlink:href="#p"/.test(ref) && !/x:href/.test(ref);
   }},
 ]);
 
