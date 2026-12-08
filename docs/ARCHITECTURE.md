@@ -63,7 +63,7 @@ imports → icons → blocks → canvas → reducer → engine → slides → li
 
 | Part | Lines | What it owns |
 |---|---|---|
-| `part-imports.jsx` | ~1,940 | Constants (FONT, SIZES, COLORS), deck sanitization (incl. the deck-level `session` end time), session pace math (`computeSessionPace`), import/export helpers, storage API, Levenshtein matching, startup patch system |
+| `part-imports.jsx` | ~3,500 | Constants (FONT, SIZES, COLORS), deck sanitization (incl. shared list-element and branding sanitizers, the deck-level `session` end time), session pace math (`computeSessionPace`), import/export helpers, storage API, Levenshtein matching, startup patch system |
 | `part-icons.jsx` | ~290 | `getIcon()` resolver with 270+ Lucide icon mappings, aliases, emoji fallback |
 | `part-blocks.jsx` | ~1,520 | Every block renderer: heading, text, bullets, flow, grid, metric, timeline, steps, table, callout, quote, SVG, badge, icon, icon-row, tag-group, progress, code, image, comparison, funnel, cycle, number-row, matrix, checklist, divider, spacer. Plus `EditableText`/`ItemChrome` for WYSIWYG. |
 | `part-branding.jsx` | ~50 | `BrandingOverlay` (accent bar, footer, slide number, logo) — split out of part-canvas.jsx |

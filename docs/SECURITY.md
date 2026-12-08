@@ -125,6 +125,9 @@ All imported deck JSON passes through `validateAndSanitizeDeck()` which enforces
 - Nested structures (grid cells, timeline entries) recursively sanitized, with a bounded recursion depth so a deeply self-nested structure is rejected rather than exhausting the stack or render tree
 - Numeric layout fields coerced to type and clamped to a fixed range at ingress; non-numeric or out-of-range values are dropped in favor of the renderer default
 - Style objects validated as plain objects (no arrays, no primitives)
+- Every slide, block, list-element and branding field held to its expected type, range and count; a value of the wrong type is dropped or converted to text
+- One shared sanitizer for block list elements and one for branding, used on import, storage reload and edit
+- Sanitizers are total (no exception on any JSON value) and run in linear time on malformed text; regression-tested in `tests/test_sanitizer_robustness.cjs`
 - SVG markup sanitized with the full pipeline above
 
 A **CI drift guard** (`tools/vela-dev/scripts/lint.py`, `check_deck_key_drift`) parses the same allowlists out of the source and fails the build when it finds a non-allowlisted key read. Its scope is bounded and stated here honestly rather than as universal coverage: it scans the two primary renderer part-files (`part-blocks.jsx`, `part-slides.jsx`) and matches `slide.`/`block.`/`rawBlock.` dotted reads, string-literal bracket reads (`slide["x"]`), and shallow destructuring. It does not resolve computed (`block[k]`) reads, aliased objects, or reads in the other consumers (PDF/PPTX exporters, engine). Within that scope the allowlist is the single source of truth, kept in sync with the code rather than a document that can silently drift.

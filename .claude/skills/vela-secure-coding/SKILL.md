@@ -99,6 +99,9 @@ All in `src/parts/part-imports.jsx` unless noted.
 | Image data URI | `sanitizeImageDataUri` (`SAFE_RASTER_DATA_IMAGE`, SVG re-encoded) | passing `data:` through |
 | New slide/block field | add it to `SAFE_SLIDE_KEYS` / `SAFE_BLOCK_KEYS` (+ `validate.py`, `block-schema.md`, compact/turbo maps) | reading a key that isn't allowlisted (CI lint fails) |
 | Numeric layout field | `clampDeckNumber` + `SLIDE_NUMERIC_BOUNDS` | trusting the number |
+| Block list elements (`items` / `quadrants`, nested `items`) | `sanitizeSubItems` with a rule from `SUBITEM_RULES` | a per-block-type element loop |
+| Branding (import, storage reload, `SET_BRANDING`) | `sanitizeBranding` | a separate branding clamp per path |
+| Object keys from a deck (ids, tokens, glossary, reload) | `withoutReservedKeys` / `isReservedObjectKey`; plain-object test `isPlainDeckObject` | a local `__proto__` check; a truthiness test for type |
 | PDF literal string / URI | `pdfStringEncode` (`part-pdf-extract.jsx`) | an inline escape |
 | PPTX / OOXML text | `pptxEsc` (`part-pptx.jsx`) | manual `&`/`<` replaces |
 | Markdown export text | `mdInline` / `mdCell` / `escGap` (`part-export-md.jsx`) | writing a deck field into `.md` raw |
@@ -211,6 +214,8 @@ commit if you want the full story.
 
 **Ingress / sanitizers (`part-imports.jsx`)**
 - New field → allowlist entry + type + length/range clamp + the right sanitizer.
+  The sanitizer must be total (no throw on any JSON value) and run in linear
+  time — `tests/test_sanitizer_robustness.cjs` pins both.
 - New nested shape → reached by `scrubSubObject`, breadth-sliced, depth-capped.
 - Re-sanitize on the **storage-reload** path too, not only on import
   (`resanitizeLoadedLanes` / `resanitizeLoadedBranding` /
@@ -279,7 +284,7 @@ the lint manually after every part-file edit.
 
 Extend an existing suite rather than duplicating one — `ls tests/test_*` is the
 live list; the security-relevant ones are the `test_css_exfil` / `test_svg_mxss`
-/ `test_deck_key_allowlist` / `test_markdown_export` / `test_fs_guard` /
+/ `test_sanitizer_robustness` / `test_deck_key_allowlist` / `test_markdown_export` / `test_fs_guard` /
 `test_data_image_uri` / `test_*_export` / `test_standalone_html` / `test_serve`
 / `test_desktop` / `test_release_build` families.
 
