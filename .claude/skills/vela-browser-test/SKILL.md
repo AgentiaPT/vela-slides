@@ -40,6 +40,10 @@ proof. This skill gives you the two layers needed to do that here.
 
 Loads the actual `validateAndSanitizeDeck` / `sanitizeSvgMarkup` / `sanitizeStyle` /
 `scrubColorFields` / `sanitizeUrl` from `src/parts/part-imports.jsx` into jsdom.
+It also exports `cssColor` / `cssGradient` / `cssUrl` / `sanitizeImageDataUri` and the
+`SAFE_BLOCK_KEYS` / `SAFE_SLIDE_KEYS` allowlists. The slice is found by stable anchors
+(`ANCHORS` in the script). If an anchor or an expected symbol is missing, the script
+names it and exits 2 — update `ANCHORS` / `EXPORTS`, do not bypass the gate.
 
 ```bash
 node .claude/skills/vela-browser-test/scripts/sanitizer-harness.cjs   # self-test

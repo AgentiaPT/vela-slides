@@ -176,6 +176,8 @@ Node.js dependencies are managed with strict supply chain protections:
 | Tiered bump cooldown | `.github/dependabot.yml: cooldown:` | 7d patch / 14d minor / 30d major before a bump is even proposed. Security fixes are exempt |
 | Lockfile integrity | `pnpm-lock.yaml` / `package-lock.json` with SHA-512 hashes | Pins exact versions + verifies content |
 | Actions pinned by SHA | `.github/workflows/*.yml` | A moved tag cannot change what CI executes; the `# vN` comment is the human-readable label |
+| Least-privilege workflow tokens | `.github/workflows/*.yml` | Workflows default to `contents: read`; write scopes (`pull-requests`, `pages`, `id-token`) are granted on the one job that needs them |
+| No persisted checkout credentials | `actions/checkout` with `persist-credentials: false` | Jobs that do not use the token through git do not leave it in `.git/config` for later steps |
 | Runtime binaries pinned | `vela-neutralino/checksums/*.sha256` | Per-binary SHA256 for the Neutralino runtime + client, verified after every `neu update` |
 | Pinned test requirements | `tests/requirements-test.txt` (exact `==`) | CI installs pip deps without a lockfile, so an open range would admit a same-day upload |
 
