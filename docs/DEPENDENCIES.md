@@ -74,21 +74,23 @@ Every Python module imported across all scripts. No third-party packages.
 
 ### Root `package.json` — devDependencies
 
-These are consumed at runtime via CDN (see §5), not bundled. The `package.json` exists for version tracking only.
+These are dev/test-only (offline render, Node test suites, Playwright). Nothing is bundled: the app loads its libraries from CDN at runtime at the versions pinned in §5, which can differ from these.
 
 | Package | Version | License | Purpose |
 |---------|---------|---------|---------|
 | `react` | ^18.3.1 | MIT | UI framework |
 | `react-dom` | ^18.3.1 | MIT | DOM rendering |
-| `lucide-react` | ^0.344.0 | ISC | 280+ SVG icons |
-| `@babel/standalone` | ^7.24.0 | MIT | In-browser JSX transpilation |
+| `lucide-react` | ^1.78.0 | ISC | SVG icons (runtime CDN pin: 0.344.0) |
+| `@babel/standalone` | ^7.29.8 | MIT | In-browser JSX transpilation |
+| `jsdom` | ^30.0.1 | MIT | DOM for Node test suites (`tests/*.cjs`) |
+| `playwright` | ^1.65.1 | Apache-2.0 | Browser automation for E2E tests and offline render |
 
 ### Channel `package.json` — `tools/vela-dev/channel/`
 
 | Package | Version | Type | License | Purpose |
 |---------|---------|------|---------|---------|
-| `@modelcontextprotocol/sdk` | ^1.25.0 | dependency | MIT | MCP server SDK |
-| `tsx` | ^4.0.0 | devDependency | MIT | TypeScript execution for Node.js |
+| `@modelcontextprotocol/sdk` | ^1.32.2 | dependency | MIT | MCP server SDK |
+| `tsx` | ^4.23.15 | devDependency | MIT | TypeScript execution for Node.js |
 
 Node built-in modules used by channel: `node:http`, `node:fs`, `node:path`
 
@@ -278,7 +280,7 @@ All build scripts use **only Python stdlib**. No external packages.
 | Layer | Count | External (non-stdlib) |
 |-------|-------|-----------------------|
 | Python packages | 0 | **None** |
-| npm packages (root) | 4 | react, react-dom, lucide-react, @babel/standalone |
+| npm packages (root) | 6 | react, react-dom, lucide-react, @babel/standalone, jsdom, playwright (dev/test only) |
 | npm packages (channel) | 2 | @modelcontextprotocol/sdk, tsx |
 | CDN JS libraries | 4 | html2canvas, Babel, React (esm.sh), lucide-react (esm.sh) |
 | CDN fonts | 3 families (8 TTFs) | Sora, DM Sans, Space Mono |
