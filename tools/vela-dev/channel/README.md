@@ -36,7 +36,7 @@ Because of that, the HTTP bridge **does not open a port unless you ask for it**:
   the query form: a token in a URL is more exposed (logs, `Referer`) than one in
   a header. Set `VELA_CHANNEL_TOKEN`, or let the server mint one per run and
   print it to your terminal. A minted token is written to stderr only, never to
-  the log file.
+  the log file (`.channel-cache/vela-channel.log`, gitignored).
 - **Host + Origin validated.** Non-loopback `Host` or `Origin` values are rejected
   with 403, which is what stops a website you happen to be visiting from driving
   the channel via DNS rebinding. No CORS grant is issued to a foreign origin.
