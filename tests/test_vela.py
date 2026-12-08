@@ -270,9 +270,10 @@ def test_security():
     else:
         fail("svg block sanitizeSvgMarkup routing", "svg block must use DOM-based sanitizer at import and render")
 
-    #    href is ALLOWLIST (http/https/mailto/tel + fragment/relative). Blocklist alone
-    #    would let file:/blob:/chrome:/intent: through after browser normalization.
-    if '["http", "https", "mailto", "tel"].includes(m[1].toLowerCase())' in all_jsx:
+    #    <a href> is ALLOWLIST through the canonical link gate (sanitizeUrl), plus a
+    #    same-document fragment. Blocklist alone would let file:/blob:/chrome:/intent:
+    #    through after browser normalization. (Behaviour: tests/test_svg_mxss.cjs.)
+    if 'const safe = sanitizeUrl(a.value);' in all_jsx and 'if (!safe) { drop(); continue; }' in all_jsx:
         ok("SVG href validation uses scheme allowlist (post-DOMParser)")
     else:
         fail("SVG href allowlist", "href scheme check must use an allowlist, not a blocklist")
@@ -463,7 +464,7 @@ def test_security():
         fail("SVG presentation-attr URL filter",
              "fill/filter/mask/marker/clip-path/cursor values must pass isSvgStyleSafe; style= must pass isSvgInlineStyleSafe")
     # (3) non-anchor href/xlink:href is #fragment-only; <a> keeps the scheme allowlist.
-    if 'name === "href" && tag === "a"' in all_jsx:
+    if 'if (ref.startsWith("#")) {' in all_jsx and '} else if (tag === "a" && !xlink) {' in all_jsx:
         ok("SVG href policy split: <a> click-nav allowlist vs #fragment-only auto-load refs")
     else:
         fail("SVG non-anchor href fragment-only",
@@ -653,7 +654,9 @@ def test_security():
         fail("guidelines control-char strip", "strip regex absent — prompt-injection scaffolding chars not removed")
 
     # 10. scheme check strips ASCII control/whitespace before matching (entity/whitespace bypass) (v12.44/45)
-    if 'replace(/[\\u0000-\\u0020]+/g, "").toLowerCase()' in all_jsx:
+    #     The fragment test skips leading control/whitespace as a URL parser does; every
+    #     other anchor value is parsed by sanitizeUrl, which rejects by parsed scheme.
+    if 'a.value.replace(/^[\\u0000-\\u0020]+/, "")' in all_jsx and 'const safe = sanitizeUrl(a.value);' in all_jsx:
         ok("SVG scheme check strips control/whitespace before scheme match")
     else:
         fail("SVG scheme normalization", "java\\tscript: / control-char bypass risk")

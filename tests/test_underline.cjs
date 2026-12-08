@@ -84,6 +84,7 @@ ${extractConst(importsSrc, "CSS_FETCH_SCHEME")}
 ${extractConst(importsSrc, "CSS_PAINT_KEY")}
 ${extractConst(importsSrc, "cssKeyStem")}
 ${extractConst(importsSrc, "SVG_ALLOWED_TAGS")}
+${extractConst(importsSrc, "SVG_ALLOWED_ATTRS")}
 ${extractConst(importsSrc, "SVG_URL_REF_ATTRS")}
 ${extractConst(importsSrc, "SVG_STYLE_PROPS")}
 ${extractConst(importsSrc, "SVG_VALUE_FNS")}
