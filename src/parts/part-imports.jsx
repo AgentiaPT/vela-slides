@@ -166,7 +166,7 @@ const velaClipboardReadSlides = async () => {
 
 const VELA_VERSION = "13.95";
 const VELA_CHANGELOG = [
-  { v: "13.95", d: ["Security (hardening, low): Deck SVG: attributes are now judged by namespace and local name against an explicit allowlist, so alternative spellings and unknown attributes are dropped.", "Deck SVG: links use the same link check as all other deck links and keep no extra navigation attributes.", "Regression tests added."] },
+  { v: "13.95", d: ["Security (hardening, low): Deck SVG: attributes are now judged by namespace and local name against an explicit allowlist, so alternative spellings and unknown attributes are dropped.", "Deck SVG: links follow the block-link rule (web and mail links, and links inside the same SVG); other link forms are dropped.", "Deck SVG: an external link opens in a new tab; link navigation attributes from the deck are not kept.", "Deck SVG: size and work limits keep the sanitizer time in proportion to the input; an SVG above the limits is dropped.", "Regression tests added."] },
   { v: "13.93", d: ["Security (hardening, low): Desktop: the agent gatekeeper no longer writes its startup secret to the extension log.", "Regression tests added."] },
   { v: "13.92", d: ["Dev: headless UI test battery parks the pointer outside the page, so newer headless browsers send no hover events to Present.", "Dev: a layout test accepts the alignment names that newer Chromium reports."] },
   { v: "13.91", d: ["Security (hardening, low): host-published state flags are now read by exact type through one shared helper, so page content cannot stand in for a host signal.", "Deck SVG: element ids in the app's reserved name space are dropped; other ids and their references stay.", "Regression tests added."] },
@@ -747,13 +747,17 @@ const SVG_URL_REF_ATTRS = new Set([
 // elements in SVG_ALLOWED_TAGS. Deliberately absent: every event handler,
 // class / role / aria-* / tabindex / data-* (app-chrome tie-ins),
 // pointer-events, src / srcset, all animation-timing attributes, and the
-// navigation attributes of <a> other than href. The VALUE gates (href,
+// navigation attributes of <a> other than href (the sanitizer itself writes a
+// constant target / rel on an external link; a deck value never survives), and
+// every element above the per-element attribute bound. The VALUE gates (href,
 // style, url-reference attributes, reserved ids, root-blocked attributes) still
 // run on the attributes this list admits — it is an additional gate, not a
 // replacement.
 const SVG_ALLOWED_ATTRS = new Set([
   // core / structure
   "id", "lang", "style", "href", "version", "baseprofile", "systemlanguage",
+  // conditional processing (<switch> branch choice; inert tokens, no fetch)
+  "requiredextensions", "requiredfeatures",
   "viewbox", "preserveaspectratio", "x", "y", "width", "height", "transform",
   "transform-origin",
   // shapes / paths
@@ -1074,6 +1078,32 @@ function sanitizeSvgMarkup(raw) {
     const XLINK_NS = "http://www.w3.org/1999/xlink";
     const XML_NS = "http://www.w3.org/XML/1998/namespace";
     const XMLNS_NS = "http://www.w3.org/2000/xmlns/";
+    // SECURITY (v13.95): WORK BOUNDS, so that sanitizing costs time in proportion
+    // to the input and one hostile string cannot hold the main thread. The svg
+    // block and the lane diagram are sliced by their callers; the data-URI image
+    // path (sanitizeImageDataUri) is not, so the bounds live here and hold for
+    // every caller. All three FAIL CLOSED (§3.3: a guard drops, it never skips).
+    // Sized against real content: the largest SVG in this repository has about
+    // 2,000 characters, 27 elements and 21 attributes on one element; these
+    // limits leave a wide margin for exported illustrations and logos.
+    //  - MAX_CHARS: longer markup is rejected before it is parsed;
+    //  - MAX_ELEMENTS: the walk stops and rejects the whole markup;
+    //  - MAX_ATTRS: an element with more attributes is dropped with its subtree
+    //    BEFORE any per-attribute work. Removal from a live attribute map costs
+    //    time in proportion to the size of the map, so without this bound the
+    //    attribute pass is quadratic in the attribute count of one element.
+    //    A copy of, or a loop over, a live attribute map has the same cost, so
+    //    the test is on `attributes.length`, before either. The output checks
+    //    below only see elements that passed it;
+    //  - MAX_NS_WORK: the XML parser does work for every element in proportion
+    //    to the namespace declarations in scope, before the walk sees a node.
+    //    Only the text can bound that: (declarations) x (tag starts), both
+    //    counted from the raw string, is an upper limit of that product.
+    //    Ordinary files have about ten declarations, or one per referencing
+    //    element, and stay far below the limit.
+    const MAX_CHARS = 1000000, MAX_ELEMENTS = 50000, MAX_ATTRS = 64, MAX_NS_WORK = 1000000;
+    if (raw.length > MAX_CHARS) return "";
+    if ((raw.split("xmlns").length - 1) * (raw.split("<").length - 1) > MAX_NS_WORK) return "";
 
     // (Nested, like the output checks below, so the sanitizer stays self-contained.)
     // The decision on ONE attribute of a deck SVG element, taken on its namespace
@@ -1081,8 +1111,14 @@ function sanitizeSvgMarkup(raw) {
     // sanitizeSvgMarkup so the two cannot drift. Returns the lower-cased local name
     // under which the value gates must judge the attribute ("href" for an XLink
     // href too), or "" when the attribute must be dropped, or "ns" for a permitted
-    // namespace attribute that carries no value to gate.
-    //  - no namespace: the name must be in SVG_ALLOWED_ATTRS;
+    // namespace attribute that carries no value to gate, or "nav" for one of the
+    // two navigation constants of <a>.
+    //  - no namespace: the name must be in SVG_ALLOWED_ATTRS. The one exception
+    //    is <a target="_blank"> / <a rel="noopener noreferrer">, with exactly
+    //    these values: the walk writes them on an external link so a click
+    //    opens a new tab instead of replacing the app page. The walk removes
+    //    every deck-supplied target / rel first, so only its own constants can
+    //    be in the output, and the output check accepts nothing else;
     //  - XLink: only href — an XLink href is a real reference whatever prefix the
     //    document bound to that namespace;
     //  - xml: only space / lang (never base, which re-aims relative references);
@@ -1093,6 +1129,7 @@ function sanitizeSvgMarkup(raw) {
     function svgAttrKind(a, tag) {
       const ns = a.namespaceURI, local = a.localName || "", name = local.toLowerCase();
       if (ns === null) {
+        if (tag === "a" && ((local === "target" && a.value === "_blank") || (local === "rel" && a.value === "noopener noreferrer"))) return "nav";
         if (!SVG_ALLOWED_ATTRS.has(name) && !(name === "type" && tag.startsWith("fe"))) return "";
         return name;
       }
@@ -1139,7 +1176,7 @@ function sanitizeSvgMarkup(raw) {
         const tag = (el.localName || "").toLowerCase();
         for (const a of el.attributes) {
           const kind = svgAttrKind(a, tag);
-          if (!kind || kind.startsWith("on")) return false;
+          if (!kind) return false;
           if (a.namespaceURI === XLINK_NS && (a.name !== "xlink:href" || !a.value.startsWith("#"))) return false;
         }
       }
@@ -1152,6 +1189,7 @@ function sanitizeSvgMarkup(raw) {
     // the declaration is dropped when nothing uses it.
     const xlinkDecls = [];
     let xlinkKept = false;
+    let elements = 0;
     const walk = (node) => {
       const children = Array.from(node.childNodes);
       for (const child of children) {
@@ -1161,6 +1199,8 @@ function sanitizeSvgMarkup(raw) {
         // serialized string is re-parsed as HTML by dangerouslySetInnerHTML (mutation XSS).
         if (child.nodeType !== 1 && child.nodeType !== 3) { child.remove(); continue; }
         if (child.nodeType === 1) {
+          // Work bound (see MAX_ELEMENTS): reject the whole markup, caught below.
+          if (++elements > MAX_ELEMENTS) throw new Error("svg: too many elements");
           const tag = child.localName.toLowerCase();
           // SECURITY (v12.54): allowlist — anything not explicitly known-safe is removed.
           // Replaces the previous SVG_BLOCKED_TAGS blocklist (inherently incomplete).
@@ -1180,12 +1220,18 @@ function sanitizeSvgMarkup(raw) {
           // views must not differ, and no deck diagram needs a prefix on an
           // SVG element, so drop it with its subtree. (v13.95)
           if (child.prefix) { child.remove(); continue; }
+          // Work bound (see MAX_ATTRS): no diagram element needs this many
+          // attributes. Drop the element before the attribute pass looks at it.
+          if (child.attributes.length > MAX_ATTRS) { child.remove(); continue; }
           // <style> is not in SVG_ALLOWED_TAGS (removed at the allowlist check
           // above) — an inline stylesheet is document-global, not SVG-scoped, so
           // it is dropped outright rather than filtered. isSvgStyleSafe still runs
           // on the inline style="" attribute and url-ref attrs (element-local reach)
           // in the attribute pass below.
           const attrs = Array.from(child.attributes);
+          // Set by the href gate below, used after the loop: the kept XLink href
+          // (at most one per element), and whether <a> kept an external link.
+          let xlinkRef = null, external = false;
           for (const a of attrs) {
             const drop = () => child.removeAttributeNode(a);
             // SECURITY (v13.95): one decision per attribute, on namespace + LOCAL
@@ -1196,6 +1242,9 @@ function sanitizeSvgMarkup(raw) {
             const name = svgAttrKind(a, tag);
             if (!name) { drop(); continue; }
             if (name === "ns") { if (a.name === "xmlns:xlink") xlinkDecls.push([child, a]); continue; }
+            // A deck-supplied target / rel never survives, whatever its value. The
+            // constants are written after the loop, for an external link only.
+            if (name === "nav") { drop(); continue; }
             // The checks from here to the href gate name attributes the allowlist
             // already excludes. They stay as a second layer (§0.2: a denylist only
             // on top of an allowlist) so that a later addition to
@@ -1247,16 +1296,9 @@ function sanitizeSvgMarkup(raw) {
                 const safe = sanitizeUrl(a.value);
                 if (!safe) { drop(); continue; }
                 if (safe !== a.value) a.value = safe;
+                external = true;
               } else { drop(); continue; }
-              if (xlink) {
-                // Re-emit under the standard prefix, with the standard binding in
-                // scope (ancestors were visited first, so any binding still in
-                // scope is the standard one). No document-chosen alias reaches
-                // the output, whatever prefix a serializer would pick on its own.
-                if (a.name !== "xlink:href") { const v = a.value; drop(); child.setAttributeNS(XLINK_NS, "xlink:href", v); }
-                if (child.lookupNamespaceURI("xlink") !== XLINK_NS) child.setAttributeNS(XMLNS_NS, "xmlns:xlink", XLINK_NS);
-                xlinkKept = true;
-              }
+              if (xlink) xlinkRef = a;
               continue;
             }
             // BUCKET A — CSS / presentation references that auto-fetch on render:
@@ -1294,6 +1336,32 @@ function sanitizeSvgMarkup(raw) {
             const urlRefAttr = SVG_URL_REF_ATTRS.has(name) || CSS_PAINT_KEY.test(cssKeyStem(name));
             if (urlRefAttr && !cssOk(a.value)) { drop(); continue; }
           }
+          if (xlinkRef) {
+            // Re-emit under the standard prefix, with the standard binding in
+            // scope (ancestors were visited first, so any binding still in
+            // scope is the standard one). No document-chosen alias reaches
+            // the output, whatever prefix a serializer would pick on its own.
+            // A declaration added here is put where a parse of the output
+            // lists it — with the declarations, before the other attributes,
+            // after the default one — so the attribute order of the output is
+            // the order a second pass reads, and pass 2 returns pass 1.
+            // (The rebuild handles at most MAX_ATTRS attributes.)
+            const alias = xlinkRef.name !== "xlink:href", v = xlinkRef.value;
+            if (alias) child.removeAttributeNode(xlinkRef);
+            if (child.lookupNamespaceURI("xlink") !== XLINK_NS) {
+              const rest = Array.from(child.attributes);
+              for (let i = rest.length - 1; i >= 0; i--) child.removeAttributeNode(rest[i]);
+              for (const r of rest) if (r.name === "xmlns") child.setAttributeNodeNS(r);
+              child.setAttributeNS(XMLNS_NS, "xmlns:xlink", XLINK_NS);
+              for (const r of rest) if (r.name !== "xmlns") child.setAttributeNodeNS(r);
+            }
+            if (alias) child.setAttributeNS(XLINK_NS, "xlink:href", v);
+            xlinkKept = true;
+          }
+          // An external link opens in a new tab and gives the new page no handle
+          // on this one. Without the constant target, a click replaces the app
+          // page itself. These are our values, never the deck's (see "nav").
+          if (external) { child.setAttribute("target", "_blank"); child.setAttribute("rel", "noopener noreferrer"); }
           walk(child);
         }
       }

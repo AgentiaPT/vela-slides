@@ -449,12 +449,57 @@ uiSuite("SVG Sanitizer (XSS)", [
   // v13.95 — the attribute pass decides on namespace + local name, by allowlist.
   // These run in the real browser parser and serializer (the Node suite in
   // tests/test_svg_mxss.cjs covers the same invariant under jsdom).
-  { name: "SVG anchor href agrees with the canonical link gate; no navigation attributes", fn: async () => {
+  { name: "SVG anchor href agrees with the canonical link gate; navigation attributes are constants", fn: async () => {
     const anchor = (mk) => new DOMParser().parseFromString(sanitizeSvgMarkup(mk), "image/svg+xml").querySelector("a");
     const forms = ["https://example.com/a", "http://example.com", "mailto:a@b.c", "//example.com/x", "/\\example.com", "https:example.com", "path/to/x.svg", "tel:+15551234", "ftp://example.com/"];
     const agree = forms.every((v) => { const a = anchor(`<a href="${v}"><text>x</text></a>`); return a && a.getAttribute("href") === (sanitizeUrl(v) || null); });
     const nav = anchor('<a href="https://example.com/" ping="https://example.com/p" target="_top" download="x" rel="opener" referrerpolicy="unsafe-url" type="text/html"><text>x</text></a>');
-    return agree && !!nav && Array.from(nav.attributes).map((x) => x.name).join(",") === "href";
+    // A deck target / rel never survives. An external link gets the two constant
+    // values (a click opens a new tab, not the app page); other links get none.
+    const sig = (a) => !!a && Array.from(a.attributes).map((x) => `${x.name}=${x.value}`).join(" ");
+    const frag = anchor('<a href="#local" target="_blank" rel="noopener noreferrer"><text>x</text></a>');
+    const none = anchor('<a target="_blank" rel="noopener noreferrer"><text>x</text></a>');
+    return agree && sig(nav) === "href=https://example.com/ target=_blank rel=noopener noreferrer" &&
+           sig(frag) === "href=#local" && sig(none) === "";
+  }},
+  { name: "SVG conditional attributes kept: <switch> shows the same branch", fn: async () => {
+    const d = document.createElement("div");
+    d.style.cssText = "position:fixed;left:-9999px;top:0";
+    d.innerHTML = sanitizeSvgMarkup('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><switch><rect id="sw-a" requiredExtensions="urn:example:not-supported" width="10" height="10"/><rect id="sw-b" width="20" height="20"/></switch></svg>');
+    document.body.appendChild(d);
+    try {
+      const a = d.querySelector("#sw-a"), b = d.querySelector("#sw-b");
+      return !!a && !!b && a.getAttribute("requiredExtensions") === "urn:example:not-supported" &&
+             a.getBoundingClientRect().width === 0 && b.getBoundingClientRect().width === 20;
+    } finally { d.remove(); }
+  }},
+  { name: "SVG aliased XLink prefix: second sanitizer pass changes nothing", fn: async () => {
+    const X = "http://www.w3.org/1999/xlink", S = "http://www.w3.org/2000/svg";
+    return [
+      `<svg xmlns="${S}"><defs><path id="p" d="M0 0h9"/></defs><text><textPath startOffset="1" xmlns:q="${X}" q:href="#p">t</textPath></text></svg>`,
+      `<svg xmlns="${S}" xmlns:q="${X}" width="9" q:href="#p"><defs><path id="p" d="M0 0h9"/></defs><text><textPath q:href="#p" startOffset="1">t</textPath></text></svg>`,
+      `<defs><path id="p" d="M0 0h9"/></defs><text><textPath xmlns:q="${X}" q:href="  #p">t</textPath></text>`,
+      `<svg xmlns="${S}"><a href="https://example.com/" target="_top"><rect width="1" height="1"/></a></svg>`,
+    ].every((mk) => { const one = sanitizeSvgMarkup(mk); return /<(?:textPath|a) /.test(one) && !/q:href|xmlns:q/.test(one) && sanitizeSvgMarkup(one) === one; });
+  }},
+  { name: "SVG work bounds: over-bound element dropped, large input ends in time", fn: async () => {
+    const S = "http://www.w3.org/2000/svg";
+    const junk = (n) => `<svg xmlns="${S}"><g ${Array.from({ length: n }, (_, i) => `j${i}="x"`).join(" ")}><circle id="inside" r="1"/></g><rect width="1" height="1"/></svg>`;
+    const under = sanitizeSvgMarkup(junk(63)), over = sanitizeSvgMarkup(junk(65));
+    const t0 = performance.now();
+    const wide = sanitizeSvgMarkup(junk(30000));
+    const uri = sanitizeImageDataUri("data:image/svg+xml," + encodeURIComponent(junk(30000)));
+    const tooMany = sanitizeSvgMarkup(`<svg xmlns="${S}">${"<g/>".repeat(60000)}<rect/></svg>`);
+    const tooLong = sanitizeImageDataUri("data:image/svg+xml," + encodeURIComponent(`<svg xmlns="${S}"><text>${"a".repeat(1000001)}</text></svg>`));
+    // The parser cost grows with (elements) x (namespace declarations in scope).
+    const nsFlood = (n, per) => { let open = "", close = ""; for (let k = 0; k < n / per; k++) { open += "<g" + Array.from({ length: per }, (_, i) => ` xmlns:p${k * per + i}="urn:u${i}"`).join("") + ">"; close += "</g>"; } return `<svg xmlns="${S}">${open}${"<g/>".repeat(n)}${close}<rect/></svg>`; };
+    const ns = [sanitizeSvgMarkup(nsFlood(4000, 4000)), sanitizeSvgMarkup(nsFlood(4000, 60)), sanitizeImageDataUri("data:image/svg+xml," + encodeURIComponent(nsFlood(4000, 4000)))];
+    const ms = performance.now() - t0;
+    const refs = sanitizeSvgMarkup(`<svg xmlns="${S}"><defs><path id="p" d="M0 0h9"/></defs>${'<text><textPath xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#p">t</textPath></text>'.repeat(200)}</svg>`);
+    if (ns.join("") !== "" || (refs.match(/xlink:href="#p"/g) || []).length !== 200) return false;
+    return /id="inside"/.test(under) && !/inside|<g/.test(over) && /<rect/.test(over) &&
+           !/inside/.test(wide) && /<rect/.test(wide) && /rect/.test(decodeURIComponent(uri)) && !/inside/.test(decodeURIComponent(uri)) &&
+           tooMany === "" && tooLong === "" && ms < 3000;
   }},
   { name: "SVG attributes: unknown names dropped, diagram vocabulary kept", fn: async () => {
     const d = new DOMParser().parseFromString(sanitizeSvgMarkup('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9" contenteditable="true" foo="1"><defs><linearGradient id="g" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#f00"/></linearGradient><filter id="f"><feColorMatrix type="saturate" values="0.5"/></filter></defs><rect foo="1" draggable="true" x="1" y="1" width="5" height="5" fill="url(#g)" filter="url(#f)" stroke-width="2"/></svg>'), "image/svg+xml");

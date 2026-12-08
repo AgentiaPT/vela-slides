@@ -731,7 +731,8 @@ if (/href="#sym"/.test(keepImg)) {
 // allowlist, an `xlink:href` same-document reference, xml:space / xml:lang, and
 // the two standard namespace declarations; no handler name; every href either a
 // same-document reference or (on <a> only) a value the canonical link gate
-// returns unchanged.
+// returns unchanged; target / rel only on an <a> with such an external link, and
+// only with the two constant values the sanitizer writes.
 const NS = { svg: "http://www.w3.org/2000/svg", xlink: "http://www.w3.org/1999/xlink", xml: "http://www.w3.org/XML/1998/namespace", xmlns: "http://www.w3.org/2000/xmlns/" };
 const { SVG_ALLOWED_ATTRS, sanitizeUrl } = sandbox.module.exports;
 const parseXml = (s) => new dom.window.DOMParser().parseFromString(s, "image/svg+xml");
@@ -749,7 +750,10 @@ function xmlViewProblems(out) {
       const bad = () => problems.push(`${el.nodeName} ${a.name}="${a.value}"`);
       if (local.startsWith("on")) { bad(); continue; }
       if (a.namespaceURI === null) {
-        if (!SVG_ALLOWED_ATTRS.has(local) && !(local === "type" && tag.startsWith("fe"))) bad();
+        if (a.name === "target" || a.name === "rel") {
+          const href = el.getAttribute("href") || "#";
+          if (tag !== "a" || href.startsWith("#") || a.value !== (a.name === "target" ? "_blank" : "noopener noreferrer")) bad();
+        } else if (!SVG_ALLOWED_ATTRS.has(local) && !(local === "type" && tag.startsWith("fe"))) bad();
         else if (local === "href" && !a.value.startsWith("#") && !(tag === "a" && sanitizeUrl(a.value) === a.value)) bad();
       } else if (a.namespaceURI === NS.xlink) {
         if (a.name !== "xlink:href" || !a.value.startsWith("#")) bad();
@@ -837,8 +841,111 @@ function report(label, problems) {
   report("<a href> agrees with the canonical link gate on every form", problems);
 
   const nav = sanitizeSvgMarkup('<a href="https://example.com/" ping="https://example.com/p" target="_top" download="x" rel="opener" referrerpolicy="unsafe-url" hreflang="en" type="text/html" fill="red"><rect width="1" height="1"/></a>');
-  const navLeak = /\b(ping|target|download|rel|referrerpolicy|hreflang|type)=/.test(nav) || !/href="https:\/\/example\.com\/"/.test(nav) || !/fill="red"/.test(nav);
+  const navLeak = /\b(ping|download|referrerpolicy|hreflang|type)=/.test(nav) || !/href="https:\/\/example\.com\/"/.test(nav) || !/fill="red"/.test(nav);
   report("<a> keeps href + presentation attributes only", navLeak ? [nav] : xmlViewProblems(nav));
+
+  // target / rel: a deck value never survives. An external link gets the two
+  // constants (a click opens a new tab and does not replace the app page); a
+  // same-document link and an <a> with no kept link get neither.
+  const navAttrs = (mk) => { const a = parseXml(sanitizeSvgMarkup(mk)).querySelector("a"); return a ? Array.from(a.attributes).map((x) => `${x.name}=${x.value}`).join(" ") : "(no <a>)"; };
+  const CONST = "href=https://example.com/ target=_blank rel=noopener noreferrer";
+  const navCases = [
+    ['<a href="https://example.com/"><rect/></a>', CONST],
+    ['<a target="_top" rel="opener" href="https://example.com/"><rect/></a>', CONST],
+    ['<a target="_blank" rel="noopener noreferrer" href="https://example.com/"><rect/></a>', CONST],
+    ['<a TARGET="_blank" target="_self" REL="noopener noreferrer" href="https://example.com/"><rect/></a>', CONST],
+    ['<a href="#local" target="_blank" rel="noopener noreferrer"><rect/></a>', "href=#local"],
+    ['<a href="javascript:void 0" target="_blank" rel="noopener noreferrer"><rect/></a>', ""],
+    ['<a target="_blank" rel="noopener noreferrer"><rect/></a>', ""],
+  ];
+  const navProblems = [];
+  for (const [mk, want] of navCases) { const got = navAttrs(mk); if (got !== want) navProblems.push(`${mk} -> ${got}`); navProblems.push(...xmlViewProblems(sanitizeSvgMarkup(mk))); }
+  const g = sanitizeSvgMarkup('<g target="_blank" rel="noopener noreferrer"><rect/></g>');
+  if (/target|rel=/.test(g)) navProblems.push("target / rel kept on a non-anchor: " + g);
+  report("<a> target / rel: constants on an external link only, never a deck value", navProblems);
+
+  // A same-document reference with leading white space is written back trimmed
+  // (the emitted value is the value that was judged).
+  const trimmed = [
+    parseXml(sanitizeSvgMarkup('<a href=" &#9;&#10;#frag"><rect/></a>')).querySelector("a").getAttribute("href"),
+    parseXml(sanitizeSvgMarkup(`<svg xmlns="${NS.svg}" xmlns:xlink="${NS.xlink}"><defs><path id="p" d="M0 0h9"/></defs><text><textPath xlink:href="  #p">t</textPath></text></svg>`)).querySelector("textPath").getAttributeNS(NS.xlink, "href"),
+  ];
+  report("href fragment with leading white space is written back trimmed", trimmed.join("|") === "#frag|#p" ? [] : [JSON.stringify(trimmed)]);
+}
+
+// Conditional-processing attributes are inert and decide which <switch> branch
+// renders: they are kept verbatim so the branch choice does not change.
+{
+  const sw = `<svg xmlns="${NS.svg}"><switch><g requiredExtensions="urn:example:not-supported"><text>A</text></g><g requiredFeatures="http://www.w3.org/TR/SVG11/feature#Shape" systemLanguage="en"><text>B</text></g><g><text>C</text></g></switch></svg>`;
+  const gs = Array.from(parseXml(sanitizeSvgMarkup(sw)).querySelectorAll("switch > g")).map((x) => Array.from(x.attributes).map((a) => `${a.name}=${a.value}`).join(" "));
+  const want = ["requiredExtensions=urn:example:not-supported", "requiredFeatures=http://www.w3.org/TR/SVG11/feature#Shape systemLanguage=en", ""];
+  report("<switch> conditional attributes are kept (same branch choice)", JSON.stringify(gs) === JSON.stringify(want) ? xmlViewProblems(sanitizeSvgMarkup(sw)) : [JSON.stringify(gs)]);
+}
+
+// A PREFIXED SVG element is dropped with its subtree. jsdom's serializer does
+// not write the prefix, so the element name in the output proves nothing here:
+// assert on a marker INSIDE the subtree instead. (The browser UI suite in
+// part-uitest2.jsx checks the prefix itself with the real serializer.)
+{
+  const out = sanitizeSvgMarkup(`<svg xmlns="${NS.svg}" xmlns:s="${NS.svg}"><s:g><circle id="inside-prefixed" r="1"/></s:g><g><circle id="inside-plain" r="1"/></g></svg>`);
+  report("prefixed SVG element is dropped with its subtree", /inside-plain/.test(out) && !/inside-prefixed/.test(out) ? xmlViewProblems(out) : [out]);
+}
+
+// An aliased XLink prefix on an element with no binding in scope: the standard
+// declaration is written before the re-emitted attribute, and pass 2 = pass 1.
+{
+  const out = sanitizeSvgMarkup(`<svg xmlns="${NS.svg}"><defs><path id="p" d="M0 0h9"/></defs><text><textPath startOffset="1" xmlns:q="${NS.xlink}" q:href="#p">t</textPath></text></svg>`);
+  const problems = xmlViewProblems(out);
+  const d = out.indexOf("xmlns:xlink="), h = out.indexOf('xlink:href="#p"');
+  if (d < 0 || h < 0 || d > h) problems.push("declaration missing or after the attribute: " + out);
+  if (sanitizeSvgMarkup(out) !== out) problems.push("not idempotent: " + out + " => " + sanitizeSvgMarkup(out));
+  report("aliased XLink href: declaration first, second pass changes nothing", problems);
+}
+
+// Work bounds. Sanitizing must cost time in proportion to the input. An
+// element above the per-element attribute bound is dropped with its subtree
+// before any per-attribute work; markup above the size bounds is rejected.
+// The time budget is RELATIVE to a plain parse of the same input in this
+// process (jsdom's own parser is slow on wide elements, and CI machines differ),
+// so it catches a sanitizer that does much more work than one pass, not a slow
+// machine. The absolute time proof runs in the real browser (UI suite
+// "SVG work bounds" in part-uitest2.jsx).
+{
+  const junk = (n) => `<svg xmlns="${NS.svg}"><g ${Array.from({ length: n }, (_, i) => `j${i}="x"`).join(" ")}><circle id="inside" r="1"/></g><rect width="1" height="1"/></svg>`;
+  const problems = [];
+  const names = [...SVG_ALLOWED_ATTRS].filter((n) => !/^(?:id|style|href)$/.test(n)).slice(0, 63);
+  const atBound = sanitizeSvgMarkup(`<svg xmlns="${NS.svg}"><g ${names.map((n) => `${n}="1"`).join(" ")}><circle id="inside" r="1"/></g></svg>`);
+  const keptG = atBound ? parseXml(atBound).querySelector("g") : null;
+  if (!keptG || keptG.attributes.length !== 63 || !/id="inside"/.test(atBound)) problems.push("benign element with 63 attributes must be kept whole: " + atBound.slice(0, 120));
+  const over = sanitizeSvgMarkup(junk(65));
+  if (/id="inside"/.test(over) || /<g/.test(over) || !/<rect/.test(over)) problems.push("element over the attribute bound must be dropped with its subtree, sibling kept: " + over.slice(0, 160));
+  const timed = (label, markup) => {
+    let t = Date.now(); parseXml(markup); const parseMs = Date.now() - t;
+    t = Date.now(); const r = sanitizeSvgMarkup(markup); const ms = Date.now() - t;
+    if (ms > 10 * parseMs + 1000) problems.push(`${label}: ${ms} ms, a plain parse takes ${parseMs} ms`);
+    return r;
+  };
+  const big = timed("one element, 5,000 attributes", junk(5000));
+  if (/id="inside"/.test(big) || !/<rect/.test(big)) problems.push("5,000-attribute element not dropped");
+  const many = timed("60,000 elements", `<svg xmlns="${NS.svg}">${"<g/>".repeat(60000)}<rect/></svg>`);
+  if (many !== "") problems.push("markup above the element bound must be rejected whole");
+  const long = sanitizeSvgMarkup(`<svg xmlns="${NS.svg}"><text>${"a".repeat(1000001)}</text><rect/></svg>`);
+  if (long !== "") problems.push("markup above the length bound must be rejected");
+  const fits = timed("2,000 kept siblings", `<svg xmlns="${NS.svg}">${'<rect width="1" height="1" fill="#000"/>'.repeat(2000)}</svg>`);
+  if ((fits.match(/<rect/g) || []).length !== 2000) problems.push("2,000 benign siblings must all be kept");
+  // Namespace declarations: the parser cost grows with (elements) x
+  // (declarations in scope), so markup above that product is rejected from
+  // its text, before the parse. One declaration per referencing element (what
+  // a serializer writes for a fragment) is ordinary content and must be kept.
+  const nsFlood = (n, per) => { let open = "", close = ""; for (let k = 0; k < n / per; k++) { open += "<g" + Array.from({ length: per }, (_, i) => ` xmlns:p${k * per + i}="urn:u${i}"`).join("") + ">"; close += "</g>"; } return `<svg xmlns="${NS.svg}">${open}${"<g/>".repeat(n)}${close}<rect/></svg>`; };
+  for (const [n, per] of [[1500, 1500], [1500, 60], [1500, 1]]) if (sanitizeSvgMarkup(nsFlood(n, per)) !== "") problems.push(`namespace-declaration flood (${n} declarations, ${per} per element) must be rejected`);
+  const uses = sanitizeSvgMarkup(`<svg xmlns="${NS.svg}"><defs><path id="p" d="M0 0h9"/></defs>${`<text><textPath xmlns:xlink="${NS.xlink}" xlink:href="#p">t</textPath></text>`.repeat(200)}</svg>`);
+  if ((uses.match(/xlink:href="#p"/g) || []).length !== 200) problems.push("200 references with one declaration each must be kept");
+  const inkscape = sanitizeSvgMarkup(`<svg xmlns="${NS.svg}" xmlns:svg="${NS.svg}" xmlns:xlink="${NS.xlink}" xmlns:inkscape="urn:example:i" xmlns:sodipodi="urn:example:s" xmlns:dc="urn:example:dc" xmlns:cc="urn:example:cc" xmlns:rdf="urn:example:rdf">${'<rect width="1" height="1"/>'.repeat(5000)}</svg>`);
+  if ((inkscape.match(/<rect/g) || []).length !== 5000) problems.push("an editor export with several declarations and 5,000 elements must be kept");
+  report("work bounds: attribute bound, element bound, length bound, namespace bound, relative time budget", problems);
+}
+{
 }
 
 // Attribute ALLOWLIST: an attribute nobody listed is dropped; the vocabulary
@@ -849,7 +956,7 @@ function report(label, problems) {
   const kept = allEls(parseXml(junk)).flatMap((el) => Array.from(el.attributes).map((a) => a.name)).sort().join(",");
   report("unknown attributes are dropped (allowlist, not denylist)", kept === "height,viewBox,width,xmlns" ? [] : [kept]);
 
-  const good = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100" preserveAspectRatio="xMidYMid meet"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox" gradientTransform="rotate(45)" spreadMethod="pad"><stop offset="0" stop-color="#f00" stop-opacity="0.5"/></linearGradient><marker id="m" markerWidth="6" markerHeight="6" refX="3" refY="3" orient="auto" markerUnits="strokeWidth" overflow="visible"><path d="M0 0L6 3L0 6z"/></marker><filter id="f" x="-10%" y="-10%" width="120%" height="120%" filterUnits="objectBoundingBox"><feGaussianBlur in="SourceGraphic" stdDeviation="2" result="b"/><feColorMatrix type="matrix" values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 1 0"/><feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="1"/><feComponentTransfer><feFuncA type="linear" slope="0.5"/></feComponentTransfer></filter><clipPath id="c" clipPathUnits="userSpaceOnUse"><rect width="50" height="50"/></clipPath><pattern id="p" patternUnits="userSpaceOnUse" patternTransform="scale(2)" width="4" height="4"><circle cx="2" cy="2" r="1"/></pattern><mask id="k" maskUnits="userSpaceOnUse" maskContentUnits="userSpaceOnUse"><rect width="9" height="9" fill="#fff"/></mask></defs><g transform="translate(1 2)" opacity="0.9" style="fill:#123456"><rect x="1" y="1" rx="2" ry="2" width="8" height="8" fill="url(#g)" stroke="#000" stroke-width="1" stroke-dasharray="2 1" stroke-linecap="round" stroke-linejoin="round" filter="url(#f)" clip-path="url(#c)" mask="url(#k)" fill-rule="evenodd" vector-effect="non-scaling-stroke"/><line x1="0" y1="0" x2="9" y2="9" marker-end="url(#m)"/><polyline points="0,0 1,1"/><ellipse cx="5" cy="5" rx="3" ry="2" fill="url(#p)"/><text x="5" y="5" dx="1" dy="1" text-anchor="middle" dominant-baseline="middle" font-family="Inter, sans-serif" font-size="12" font-weight="600" font-style="italic" letter-spacing="1" textLength="20" lengthAdjust="spacing"><tspan fill="#f00">a</tspan></text><a href="https://example.com/"><circle cx="1" cy="1" r="1"/></a></g></svg>';
+  const good = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100" preserveAspectRatio="xMidYMid meet"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox" gradientTransform="rotate(45)" spreadMethod="pad"><stop offset="0" stop-color="#f00" stop-opacity="0.5"/></linearGradient><marker id="m" markerWidth="6" markerHeight="6" refX="3" refY="3" orient="auto" markerUnits="strokeWidth" overflow="visible"><path d="M0 0L6 3L0 6z"/></marker><filter id="f" x="-10%" y="-10%" width="120%" height="120%" filterUnits="objectBoundingBox"><feGaussianBlur in="SourceGraphic" stdDeviation="2" result="b"/><feColorMatrix type="matrix" values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 1 0"/><feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="1"/><feComponentTransfer><feFuncA type="linear" slope="0.5"/></feComponentTransfer></filter><clipPath id="c" clipPathUnits="userSpaceOnUse"><rect width="50" height="50"/></clipPath><pattern id="p" patternUnits="userSpaceOnUse" patternTransform="scale(2)" width="4" height="4"><circle cx="2" cy="2" r="1"/></pattern><mask id="k" maskUnits="userSpaceOnUse" maskContentUnits="userSpaceOnUse"><rect width="9" height="9" fill="#fff"/></mask></defs><g transform="translate(1 2)" opacity="0.9" style="fill:#123456"><rect x="1" y="1" rx="2" ry="2" width="8" height="8" fill="url(#g)" stroke="#000" stroke-width="1" stroke-dasharray="2 1" stroke-linecap="round" stroke-linejoin="round" filter="url(#f)" clip-path="url(#c)" mask="url(#k)" fill-rule="evenodd" vector-effect="non-scaling-stroke"/><line x1="0" y1="0" x2="9" y2="9" marker-end="url(#m)"/><polyline points="0,0 1,1"/><ellipse cx="5" cy="5" rx="3" ry="2" fill="url(#p)"/><text x="5" y="5" dx="1" dy="1" text-anchor="middle" dominant-baseline="middle" font-family="Inter, sans-serif" font-size="12" font-weight="600" font-style="italic" letter-spacing="1" textLength="20" lengthAdjust="spacing"><tspan fill="#f00">a</tspan></text><a href="https://example.com/" target="_blank" rel="noopener noreferrer"><circle cx="1" cy="1" r="1"/></a></g></svg>';
   const out = sanitizeSvgMarkup(good);
   const shape = (s) => allEls(parseXml(s)).map((el) => el.localName + ":" + Array.from(el.attributes).map((a) => a.name + "=" + a.value).sort().join("|")).join("\n");
   report("diagram vocabulary (geometry, paint, gradient, marker, filter, text, link) is kept verbatim", out && shape(out) === shape(good) ? xmlViewProblems(out) : ["attributes changed: " + out.slice(0, 300)]);

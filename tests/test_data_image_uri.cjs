@@ -35,6 +35,7 @@ const grabs = {
   scheme:   source.match(/const CSS_FETCH_SCHEME = .+;/),
   allowed:  source.match(/const SVG_ALLOWED_TAGS = new Set\(\[[\s\S]*?\]\);/),
   allowedAttrs: source.match(/const SVG_ALLOWED_ATTRS = new Set\(\[[\s\S]*?\]\);/),
+  sanitizeUrl: source.match(/function sanitizeUrl\(url[\s\S]*?\n\}/),
   refAttrs: source.match(/const SVG_URL_REF_ATTRS = new Set\(\[[\s\S]*?\]\);/),
   styleProps: source.match(/const SVG_STYLE_PROPS = new Set\(\[[\s\S]*?\]\);/),
   valueFns: source.match(/const SVG_VALUE_FNS = new Set\(\[[\s\S]*?\]\);/),
@@ -53,6 +54,7 @@ const grabs = {
 for (const [k, re] of Object.entries({
   scheme: /const CSS_FETCH_SCHEME = .+;/g, allowed: /const SVG_ALLOWED_TAGS = new Set\(\[[\s\S]*?\]\);/g,
   allowedAttrs: /const SVG_ALLOWED_ATTRS = new Set\(\[[\s\S]*?\]\);/g,
+  sanitizeUrl: /function sanitizeUrl\(url[\s\S]*?\n\}/g,
   refAttrs: /const SVG_URL_REF_ATTRS = new Set\(\[[\s\S]*?\]\);/g, styleProps: /const SVG_STYLE_PROPS = new Set\(\[[\s\S]*?\]\);/g, valueFns: /const SVG_VALUE_FNS = new Set\(\[[\s\S]*?\]\);/g,
   paintKey: /const CSS_PAINT_KEY = .+;/g, keyStem: /const cssKeyStem = .+;/g,
   isSafe: /function isSvgStyleSafe\(css\) \{[\s\S]*?\n\}/g, rootBlocked: /const SVG_ROOT_BLOCKED = new Set\(\[[\s\S]*?\]\);/g, isInlineSafe: /function isSvgInlineStyleSafe\(css[\s\S]*?\n\}/g,
@@ -78,6 +80,7 @@ const sandbox = {
   DOMParser: dom.window.DOMParser,
   document: dom.window.document,
   window: dom.window,
+  URL,
   console,
   atob: (b) => Buffer.from(b, "base64").toString("binary"),
   module: { exports: {} },
@@ -87,6 +90,7 @@ vm.runInContext(`
 ${grabs.scheme[0]}
 ${grabs.allowed[0]}
 ${grabs.allowedAttrs[0]}
+${grabs.sanitizeUrl[0]}
 ${grabs.refAttrs[0]}
 ${grabs.styleProps[0]}
 ${grabs.valueFns[0]}
@@ -177,6 +181,33 @@ const benign = "data:image/svg+xml," + encodeURIComponent(
   "<svg xmlns='http://www.w3.org/2000/svg'><rect x='1' y='1' width='8' height='8' fill='#3b82f6'/></svg>");
 const r6 = sanitizeImageDataUri(benign);
 check("benign svg survives", r6.startsWith("data:image/svg+xml,") && decoded(r6).includes("rect"));
+// v13.95: the SVG anchor gate calls sanitizeUrl. This positive control fails if
+// the harness lacks that dependency (the sanitizer would then return "" for
+// every anchor, and a negative assertion on an anchor would pass for the wrong
+// reason).
+const linked = sanitizeImageDataUri("data:image/svg+xml," + encodeURIComponent(
+  "<svg xmlns='http://www.w3.org/2000/svg'><a href='https://example.com/doc'><rect width='1' height='1'/></a></svg>"));
+check("svg with an allowed external link survives, link kept", decoded(linked).includes('href="https://example.com/doc"'));
+const jsLink = sanitizeImageDataUri("data:image/svg+xml," + encodeURIComponent(
+  "<svg xmlns='http://www.w3.org/2000/svg'><a href='javascript:void 0'><rect width='1' height='1'/></a></svg>"));
+check("svg with a script link: image kept, link dropped", decoded(jsLink).includes("<rect") && !/href/.test(decoded(jsLink)));
+
+// v13.95: work bounds hold on this path too (it has no caller-side slice). An
+// SVG above the bounds is dropped (fail closed); a large raster image is not
+// affected. (Time is measured in the real browser by the UI suite, not here:
+// jsdom's own parser is slow on wide elements.)
+{
+  const svgUri = (inner) => "data:image/svg+xml," + encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg'>${inner}<rect width='1' height='1'/></svg>`);
+  const wide = sanitizeImageDataUri(svgUri(`<g ${Array.from({ length: 2000 }, (_, i) => `j${i}='x'`).join(" ")}><circle id='inside' r='1'/></g>`));
+  const b64 = "data:image/svg+xml;base64," + Buffer.from(`<svg xmlns='http://www.w3.org/2000/svg'><text>${"a".repeat(1000001)}</text></svg>`).toString("base64");
+  const longB64 = sanitizeImageDataUri(b64);
+  const longPct = sanitizeImageDataUri(svgUri(`<text>${"a".repeat(1000001)}</text>`));
+  check("svg element above the attribute bound is dropped, rest of the image kept", decoded(wide).includes("<rect") && !decoded(wide).includes("inside"));
+  check("svg above the length bound is dropped (base64 form)", longB64 === "");
+  check("svg above the length bound is dropped (percent-encoded form)", longPct === "");
+  const bigPng = "data:image/png;base64," + "A".repeat(3 * 1024 * 1024);
+  check("a 3 MB raster data URI still passes unchanged", sanitizeImageDataUri(bigPng) === bigPng);
+}
 
 // v12.65: raster branch is END-ANCHORED. A value with a valid raster prefix but
 // trailing bytes (previously returned verbatim, then broke out of an unquoted CSS

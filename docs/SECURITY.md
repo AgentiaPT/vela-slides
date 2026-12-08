@@ -112,7 +112,8 @@ Both layers strip:
 - `xlink:href` pointing to external resources
 - CSS `url(javascript:...)` and `expression()` in style attributes
 - Any attribute that is not on the SVG attribute allowlist. Attributes are judged by namespace and local name, not by their prefixed spelling; foreign-namespace attributes, custom namespace bindings, and prefixed elements are dropped
-- `<a href>` values that the shared deck-link check rejects, and every other navigation attribute on `<a>`
+- `<a href>` values that the shared deck-link check rejects, and every other navigation attribute on `<a>` that the deck supplies. The sanitizer itself writes a fixed `target` / `rel` pair on an external link, so the link opens in a new tab with no handle on the app page
+- An element with more attributes than any diagram needs (dropped with its subtree), and any SVG above the size and element limits (dropped whole), so sanitizing time stays in proportion to the input
 
 ### Import Validation
 
