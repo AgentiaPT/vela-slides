@@ -164,8 +164,9 @@ const velaClipboardReadSlides = async () => {
   return [];
 };
 
-const VELA_VERSION = "13.95";
+const VELA_VERSION = "13.96";
 const VELA_CHANGELOG = [
+  { v: "13.96", d: ["Security (hardening, low): deck sanitizers now run in linear time on malformed text and no longer stop on unexpected value types.", "Deck import: slide, block, list-item and branding fields are held to their real type, range and count.", "One shared rule for list items, and one for branding on import, reload and edit.", "Deck text filter: no markup opener can stay in the output; a run of '<' directly before a letter is removed whole.", "Branding: a color is checked, never cut; footer text keeps the typed characters.", "Deck validator: a file that cannot be read gives a normal error; the error report is bounded; warnings never change the result.", "Regression tests added."] },
   { v: "13.95", d: ["Security (hardening, low): Deck SVG: attributes are now judged by namespace and local name against an explicit allowlist, so alternative spellings and unknown attributes are dropped.", "Deck SVG: links follow the block-link rule (web and mail links, and links inside the same SVG); other link forms are dropped.", "Deck SVG: an external link opens in a new tab; link navigation attributes from the deck are not kept.", "Deck SVG: size and work limits keep the sanitizer time in proportion to the input; an SVG above the limits is dropped.", "Regression tests added."] },
   { v: "13.93", d: ["Security (hardening, low): Desktop: the agent gatekeeper no longer writes its startup secret to the extension log.", "Regression tests added."] },
   { v: "13.92", d: ["Dev: headless UI test battery parks the pointer outside the page, so newer headless browsers send no hover events to Present.", "Dev: a layout test accepts the alignment names that newer Chromium reports."] },
@@ -561,13 +562,58 @@ function sanitizeString(val, maxLen = 500) {
   // Defense-in-depth: strip NULL bytes (sentinel safety for parseInline link
   // extraction), then strip HTML tags. A single pass of /<[^>]*>/ is incomplete:
   // it needs a closing '>', so an unclosed or regex-reconstructed '<script...'
-  // could survive. We repeat the tag strip to a fixpoint, then drop any residual
-  // tag-opening '<' (one followed by a letter, '!' or '/'). A bare '<' used as
-  // math (e.g. 'a < b') is preserved. Truncate last.
+  // could survive. We strip tags to a fixpoint, then drop each residual
+  // tag-opening RUN of '<' (a run that ends at a letter, '!' or '/'). A bare '<'
+  // used as math (e.g. 'a < b') is preserved. Truncate last.
+  // INVARIANT: the output never matches /<[a-zA-Z!\/]/.
+  //
+  // LINEAR TIME (v13.96): the strip runs only on the part up to the LAST '>'.
+  // There each '<' has a '>' after it, so each match attempt succeeds and the
+  // scan never restarts over a long unclosed run. No match can start after the
+  // last '>', so the tail is copied as is. The first pass removes every '<' of
+  // the head, so the "repeat until stable" loop ends after one more linear pass
+  // that finds no match; it stays so that the fixpoint is explicit in the code.
+  // The loop must run on the HEAD only: on the whole string its last pass scans
+  // the unclosed tail once for each '<' in it (quadratic on hostile input).
   let out = val.replace(/\u0000/g, "");
-  let prev;
-  do { prev = out; out = out.replace(/<[^>]*>/g, ""); } while (out !== prev);
-  return out.replace(/<(?=[a-zA-Z!/])/g, "").slice(0, maxLen);
+  const lastGt = out.lastIndexOf(">");
+  if (lastGt !== -1) {
+    let head = out.slice(0, lastGt + 1);
+    let prev;
+    do { prev = head; head = head.replace(/<[^>]*>/g, ""); } while (head !== prev);
+    out = head + out.slice(lastGt + 1);
+  }
+  // The opener strip takes the whole RUN: with one '<' only, the '<' before it
+  // becomes the new opener. /<+/g has no condition after the run, so it does
+  // not backtrack (linear); the callback reads one character.
+  return out.replace(/<+/g, (run, at, str) => (/[a-zA-Z!/]/.test(str.charAt(at + run.length)) ? "" : run)).slice(0, maxLen);
+}
+
+// TOTAL text coercion for an untrusted deck value. Never throws and never calls
+// a method of the value: a JSON object can carry its own `toString` / `valueOf`
+// key, and String(v) or a template literal on it throws a TypeError in the
+// middle of the sanitizer. Type-check first, coerce never (secure-coding §3.2):
+// string -> as is; finite number / boolean -> its text (same as String(v));
+// all other types (null, object, array, function, symbol, bigint, NaN,
+// Infinity) -> "". Use this in place of String(v) on each deck value.
+function deckText(v) {
+  if (typeof v === "string") return v;
+  if (typeof v === "number") return Number.isFinite(v) ? String(v) : "";
+  if (typeof v === "boolean") return v ? "true" : "false";
+  return "";
+}
+// A plain JSON object (not null, not an array).
+const isPlainDeckObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+// ONE reserved-name guard for deck-supplied KEYS and for deck strings that our
+// code uses as a key of a plain object (ids, keyword tokens). Such a name reads
+// an inherited member (a function) instead of "missing", and an own `__proto__`
+// key changes the prototype of a later copy. `prototype` is added for symmetry.
+const isReservedObjectKey = (k) => k === "prototype" || k in Object.prototype;
+// Shallow copy of a deck object without reserved own keys.
+function withoutReservedKeys(obj) {
+  const out = {};
+  for (const k of Object.keys(obj)) if (!isReservedObjectKey(k)) out[k] = obj[k];
+  return out;
 }
 
 // deckTitle is re-assigned raw (not run through sanitizeString) at a handful of
@@ -578,7 +624,7 @@ function sanitizeString(val, maxLen = 500) {
 // still ride into state/storage. Small robustness coercion: always a string,
 // capped to a sane title length. (v13.26, F-12)
 function sanitizeDeckTitle(t) {
-  return String(t == null ? "" : t).slice(0, 200) || "Untitled";
+  return deckText(t).slice(0, 200) || "Untitled";
 }
 
 // Deck-level presentation session { start, end } (epoch ms). Numbers only: the
@@ -948,6 +994,51 @@ const SVG_ROOT_BLOCKED = new Set(["transform", "transform-origin", "transform-bo
 // payloads slipped through child node types (CDATA/comment/PI), see v12.52.
 function isSvgStyleSafe(css) {
   if (typeof css !== "string" || css.length > 5000) return false;
+  // LINEAR-TIME scanners (v13.96). Each one gives the same result as the regex
+  // it replaced; the regex form restarted its scan at each character of a long
+  // run, so the work grew with the square of the run length. They are nested
+  // here so that this function stays self-contained.
+  // tests/test_sanitizer_robustness.cjs compares old and new on random input.
+  //
+  // fnCalls: each `name(` in the CSS, in source order. `name` starts at the
+  // first letter of a [\w-] run and ends at the end of the run; `quoted` is true
+  // when a quote follows the paren. Same matches as
+  //   /[a-z][\w-]*(?=\s*\()/gi      (all names)
+  //   /[a-z][\w-]*\s*\(\s*['"]/gi   (names where quoted is true)
+  // One regex match for each whole run, so each character is read a fixed
+  // number of times.
+  const cssFunctionCalls = () => {
+    const calls = [];
+    const run = /[\w-]+/g;
+    const tail = /\s*\(\s*(['"])?/y;
+    let m;
+    while ((m = run.exec(css))) {
+      const name = m[0].replace(/^[^a-zA-Z]+/, "");
+      if (!name) continue;
+      tail.lastIndex = run.lastIndex;
+      const t = tail.exec(css);
+      if (t) calls.push({ name, quoted: !!t[1] });
+    }
+    return calls;
+  };
+  // Same result as /\b[\d.]+(?:vw|vh|...|cqb)\b/i.test(css). For each whole
+  // [\d.] run that a unit follows, the old regex needed a word boundary
+  // somewhere in the run: at its start, or between a digit and a dot.
+  const cssHasViewportUnit = () => {
+    const run = /[\d.]+/g;
+    const unit = /(?:vw|vh|vmin|vmax|vi|vb|dvw|dvh|dvi|dvb|svw|svh|lvw|lvh|cqw|cqh|cqi|cqb)\b/iy;
+    let m;
+    while ((m = run.exec(css))) {
+      unit.lastIndex = run.lastIndex;
+      if (!unit.test(css)) continue;
+      const r = m[0];
+      const hasDot = r.indexOf(".") !== -1;
+      if (hasDot && /\d/.test(r)) return true;
+      const prevIsWord = m.index > 0 && /\w/.test(css[m.index - 1]);
+      if (prevIsWord === hasDot) return true;
+    }
+    return false;
+  };
   if (css.indexOf("\\") !== -1) return false;
   if (css.indexOf("<") !== -1) return false;
   if (css.indexOf("]]>") !== -1) return false;
@@ -1013,8 +1104,8 @@ function isSvgStyleSafe(css) {
   // and is already validated to be a #fragment above. Function-name-agnostic, so
   // functions that don't exist yet cannot reopen this. Closes the residual
   // image-set() bypass of the v12.53 url() exfil fix.
-  const fnStr = css.match(/[a-z][\w-]*\s*\(\s*['"]/gi);
-  if (fnStr && fnStr.some((m) => !/^url\s*\(/i.test(m))) return false;
+  const fnCalls = cssFunctionCalls();
+  if (fnCalls.some((f) => f.quoted && f.name.toLowerCase() !== "url")) return false;
   // Function ALLOWLIST (see SVG_VALUE_FNS). The rules above reject the ways a URL
   // can be SPELLED; this rejects the functions that can DEREFERENCE one. Without
   // it a relative reference — no scheme, no //, no quote, no url() token — is
@@ -1022,8 +1113,7 @@ function isSvgStyleSafe(css) {
   // being fetched. Two independent gates instead of one, so neither has to be
   // perfect. Escapes and comments are already rejected, so a function token cannot
   // be obfuscated past this scan.
-  const fnNames = css.match(/[a-z][\w-]*(?=\s*\()/gi);
-  if (fnNames && fnNames.some((n) => !SVG_VALUE_FNS.has(n.toLowerCase()))) return false;
+  if (fnCalls.some((f) => !SVG_VALUE_FNS.has(f.name.toLowerCase()))) return false;
   // UI-integrity: reject CSS layout/positioning properties. SVG paint via inline
   // style is fine (fill/stroke/opacity/stroke-width/…), but position/inset/z-index/
   // pointer-events let a deck element ESCAPE its container and overlay, hide, or
@@ -1035,7 +1125,7 @@ function isSvgStyleSafe(css) {
   if (/(?:^|[;{}\s])(?:position|top|left|right|bottom|inset(?:-block|-inline)?(?:-start|-end)?|z-index|pointer-events)\s*:/i.test(css)) return false;
   // Viewport-relative sizing is itself an overlay primitive (a 100vw×100vh element);
   // legit SVG paint never needs it.
-  if (/\b[\d.]+(?:vw|vh|vmin|vmax|vi|vb|dvw|dvh|dvi|dvb|svw|svh|lvw|lvh|cqw|cqh|cqi|cqb)\b/i.test(css)) return false;
+  if (cssHasViewportUnit()) return false;
   return true;
 }
 
@@ -1698,7 +1788,7 @@ function scrubSubObject(obj, depth = 0) {
 // one unvalidated caller must not become a zero-click beacon. data: is unaffected
 // (CSS_FETCH_SCHEME lists only schemes that reach the network). (v13.46)
 function cssUrl(u) {
-  const s = String(u == null ? "" : u);
+  const s = deckText(u);
   if (CSS_FETCH_SCHEME.test(s)) return 'url("")';
   return 'url("' + s.replace(/[\\"]/g, "\\$&").replace(/[\n\r\f]/g, "") + '")';
 }
@@ -1825,6 +1915,8 @@ const SLIDE_NUMERIC_BOUNDS = {
   contentFlex: [0.1, 20, false],
   imageFlex: [0.1, 20, false],
 };
+// Slide keyword scalars (layout, align, verticalAlign): a short lower-case token.
+const SLIDE_KEYWORD_OK = /^[a-z][a-z0-9-]{0,31}$/;
 function clampDeckNumber(v, min, max, isInt) {
   const n = typeof v === "number" ? v
     : (typeof v === "string" && v.trim() !== "" ? Number(v) : NaN);
@@ -1837,6 +1929,134 @@ function clampDeckNumber(v, min, max, isInt) {
 // deeply self-nested structure is never authored content — it is a cheap way to
 // blow the stack (or the render tree) at load. Blocks deeper than this are dropped.
 const MAX_BLOCK_DEPTH = 4;
+// Block keys that hold an array. `headers` / `rows` are table-only: no other
+// renderer reads them, so on other types they are deleted (they would keep raw
+// nested content that no branch cleans).
+const BLOCK_ARRAY_KEYS = new Set(["items", "quadrants", "headers", "rows"]);
+// Block text keys -> length limit. String or finite number in, sanitized text out.
+// A limit is never lower than the limit before v13.96: the editor writes these
+// values and the next reload sanitizes them again, so a lower limit would cut
+// user text. The first two rows had these limits before; the last two rows had
+// none and get a generous one.
+const BLOCK_TEXT_LIMITS = new Map([
+  ["text", 2000], ["content", 2000], ["label", 200], ["caption", 500], ["author", 200], ["value", 100], ["title", 500],
+  ["loopLabel", 200], ["alt", 500], ["centerLabel", 200], ["centerSub", 200], ["annotation", 500],
+  ["gateLabel", 2000], ["dividerLabel", 2000], ["leftLabel", 2000], ["rightLabel", 2000],
+  ["xLeft", 2000], ["xRight", 2000], ["yTop", 2000], ["yBottom", 2000],
+]);
+// Block keys that the renderers read with string methods, compare with fixed
+// keywords, or use as a key of a size table: a short string token. No enum copy
+// here (it could drift from the renderers): type + length + reserved-name rule.
+// The SIZE keys can also be a number.
+const BLOCK_TOKEN_MAX = 64;
+const BLOCK_STRING_TOKEN_KEYS = new Set(["lang", "name", "icon", "gateIcon", "leftIcon", "rightIcon", "iconShape", "align", "fit", "direction", "connectorStyle", "loopStyle", "variant"]);
+const BLOCK_SIZE_TOKEN_KEYS = new Set(["size", "weight", "titleSize", "textSize", "labelSize", "sublabelSize", "captionSize"]);
+// Block keys that are a string or nothing; each has its own gate in sanitizeBlock.
+const BLOCK_STRING_KEYS = new Set(["link", "src", "markup"]);
+
+// ━━━ Block sub-items (elements of `items` / `quadrants`, and their nested `items`) ━━━
+// ONE sanitizer for all block types. Before v13.96 each type had its own branch
+// and each branch cleaned some fields only; a type with no branch kept its
+// sub-items raw. Rules for one element object (sanitizeSubItem):
+//   - reserved own keys (isReservedObjectKey) are dropped;
+//   - `items`  : array only, recursive, at most MAX_BLOCK_DEPTH levels;
+//   - `style`  : sanitizeStyle;   `link` / `href` : sanitizeUrl (string only);
+//   - `icon`   : short string;    `blocks` : grid cells only (set by the caller);
+//   - text keys (SUBITEM_TEXT_KEYS and the keys of the rule `limits`): string
+//                or finite number -> sanitizeString with the limit; a boolean
+//                is dropped;
+//   - other    : string (sanitizeString, capped), finite number, boolean, null.
+//                Objects and arrays are deleted.
+// Rules for the array (sanitizeSubItems), from the per-type `rule`:
+//   max      - count cap. Real decks use 2-12 elements (bullets up to about 20);
+//              the caps are the limits that the type branches had before, and
+//              SUBITEM_MAX_COUNT for a list that had no cap before.
+//   str      - a string element is kept as sanitized text with this limit
+//   fill     - a wrong-type element is replaced by this safe empty element
+//              (position matters: grid cells, quadrants, points); without
+//              `fill` it is dropped
+//   needText - an object element must have a non-empty string `text`
+//   only     - keep these keys only
+//   limits   - text limits of the type (the limits that its branch had
+//              before); a string with no limit here gets SUBITEM_MAX_STRING
+//   value    - "text": value -> text; "percent": number -> 0..100
+//   points   - rule for the nested `items` (default: SUBITEM_DEFAULT_RULE)
+// No cap or limit is lower than before v13.96 (a reload must not cut content
+// that the editor wrote): a key or list with no limit before gets a generous one.
+// The `_` / `--` key drops and the color / paint / layout scrub stay in
+// scrubSubObject, which sanitizeBlock runs on the result.
+const SUBITEM_MAX_COUNT = 200;
+const SUBITEM_MAX_STRING = 2000;
+const SUBITEM_ICON_MAX = 64;
+const SUBITEM_TEXT_KEYS = new Set(["text", "label", "title", "sublabel", "date"]);
+const SUBITEM_LIST_LIMITS = { text: 1000, label: 200, title: 500, sublabel: 200, date: 50 };
+const SUBITEM_POINT_RULE = { max: 10, str: 500, fill: () => "", needText: true, limits: { text: 500 } };
+const SUBITEM_SIDE_RULE = { max: 4, limits: { title: 200 }, points: SUBITEM_POINT_RULE };
+const SUBITEM_LIST_RULE = { max: 20, limits: SUBITEM_LIST_LIMITS };
+const SUBITEM_DEFAULT_RULE = { max: SUBITEM_MAX_COUNT, str: SUBITEM_MAX_STRING };
+// `quadrants` had no rule before v13.96: generous cap, position kept.
+const SUBITEM_QUADRANT_RULE = { max: SUBITEM_MAX_COUNT, fill: () => ({}) };
+const SUBITEM_RULES = new Map([
+  ["bullets", { max: 50, str: 1000, fill: () => "", needText: true, only: ["text", "icon", "link"], limits: { text: 1000 } }],
+  ["grid", { max: 6, fill: () => ({}), blocks: true }],
+  ["icon-row", { max: 20, str: 500, limits: { text: 500, label: 200, title: 500 }, value: "text" }],
+  ["checklist", { max: 20, str: 1000, limits: SUBITEM_LIST_LIMITS }],
+  ["progress", { max: 20, limits: { label: 200, value: 20 }, value: "percent" }],
+  ["comparison", SUBITEM_SIDE_RULE], ["matrix", SUBITEM_SIDE_RULE],
+  ...["flow", "steps", "timeline", "tag-group", "funnel", "cycle", "number-row"].map((t) => [t, SUBITEM_LIST_RULE]),
+]);
+function sanitizeSubItem(it, rule, depth) {
+  const c = {};
+  for (const k of Object.keys(it)) {
+    if (isReservedObjectKey(k)) continue;
+    const v = it[k];
+    const t = typeof v;
+    if (k === "items") {
+      if (Array.isArray(v) && depth < MAX_BLOCK_DEPTH) c.items = sanitizeSubItems(v, rule.points || SUBITEM_DEFAULT_RULE, depth + 1);
+    } else if (k === "blocks") {
+      if (rule.blocks) c.blocks = null; // placeholder (keeps the key position); the grid branch fills it
+    } else if (k === "style") {
+      const s = sanitizeStyle(v);
+      if (s && Object.keys(s).length) c.style = s;
+    } else if (k === "link" || k === "href") {
+      if (t === "string") c[k] = sanitizeUrl(v);
+    } else if (k === "icon") {
+      if (t === "string" && v.length <= SUBITEM_ICON_MAX) c.icon = sanitizeString(v, SUBITEM_ICON_MAX);
+    } else if (k === "value" && rule.value === "text") {
+      // The number 0 stays a number (as before v13.96: the renderers read it as "not set").
+      if (t === "string" || (t === "number" && Number.isFinite(v))) c.value = v === 0 ? 0 : sanitizeString(deckText(v), 100);
+    } else if (t === "string") {
+      c[k] = sanitizeString(v, (rule.limits && rule.limits[k]) || SUBITEM_MAX_STRING);
+    } else if (t === "number") {
+      if (!Number.isFinite(v)) continue;
+      if (SUBITEM_TEXT_KEYS.has(k)) c[k] = String(v);
+      else c[k] = k === "value" && rule.value === "percent" ? Math.max(0, Math.min(v, 100)) : v;
+    } else if (t === "boolean") {
+      // A boolean is a flag (checked, done, highlight, ...), never a text.
+      if (!SUBITEM_TEXT_KEYS.has(k) && !(rule.limits && k in rule.limits)) c[k] = v;
+    } else if (v === null) {
+      c[k] = v;
+    }
+  }
+  return c;
+}
+function sanitizeSubItems(arr, rule, depth = 0) {
+  const out = [];
+  for (const it of arr.slice(0, rule.max)) {
+    if (typeof it === "string" && rule.str) { out.push(sanitizeString(it, rule.str)); continue; }
+    if (!isPlainDeckObject(it) || (rule.needText && !(typeof it.text === "string" && it.text))) {
+      if (rule.fill) out.push(rule.fill());
+      continue;
+    }
+    const c = sanitizeSubItem(it, rule, depth);
+    if (!rule.only) { out.push(c); continue; }
+    const picked = {};
+    for (const k of rule.only) if (c[k]) picked[k] = c[k];
+    if (!("text" in picked)) picked.text = "";
+    out.push(picked);
+  }
+  return out;
+}
 
 function sanitizeBlock(block, depth = 0) {
   if (!block || typeof block !== "object" || Array.isArray(block)) return null;
@@ -1851,116 +2071,72 @@ function sanitizeBlock(block, depth = 0) {
   // `hidden` (element visibility toggle) — coerce to a strict boolean so a
   // non-boolean value can never reach layout/render logic.
   if ("hidden" in clean) { if (clean.hidden === true) clean.hidden = true; else delete clean.hidden; }
-  if (clean.text) clean.text = sanitizeString(clean.text, 2000);
-  if (clean.content) clean.content = sanitizeString(clean.content, 2000);
-  if (clean.label) clean.label = sanitizeString(clean.label, 200);
-  if (clean.caption) clean.caption = sanitizeString(clean.caption, 500);
-  if (clean.author) clean.author = sanitizeString(clean.author, 200);
-  if (clean.value) clean.value = sanitizeString(String(clean.value), 100);
-  if (clean.title) clean.title = sanitizeString(clean.title, 500);
-  // Text-ish block fields that also reach the Markdown exporter — strip HTML at
-  // ingress so no field relies on the export encoder alone (defense-in-depth,
-  // complete mediation): a `<img>`/autolink in these must never survive import.
-  if (clean.loopLabel) clean.loopLabel = sanitizeString(clean.loopLabel, 200);
-  if (clean.alt) clean.alt = sanitizeString(clean.alt, 500);
-  if (clean.centerLabel) clean.centerLabel = sanitizeString(clean.centerLabel, 200);
-  if (clean.centerSub) clean.centerSub = sanitizeString(clean.centerSub, 200);
-  if (clean.annotation) clean.annotation = sanitizeString(clean.annotation, 500);
-  if (clean.link) clean.link = sanitizeUrl(clean.link);
+  // Type clamp (v13.96). Each block key is held to its real JSON type. The rule
+  // does not depend on truthiness: 0, false and "" get the rule of their type.
+  // Fail closed: the wrong type is deleted and the renderer uses its default.
+  // `null` stays (an unset field; the renderers read it as missing).
+  //   items / quadrants / headers / rows - array (headers / rows: table only)
+  //   style                              - plain object
+  //   text keys (BLOCK_TEXT_LIMITS)      - string or finite number -> sanitized text
+  //   token keys                         - short string (SIZE keys: or a number)
+  //   link / src / markup                - string; each has its own gate below
+  //   all other keys                     - string, finite number or boolean
+  for (const k of Object.keys(clean)) {
+    const v = clean[k];
+    if (k === "type" || v === null) continue;
+    const t = typeof v;
+    const isText = BLOCK_TEXT_LIMITS.has(k);
+    const stringOnly = BLOCK_STRING_KEYS.has(k) || BLOCK_STRING_TOKEN_KEYS.has(k);
+    let keep;
+    if (BLOCK_ARRAY_KEYS.has(k)) keep = Array.isArray(v) && (clean.type === "table" || (k !== "headers" && k !== "rows"));
+    else if (k === "style") keep = isPlainDeckObject(v);
+    else if (t === "string") keep = true;
+    else if (t === "number") keep = Number.isFinite(v) && !stringOnly;
+    else keep = t === "boolean" && !isText && !stringOnly && !BLOCK_SIZE_TOKEN_KEYS.has(k);
+    if (!keep) { delete clean[k]; continue; }
+    // `value: 0` stays the number 0 (as before v13.96: the renderers read it as "not set").
+    if (isText) clean[k] = k === "value" && v === 0 ? 0 : sanitizeString(deckText(v), BLOCK_TEXT_LIMITS.get(k));
+    else if (t === "string" && (BLOCK_STRING_TOKEN_KEYS.has(k) || BLOCK_SIZE_TOKEN_KEYS.has(k))) {
+      if (v.length > BLOCK_TOKEN_MAX || isReservedObjectKey(v)) delete clean[k];
+      else clean[k] = sanitizeString(v, BLOCK_TOKEN_MAX);
+    }
+  }
+  // The text keys above also reach the Markdown exporter: HTML is stripped at
+  // ingress so no field relies on the export encoder alone (complete mediation).
+  if ("link" in clean && clean.link !== null) clean.link = sanitizeUrl(clean.link);
   // Image block <img src> auto-fetches on render. Vela decks load nothing
   // external, so restrict to inline data:image/* (no network, no data:text/html).
   // Mirrors the branding-logo rule (data:-only). (v12.59)
   if (clean.src && clean.type === "image") {
     clean.src = sanitizeImageDataUri(sanitizeUrl(clean.src, ["data:"]));
   }
+  // Sub-items: one shared sanitizer for each type (see sanitizeSubItems).
   if (Array.isArray(clean.items)) {
-    if (clean.type === "bullets") {
-      clean.items = clean.items.slice(0, 50).map((it) =>
-        typeof it === "string" ? sanitizeString(it, 1000) : typeof it === "object" && it.text ? { text: sanitizeString(it.text, 1000), ...(it.icon ? { icon: it.icon } : {}), ...(it.link ? { link: sanitizeUrl(it.link) } : {}) } : ""
-      );
-    }
+    const rawItems = clean.items;
+    clean.items = sanitizeSubItems(rawItems, SUBITEM_RULES.get(clean.type) || SUBITEM_DEFAULT_RULE);
     if (clean.type === "grid") {
+      // The grid rule keeps one output cell for each input cell (wrong-type
+      // cell -> empty cell), so index i is the same cell in both arrays.
       // NOTE: pass the recursion depth explicitly — a bare `.map(sanitizeBlock)`
       // would hand the array INDEX to the depth parameter.
-      clean.items = clean.items.slice(0, 6).map((cell) => ({
-        ...cell,
-        // Cap nested breadth too: without this, a grid cell can carry an
-        // unbounded blocks array (and each may itself be a grid), bypassing the
-        // 30-blocks/slide breadth limit the slide-level arrays enforce.
-        blocks: Array.isArray(cell?.blocks) ? cell.blocks.slice(0, 30).map((b) => sanitizeBlock(b, depth + 1)).filter(Boolean) : [],
-      }));
-    }
-    if (clean.type === "icon-row") {
-      clean.items = clean.items.slice(0, 20).map((it) => {
-        if (typeof it === "string") return sanitizeString(it, 500);
-        if (!it || typeof it !== "object") return null;
-        const c = { ...it };
-        if (c.text) c.text = sanitizeString(c.text, 500);
-        if (c.label) c.label = sanitizeString(c.label, 200);
-        if (c.title) c.title = sanitizeString(c.title, 500);
-        if (c.value) c.value = sanitizeString(String(c.value), 100);
-        if (c.link) c.link = sanitizeUrl(c.link);
-        return c;
-      }).filter(Boolean);
-    }
-    if (clean.type === "flow" || clean.type === "steps" || clean.type === "timeline" || clean.type === "tag-group" || clean.type === "funnel" || clean.type === "cycle" || clean.type === "number-row" || clean.type === "checklist") {
-      clean.items = clean.items.slice(0, 20).map((it) => {
-        // A checklist item may be a plain string (the renderer and validate.py
-        // accept it); keep it as sanitized text instead of dropping it.
-        if (typeof it === "string" && clean.type === "checklist") return sanitizeString(it, 1000);
-        if (!it || typeof it !== "object") return null;
-        const c = { ...it };
-        if (c.label) c.label = sanitizeString(c.label, 200);
-        if (c.title) c.title = sanitizeString(c.title, 500);
-        if (c.sublabel) c.sublabel = sanitizeString(c.sublabel, 200);
-        if (c.text) c.text = sanitizeString(c.text, 1000);
-        if (c.date) c.date = sanitizeString(c.date, 50);
-        if (c.link) c.link = sanitizeUrl(c.link);
-        return c;
-      }).filter(Boolean);
-    }
-    if (clean.type === "progress") {
-      clean.items = clean.items.slice(0, 20).map((it) => {
-        if (!it || typeof it !== "object") return null;
-        const c = { ...it };
-        if (c.label) c.label = sanitizeString(c.label, 200);
-        if (typeof c.value === "number") c.value = Math.max(0, Math.min(c.value, 100));
-        else if (c.value != null) c.value = sanitizeString(String(c.value), 20);
-        return c;
-      }).filter(Boolean);
-    }
-    if (clean.type === "comparison" || clean.type === "matrix") {
-      clean.items = clean.items.slice(0, 4).map((it) => {
-        if (!it || typeof it !== "object") return null;
-        const c = { ...it };
-        if (c.title) c.title = sanitizeString(c.title, 200);
-        if (Array.isArray(c.items)) c.items = c.items.slice(0, 10).map((pt) => {
-          if (typeof pt === "string") return sanitizeString(pt, 500);
-          if (pt && typeof pt === "object" && pt.text) {
-            const p2 = { ...pt, text: sanitizeString(pt.text, 500) };
-            // Defense-in-depth (v12.67): nested comparison/matrix points aren't spread into
-            // inline CSS today, but scrub style/color so a future renderer change can't leak.
-            if ("style" in p2) { const ps = sanitizeStyle(p2.style); if (ps && Object.keys(ps).length) p2.style = ps; else delete p2.style; }
-            scrubColorFields(p2);
-            scrubLayoutFields(p2);
-            return p2;
-          }
-          return "";
-        });
-        return c;
-      }).filter(Boolean);
+      // Cap nested breadth too: without this, a grid cell can carry an
+      // unbounded blocks array (and each may itself be a grid), bypassing the
+      // 30-blocks/slide breadth limit the slide-level arrays enforce.
+      clean.items.forEach((cell, i) => {
+        const raw = isPlainDeckObject(rawItems[i]) ? rawItems[i].blocks : null;
+        cell.blocks = Array.isArray(raw) ? raw.slice(0, 30).map((b) => sanitizeBlock(b, depth + 1)).filter(Boolean) : [];
+      });
     }
   }
+  if (Array.isArray(clean.quadrants)) clean.quadrants = sanitizeSubItems(clean.quadrants, SUBITEM_QUADRANT_RULE);
   if (clean.type === "table") {
-    // Fail closed: a headers / rows value that is not an array is dropped. The
-    // renderer takes its column count from these, so a raw object here would
-    // carry a deck-chosen `length` past the caps below.
-    if (Array.isArray(clean.headers)) clean.headers = clean.headers.slice(0, 10).map((h) => sanitizeString(String(h), 200));
-    else delete clean.headers;
+    // A headers / rows value that is not an array is deleted by the type clamp
+    // above (the renderer takes its column count from these). Each cell goes
+    // through deckText, so a cell is text and nesting ends at the cell level.
+    if (Array.isArray(clean.headers)) clean.headers = clean.headers.slice(0, 10).map((h) => sanitizeString(deckText(h), 200));
     if (Array.isArray(clean.rows)) clean.rows = clean.rows.slice(0, 30).map((row) =>
-      Array.isArray(row) ? row.slice(0, 10).map((cell) => sanitizeString(String(cell), 500)) : []
+      Array.isArray(row) ? row.slice(0, 10).map((cell) => sanitizeString(deckText(cell), 500)) : []
     );
-    else delete clean.rows;
   }
   if (clean.type === "svg") {
     // DOM-based sanitization (same pipeline as study-notes/chat diagrams). The previous
@@ -1996,10 +2172,11 @@ const MAX_COMMENTS = 500;
 function sanitizeComment(c) {
   if (!c || typeof c !== "object") return null;
   return {
-    id: typeof c.id === "string" ? c.id.slice(0, 40) : "c_" + uid(),
+    id: typeof c.id === "string" && !isReservedObjectKey(c.id.slice(0, 40)) ? c.id.slice(0, 40) : "c_" + uid(),
     text: sanitizeString(c.text || "", 1000),
     anchor: typeof c.anchor === "string" ? sanitizeString(c.anchor, 200) : null,
-    blockIndex: typeof c.blockIndex === "number" ? c.blockIndex : null,
+    // An array index of a block in the slide: a small non-negative integer.
+    blockIndex: Number.isInteger(c.blockIndex) && c.blockIndex >= 0 && c.blockIndex < 1000 ? c.blockIndex : null,
     status: VALID_COMMENT_STATUSES.has(c.status) ? c.status : "open",
     // null, not now(): a stamp here changed an unchanged deck on each open (CR01).
     createdAt: typeof c.createdAt === "string" ? c.createdAt.slice(0, 30) : null,
@@ -2026,7 +2203,7 @@ function sanitizeStudyNotes(raw) {
   }
   if (Array.isArray(raw.questions)) {
     const qs = raw.questions.slice(0, 6)
-      .map((q) => sanitizeString(typeof q === "string" ? q : String(q || ""), 160))
+      .map((q) => sanitizeString(deckText(q), 160))
       .filter((q) => q.length > 0);
     if (qs.length) out.questions = qs;
   }
@@ -2037,7 +2214,8 @@ function sanitizeStudyNotes(raw) {
       if (count >= 24) break;
       if (typeof k !== "string" || !v || typeof v !== "object") continue;
       const key = k.toLowerCase().replace(/[^\w\-]/g, "").slice(0, 48);
-      if (!key) continue;
+      // The key becomes a key of the plain `gl` object: no reserved names.
+      if (!key || isReservedObjectKey(key)) continue;
       const def = sanitizeString(typeof v.definition === "string" ? v.definition : "", 400);
       if (!def) continue;
       const entry = { definition: def };
@@ -2069,6 +2247,32 @@ function sanitizeSlide(slide) {
     const n = clampDeckNumber(clean[k], min, max, isInt);
     if (n === undefined) delete clean[k]; else clean[k] = n;
   }
+  // Type clamps (v13.96) for the other slide scalars. Each one is read by the
+  // renderers with string / number methods or in arithmetic, so the wrong JSON
+  // type is deleted here (fail closed) and the reader uses its default.
+  //   duration                  - seconds; finite number, 0..24 h
+  //   timeLock                  - boolean
+  //   layout/align/verticalAlign - short keyword token; the renderers compare
+  //                               it with their own fixed values (no second
+  //                               enum copy here that could drift)
+  //   image                     - legacy inline image: data:image/* only, the
+  //                               same rule as bgImage below
+  //   blocks/L/R/bullets/comments - arrays only
+  if ("duration" in clean) {
+    const d = clampDeckNumber(clean.duration, 0, 86400, false);
+    if (d === undefined) delete clean.duration; else clean.duration = d;
+  }
+  if ("timeLock" in clean && typeof clean.timeLock !== "boolean") delete clean.timeLock;
+  for (const k of ["layout", "align", "verticalAlign"]) {
+    if (k in clean && !(typeof clean[k] === "string" && SLIDE_KEYWORD_OK.test(clean[k]) && !isReservedObjectKey(clean[k]))) delete clean[k];
+  }
+  if ("image" in clean) {
+    const im = typeof clean.image === "string" ? sanitizeImageDataUri(sanitizeUrl(clean.image, ["data:"])) : "";
+    if (im) clean.image = im; else delete clean.image;
+  }
+  for (const k of ["blocks", "L", "R", "bullets", "comments"]) {
+    if (k in clean && !Array.isArray(clean[k])) delete clean[k];
+  }
   // `hidden` (slide excluded from presentation/counts) — strict boolean only.
   if ("hidden" in clean) { if (clean.hidden === true) clean.hidden = true; else delete clean.hidden; }
   // `reviewed` (editor review-cycle mark; never rendered or exported) — strict boolean only.
@@ -2082,16 +2286,24 @@ function sanitizeSlide(slide) {
   if (Array.isArray(clean.blocks)) clean.blocks = clean.blocks.slice(0, 30).map((b) => sanitizeBlock(b)).filter(Boolean);
   if (Array.isArray(clean.L)) clean.L = clean.L.slice(0, 30).map((b) => sanitizeBlock(b)).filter(Boolean);
   if (Array.isArray(clean.R)) clean.R = clean.R.slice(0, 30).map((b) => sanitizeBlock(b)).filter(Boolean);
-  if (clean.title) clean.title = sanitizeString(clean.title, 500);
-  if (clean.subtitle) clean.subtitle = sanitizeString(clean.subtitle, 500);
-  if (clean.quote) clean.quote = sanitizeString(clean.quote, 2000);
-  if (clean.author) clean.author = sanitizeString(clean.author, 200);
+  // Text scalars: the rule does not depend on truthiness. A string is
+  // sanitized; a value of another type is deleted; `null` stays (unset).
+  for (const [k, n] of [["title", 500], ["subtitle", 500], ["quote", 2000], ["author", 200]]) {
+    if (!(k in clean) || clean[k] === null) continue;
+    if (typeof clean[k] === "string") clean[k] = sanitizeString(clean[k], n); else delete clean[k];
+  }
   // Speaker/presenter notes are plain-text metadata that the Markdown exporter
   // emits — HTML-strip them at ingress so no field depends on the export encoder
   // alone (defense-in-depth, complete mediation).
-  if (clean.speakerNotes) clean.speakerNotes = sanitizeString(String(clean.speakerNotes), 5000);
-  if (clean.notes) clean.notes = sanitizeString(String(clean.notes), 5000);
-  if (Array.isArray(clean.bullets)) clean.bullets = clean.bullets.slice(0, 30).map((b) => sanitizeString(String(b), 1000));
+  // A string or a finite number is note text; a boolean / object / array is
+  // deleted (not changed into text such as "false").
+  for (const k of ["speakerNotes", "notes"]) {
+    const v = clean[k];
+    if (v == null) continue;
+    if (typeof v === "string" || (typeof v === "number" && Number.isFinite(v))) clean[k] = sanitizeString(deckText(v), 5000);
+    else delete clean[k];
+  }
+  if (Array.isArray(clean.bullets)) clean.bullets = clean.bullets.slice(0, 30).map((b) => sanitizeString(deckText(b), 1000));
   if (Array.isArray(clean.comments)) clean.comments = clean.comments.slice(0, MAX_COMMENTS).map(sanitizeComment).filter(Boolean);
   if (clean.studyNotes) {
     const sn = sanitizeStudyNotes(clean.studyNotes);
@@ -2142,7 +2354,7 @@ function sanitizeItem(item) {
     comments,
     status: VALID_STATUSES.has(item.status) ? item.status : "todo",
     importance: VALID_IMPORTANCES.has(item.importance) ? item.importance : "should",
-    order: typeof item.order === "number" ? item.order : 0,
+    order: clampBrandingNumber(item.order, -1e6, 1e6, 0), // finite, sane range (same clamp helper as the branding numbers)
     slides: Array.isArray(item.slides) ? item.slides.slice(0, 100).map(sanitizeSlide).filter(Boolean) : [],
     // A missing createdAt stays absent (nothing reads it): stamping now() here
     // changed the deck on every open (CR01).
@@ -2174,44 +2386,95 @@ function resanitizeLoadedLanes(lanes) {
   if (!Array.isArray(lanes)) return lanes;
   return lanes.map((lane) => {
     if (!lane || typeof lane !== "object") return lane;
+    // Reserved own keys (isReservedObjectKey) are dropped from each lane and
+    // item: a later copy of the object must not get a deck-chosen prototype.
     const items = Array.isArray(lane.items) ? lane.items.map((item) => {
       if (!item || typeof item !== "object") return item;
-      if (!Array.isArray(item.slides)) return item;
-      return { ...item, slides: item.slides.map(sanitizeSlide).filter(Boolean) };
+      const it = withoutReservedKeys(item);
+      if (Array.isArray(it.slides)) it.slides = it.slides.map(sanitizeSlide).filter(Boolean);
+      return it;
     }) : lane.items;
-    return { ...lane, items };
+    return { ...withoutReservedKeys(lane), items };
   });
 }
 
-// SECURITY (storage-load re-sanitization, branding leg): resanitizeLoadedLanes
-// above re-scrubs slide/block content read back from storage but deliberately
-// leaves `branding` untouched (it isn't "slide content"). Branding's own color
-// scalars (accentColor, footerBg, footerColor, ...) feed the exact same raw-CSS
-// `background`/`color` sinks as slide/block fields, so a value that predates a
-// scrubber fix (or reached storage through any future ingestion gap) would
-// reload — and keep reloading — with its dangerous value intact, the same
-// persistence gap resanitizeLoadedLanes exists to close for slides. Reuse
-// scrubColorFields — the SAME function the SET_BRANDING reducer already runs on
-// every runtime branding edit — so a persisted branding object can never be
-// more trusted than a freshly-edited one. `logo` is additionally re-clamped to
-// an inline `data:image/*` URI (mirroring validateAndSanitizeDeck's import-time
-// clamp): it is an <img src> fetch sink that scrubColorFields' key patterns
-// don't cover, so it needs its own re-validation on the same reload path. Every
-// other branding field (names, ids, toggles, numeric sizing) is left exactly as
-// read — this only re-runs the two sanitizers that already gate fresh ingress. (v13.27)
-function resanitizeLoadedBranding(branding) {
-  if (!branding || typeof branding !== "object") return branding;
-  const b = { ...branding };
-  // Same canonical scrub as the SET_BRANDING reducer path: branding reloaded from
-  // storage is exactly as untrusted as branding arriving in a deck, and it is a
-  // raw spread that keeps arbitrary KEYS, so it needs the key-namespace drops too
-  // — not only value scrubbing. Both paths must stay on one helper. (v13.46)
-  scrubSubObject(b);
-  if ("logo" in b) {
-    const clamped = sanitizeImageDataUri(typeof b.logo === "string" ? b.logo : "");
-    if (clamped) b.logo = clamped; else delete b.logo;
+// Branding number: a finite number clamped to [min, max]; all other types and
+// NaN / Infinity give the default. Both bounds are needed: a negative or huge
+// size goes to layout arithmetic and inline CSS. A value <= 0 on a field with a
+// positive minimum is "not set" (the renderers read these as `value || default`),
+// so it gives the default, not the minimum.
+function clampBrandingNumber(v, min, max, dflt) {
+  if (typeof v !== "number" || !Number.isFinite(v) || (v <= 0 && min > 0)) return dflt;
+  return Math.max(min, Math.min(v, max));
+}
+// The bounds contain each value that the branding panel controls can produce.
+const BRANDING_NUMERIC_BOUNDS = {
+  accentHeight: [0, 20], logoSize: [20, 120], footerSize: [6, 16],
+  imgMaxWidth: [300, 960], imgQuality: [0.15, 0.85],
+};
+// Footer text. Import keeps its limit; the reload and reducer doors had no
+// limit before v13.96 and get a generous one (BRANDING_TEXT_MAX).
+const BRANDING_TEXT_LIMITS = { footerLeft: 100, footerCenter: 100, footerRight: 100 };
+const BRANDING_TEXT_MAX = 2000;
+const BRANDING_COLOR_KEYS = new Set(["accentColor", "footerBg", "footerColor"]);
+const BRANDING_LOGO_POSITIONS = new Set(["top-left", "top-right", "bottom-left", "bottom-right"]);
+
+// ONE branding sanitizer for the three doors into `branding`: deck import
+// (fill = true: a full object; each missing or invalid field gets its default),
+// storage reload and the SET_BRANDING reducer (fill = false: only the keys that
+// the input carries, in the input order). Same field rules on each door:
+//   - only the keys of defaultBranding are kept (allowlist);
+//   - toggles -> boolean; numbers -> clampBrandingNumber; logoPosition -> enum;
+//   - colors -> cssColor (the gate of the render sink). A color is never cut:
+//     a cut value is a different, invalid color. A rejected color gets the
+//     default on import and is dropped on the other doors;
+//   - footer text -> import: sanitizeString (as before). Reload and reducer:
+//     string type, NUL strip and length limit only. The text that the user
+//     types in the branding panel must stay as typed ("a < b", "<Team>"); the
+//     sink is a React text node and the exporters encode;
+//   - logo -> inline data:image/* only (an <img src> fetch sink).
+// A persisted or dispatched branding object is never more trusted than a deck.
+function sanitizeBranding(raw, fill) {
+  const r = isPlainDeckObject(raw) ? raw : {};
+  const b = {};
+  for (const k of Object.keys(fill ? defaultBranding : r)) {
+    if (!Object.prototype.hasOwnProperty.call(defaultBranding, k)) continue;
+    const v = Object.prototype.hasOwnProperty.call(r, k) ? r[k] : undefined;
+    const d = defaultBranding[k];
+    if (k === "enabled") b[k] = !!v;
+    else if (k === "accentBar") b[k] = v !== false;
+    else if (k in BRANDING_NUMERIC_BOUNDS) b[k] = clampBrandingNumber(v, ...BRANDING_NUMERIC_BOUNDS[k], d);
+    else if (k === "logoPosition") b[k] = BRANDING_LOGO_POSITIONS.has(v) ? v : d;
+    else if (k === "logo") {
+      const logo = sanitizeImageDataUri(typeof v === "string" ? sanitizeUrl(v, ["data:"]) : "");
+      if (logo) b.logo = logo; else if (fill) b.logo = null;
+    }
+    // Import keeps its rule "an empty text field gets the default"; on the
+    // other doors an empty string is a user edit (a cleared footer) and stays.
+    else if (BRANDING_COLOR_KEYS.has(k)) {
+      const c = cssColor(v);
+      if (c) b[k] = c; else if (fill) b[k] = d;
+    }
+    else if (typeof v !== "string") b[k] = d;
+    else if (fill) b[k] = v ? sanitizeString(v, BRANDING_TEXT_LIMITS[k]) : d;
+    else b[k] = v.replace(/\u0000/g, "").slice(0, BRANDING_TEXT_MAX);
   }
+  scrubColorFields(b);
   return b;
+}
+
+// SECURITY (storage-load re-sanitization, branding leg): resanitizeLoadedLanes
+// above re-scrubs slide/block content read back from storage but leaves
+// `branding` untouched (it isn't "slide content"). Branding feeds raw-CSS
+// sinks, an <img src> and renderer string methods, so a value that predates a
+// sanitizer fix (or reached storage through an ingestion gap) would reload with
+// its dangerous value intact. This runs the SAME sanitizeBranding as the import
+// and SET_BRANDING doors. null / undefined stay (the caller uses its default);
+// all other values that are not a plain object give the default branding.
+// (v13.27; shared sanitizer v13.96)
+function resanitizeLoadedBranding(branding) {
+  if (branding == null) return branding;
+  return isPlainDeckObject(branding) ? sanitizeBranding(branding, false) : { ...defaultBranding };
 }
 
 // Lane/module ids a deck may keep when the caller passes { keepIds: true }.
@@ -2289,30 +2552,9 @@ function validateAndSanitizeDeck(raw, opts) {
     }).filter(Boolean) : [];
     return { id: laneId, title: sanitizeString(lane.title || "Untitled", 100), collapsed: !!lane.collapsed, items };
   }).filter(Boolean);
-  const rawBranding = raw.branding && typeof raw.branding === "object" ? raw.branding : {};
-  const importedBranding = {
-    ...defaultBranding,
-    enabled: !!rawBranding.enabled,
-    accentBar: rawBranding.accentBar !== false,
-    accentColor: sanitizeString(rawBranding.accentColor || "#3B82F6", 20),
-    accentHeight: typeof rawBranding.accentHeight === "number" ? Math.min(rawBranding.accentHeight, 20) : 4,
-    logo: sanitizeImageDataUri(typeof rawBranding.logo === "string" ? sanitizeUrl(rawBranding.logo, ["data:"]) : "") || null,
-    logoPosition: ["top-left", "top-right", "bottom-left", "bottom-right"].includes(rawBranding.logoPosition) ? rawBranding.logoPosition : "top-left",
-    logoSize: typeof rawBranding.logoSize === "number" ? Math.min(rawBranding.logoSize, 120) : 56,
-    footerLeft: sanitizeString(rawBranding.footerLeft || "", 100),
-    footerCenter: sanitizeString(rawBranding.footerCenter || "", 100),
-    footerRight: sanitizeString(rawBranding.footerRight || "auto", 100),
-    footerBg: sanitizeString(rawBranding.footerBg || "rgba(0,0,0,0.35)", 50),
-    footerColor: sanitizeString(rawBranding.footerColor || "#94a3b8", 20),
-    footerSize: typeof rawBranding.footerSize === "number" ? Math.min(rawBranding.footerSize, 16) : 9,
-    imgMaxWidth: typeof rawBranding.imgMaxWidth === "number" ? Math.max(300, Math.min(rawBranding.imgMaxWidth, 960)) : 600,
-    imgQuality: typeof rawBranding.imgQuality === "number" ? Math.max(0.15, Math.min(rawBranding.imgQuality, 0.85)) : 0.45,
-  };
-  // Branding color scalars (accentColor, footerBg, footerColor) feed inline CSS;
-  // sanitizeString only strips tags/truncates and would pass a short url(...) —
-  // scrub them like every other color field. logo is sanitized as an inline
-  // data: image (raster passthrough, svg routed through sanitizeSvgMarkup). (v12.63)
-  scrubColorFields(importedBranding);
+  // Branding: the shared sanitizer (type, range, enum, text, color scrub, logo
+  // as an inline data: image). Unknown keys are dropped.
+  const importedBranding = sanitizeBranding(raw.branding, true);
   // guidelines is deck-supplied text injected into the Vera system prompt. Strip
   // control chars (defense-in-depth: no smuggled NUL/bidi/format scaffolding) and
   // cap length. NOTE: this is not a complete prompt-injection defense — the field
@@ -7437,12 +7679,9 @@ function innerReducer(state, a) {
     // happens to supply a data: URI. Clamp here too so that stays true no matter
     // who dispatches. (v13.46)
     case "SET_BRANDING": {
-      const b = { ...state.branding, ...a.branding };
-      scrubSubObject(b);
-      if ("logo" in b) {
-        const clamped = sanitizeImageDataUri(typeof b.logo === "string" ? b.logo : "");
-        if (clamped) b.logo = clamped; else delete b.logo;
-      }
+      // One shared sanitizer for import, storage reload and this door (v13.96):
+      // key allowlist, type / range / enum clamps, color scrub, logo clamp.
+      const b = sanitizeBranding({ ...state.branding, ...(isPlainDeckObject(a.branding) ? a.branding : {}) }, false);
       return { ...state, branding: b };
     }
     case "SET_GUIDELINES": return { ...state, guidelines: a.guidelines };
