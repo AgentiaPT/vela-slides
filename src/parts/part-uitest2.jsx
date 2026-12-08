@@ -434,16 +434,154 @@ uiSuite("SVG Sanitizer (XSS)", [
            !has('<a href="chrome://settings"><text>x</text></a>', "chrome:") &&
            !has('<a href="intent://x"><text>x</text></a>', "intent:");
   }},
-  // Allowlisted schemes + fragment + relative must SURVIVE the allowlist (regression guard).
-  { name: "Allowlisted href schemes preserved (http/https/mailto/tel/#frag/relative)", fn: async () => {
+  // The link forms the canonical gate (sanitizeUrl) admits, plus a same-document
+  // fragment, must SURVIVE (regression guard). v13.95: the SVG anchor uses that
+  // one gate, so a form it rejects for block.link (no explicit scheme, tel:) is
+  // dropped here too — see the next test.
+  { name: "Allowlisted href forms preserved (http/https/mailto/#frag)", fn: async () => {
     const keptHref = (mk) => { const d = document.createElement("div"); d.innerHTML = sanitizeSvgMarkup(mk);
       const a = d.querySelector("a"); return a && a.getAttribute("href"); };
     return !!keptHref('<a href="https://example.com/x"><text>x</text></a>') &&
            !!keptHref('<a href="http://example.com/x"><text>x</text></a>') &&
            !!keptHref('<a href="mailto:a@b.c"><text>x</text></a>') &&
-           !!keptHref('<a href="tel:+15551234"><text>x</text></a>') &&
-           !!keptHref('<a href="#anchor"><text>x</text></a>') &&
-           !!keptHref('<a href="path/to/x.svg"><text>x</text></a>');
+           !!keptHref('<a href="#anchor"><text>x</text></a>');
+  }},
+  // v13.95 — the attribute pass decides on namespace + local name, by allowlist.
+  // These run in the real browser parser and serializer (the Node suite in
+  // tests/test_svg_mxss.cjs covers the same invariant under jsdom).
+  { name: "SVG anchor href agrees with the canonical link gate; navigation attributes are constants", fn: async () => {
+    const anchor = (mk) => new DOMParser().parseFromString(sanitizeSvgMarkup(mk), "image/svg+xml").querySelector("a");
+    const forms = ["https://example.com/a", "http://example.com", "mailto:a@b.c", "//example.com/x", "/\\example.com", "https:example.com", "path/to/x.svg", "tel:+15551234", "ftp://example.com/"];
+    const agree = forms.every((v) => { const a = anchor(`<a href="${v}"><text>x</text></a>`); return a && a.getAttribute("href") === (sanitizeUrl(v) || null); });
+    const nav = anchor('<a href="https://example.com/" ping="https://example.com/p" target="_top" download="x" rel="opener" referrerpolicy="unsafe-url" type="text/html"><text>x</text></a>');
+    // A deck target / rel never survives. An external link gets the two constant
+    // values (a click opens a new tab, not the app page); other links get none.
+    const sig = (a) => !!a && Array.from(a.attributes).map((x) => `${x.name}=${x.value}`).join(" ");
+    const frag = anchor('<a href="#local" target="_blank" rel="noopener noreferrer"><text>x</text></a>');
+    const none = anchor('<a target="_blank" rel="noopener noreferrer"><text>x</text></a>');
+    return agree && sig(nav) === "href=https://example.com/ target=_blank rel=noopener noreferrer" &&
+           sig(frag) === "href=#local" && sig(none) === "";
+  }},
+  { name: "SVG conditional attributes kept: <switch> shows the same branch", fn: async () => {
+    const d = document.createElement("div");
+    d.style.cssText = "position:fixed;left:-9999px;top:0";
+    d.innerHTML = sanitizeSvgMarkup('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><switch><rect id="sw-a" requiredExtensions="urn:example:not-supported" width="10" height="10"/><rect id="sw-b" width="20" height="20"/></switch></svg>');
+    document.body.appendChild(d);
+    try {
+      const a = d.querySelector("#sw-a"), b = d.querySelector("#sw-b");
+      return !!a && !!b && a.getAttribute("requiredExtensions") === "urn:example:not-supported" &&
+             a.getBoundingClientRect().width === 0 && b.getBoundingClientRect().width === 20;
+    } finally { d.remove(); }
+  }},
+  { name: "SVG aliased XLink prefix: second sanitizer pass changes nothing", fn: async () => {
+    const X = "http://www.w3.org/1999/xlink", S = "http://www.w3.org/2000/svg";
+    return [
+      `<svg xmlns="${S}"><defs><path id="p" d="M0 0h9"/></defs><text><textPath startOffset="1" xmlns:q="${X}" q:href="#p">t</textPath></text></svg>`,
+      `<svg xmlns="${S}" xmlns:q="${X}" width="9" q:href="#p"><defs><path id="p" d="M0 0h9"/></defs><text><textPath q:href="#p" startOffset="1">t</textPath></text></svg>`,
+      `<defs><path id="p" d="M0 0h9"/></defs><text><textPath xmlns:q="${X}" q:href="  #p">t</textPath></text>`,
+      `<svg xmlns="${S}"><a href="https://example.com/" target="_top"><rect width="1" height="1"/></a></svg>`,
+    ].every((mk) => { const one = sanitizeSvgMarkup(mk); return /<(?:textPath|a) /.test(one) && !/q:href|xmlns:q/.test(one) && sanitizeSvgMarkup(one) === one; });
+  }},
+  { name: "SVG work bounds: over-bound element dropped, large input ends in time", fn: async () => {
+    const S = "http://www.w3.org/2000/svg";
+    const junk = (n) => `<svg xmlns="${S}"><g ${Array.from({ length: n }, (_, i) => `j${i}="x"`).join(" ")}><circle id="inside" r="1"/></g><rect width="1" height="1"/></svg>`;
+    const under = sanitizeSvgMarkup(junk(63)), over = sanitizeSvgMarkup(junk(65));
+    const t0 = performance.now();
+    const wide = sanitizeSvgMarkup(junk(30000));
+    const uri = sanitizeImageDataUri("data:image/svg+xml," + encodeURIComponent(junk(30000)));
+    const tooMany = sanitizeSvgMarkup(`<svg xmlns="${S}">${"<g/>".repeat(60000)}<rect/></svg>`);
+    const tooLong = sanitizeImageDataUri("data:image/svg+xml," + encodeURIComponent(`<svg xmlns="${S}"><text>${"a".repeat(1000001)}</text></svg>`));
+    // The parser cost grows with (elements) x (namespace declarations in scope).
+    const nsFlood = (n, per) => { let open = "", close = ""; for (let k = 0; k < n / per; k++) { open += "<g" + Array.from({ length: per }, (_, i) => ` xmlns:p${k * per + i}="urn:u${i}"`).join("") + ">"; close += "</g>"; } return `<svg xmlns="${S}">${open}${"<g/>".repeat(n)}${close}<rect/></svg>`; };
+    const ns = [sanitizeSvgMarkup(nsFlood(4000, 4000)), sanitizeSvgMarkup(nsFlood(4000, 60)), sanitizeImageDataUri("data:image/svg+xml," + encodeURIComponent(nsFlood(4000, 4000)))];
+    const ms = performance.now() - t0;
+    const refs = sanitizeSvgMarkup(`<svg xmlns="${S}"><defs><path id="p" d="M0 0h9"/></defs>${'<text><textPath xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#p">t</textPath></text>'.repeat(200)}</svg>`);
+    if (ns.join("") !== "" || (refs.match(/xlink:href="#p"/g) || []).length !== 200) return false;
+    return /id="inside"/.test(under) && !/inside|<g/.test(over) && /<rect/.test(over) &&
+           !/inside/.test(wide) && /<rect/.test(wide) && /rect/.test(decodeURIComponent(uri)) && !/inside/.test(decodeURIComponent(uri)) &&
+           tooMany === "" && tooLong === "" && ms < 3000;
+  }},
+  { name: "SVG attributes: unknown names dropped, diagram vocabulary kept", fn: async () => {
+    const d = new DOMParser().parseFromString(sanitizeSvgMarkup('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9" contenteditable="true" foo="1"><defs><linearGradient id="g" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#f00"/></linearGradient><filter id="f"><feColorMatrix type="saturate" values="0.5"/></filter></defs><rect foo="1" draggable="true" x="1" y="1" width="5" height="5" fill="url(#g)" filter="url(#f)" stroke-width="2"/></svg>'), "image/svg+xml");
+    const names = (sel) => Array.from(d.querySelector(sel).attributes).map((x) => x.name).sort().join(",");
+    return names("svg") === "viewBox,xmlns" && names("rect") === "fill,filter,height,stroke-width,width,x,y" &&
+           names("linearGradient") === "gradientUnits,id" && names("feColorMatrix") === "type,values";
+  }},
+  { name: "SVG namespaces: prefix aliases and foreign vocabularies leave no trace in the XML view", fn: async () => {
+    const X = "http://www.w3.org/1999/xlink", S = "http://www.w3.org/2000/svg", E = "https://example.invalid/x";
+    const cases = [
+      `<svg xmlns="${S}" xmlns:x="${X}"><image x:href="${E}" width="1" height="1"/><rect/></svg>`,
+      `<svg xmlns="${S}" xmlns:x="${X}"><a x:href="${E}"><rect/></a></svg>`,
+      `<svg xmlns="${S}" xmlns:s="${S}"><rect s:style="fill:url(${E})" s:onload="void 0" s:filter="url(${E}#a)"/><s:image href="${E}"/></svg>`,
+      `<svg xmlns="${S}" xml:base="${E}/" xmlns:ev="http://www.w3.org/2001/xml-events"><rect ev:event="click"/></svg>`,
+    ];
+    const clean = cases.every((mk) => {
+      const out = sanitizeSvgMarkup(mk);
+      if (!/<rect/.test(out) || /example\.invalid/.test(out)) return false;
+      return Array.from(new DOMParser().parseFromString(out, "image/svg+xml").querySelectorAll("*")).every((el) =>
+        !el.prefix && el.namespaceURI === S && Array.from(el.attributes).every((a) => a.namespaceURI === null || a.name === "xmlns"));
+    });
+    const ref = sanitizeSvgMarkup(`<svg xmlns="${S}" xmlns:x="${X}"><defs><path id="p" d="M0 0h9"/></defs><text><textPath x:href="#p">t</textPath></text></svg>`);
+    const tp = new DOMParser().parseFromString(ref, "image/svg+xml").querySelector("textPath");
+    return clean && !!tp && tp.getAttributeNS(X, "href") === "#p" && /xlink:href="#p"/.test(ref) && !/x:href/.test(ref);
+  }},
+  { name: "SVG XLink declaration: one, on the root; one canonical form; 3 passes agree", fn: async () => {
+    const X = "http://www.w3.org/1999/xlink", S = "http://www.w3.org/2000/svg", defs = '<defs><path id="p" d="M0 0h9"/></defs>';
+    const one = `<svg xmlns="${S}" xmlns:xlink="${X}">${defs}<text><textPath xlink:href="#p">t</textPath></text></svg>`;
+    const two = `<svg xmlns="${S}" xmlns:xlink="${X}">${defs}<text><textPath xlink:href="#p">t</textPath><textPath xlink:href="#p">u</textPath></text></svg>`;
+    const stable = (raw) => { const a = sanitizeSvgMarkup(raw), b = sanitizeSvgMarkup(a), c = sanitizeSvgMarkup(b); return a === b && b === c ? a : null; };
+    const forms = [
+      [one, one],
+      [`<svg xmlns:xlink="${X}">${defs}<text><textPath xlink:href="#p">t</textPath></text></svg>`, one],
+      [`<svg xmlns="${S}">${defs}<text xmlns:xlink="${X}"><textPath xlink:href="#p">t</textPath></text></svg>`, one],
+      [`<svg xmlns="${S}">${defs}<text><textPath xmlns:xlink="${X}" xlink:href="#p">t</textPath></text></svg>`, one],
+      [`<svg xmlns="${S}" xmlns:x="${X}">${defs}<text><textPath x:href="#p">t</textPath></text></svg>`, one],
+      [`<svg xmlns="${S}">${defs}<text xmlns:x="${X}"><textPath x:href="#p">t</textPath></text></svg>`, one],
+      [`<svg xmlns="${S}">${defs}<text><textPath xmlns:x="${X}" x:href="#p">t</textPath></text></svg>`, one],
+      [`<svg xmlns="${S}" xmlns:x="${X}">${defs}<text xmlns:y="${X}"><textPath x:href="#p">t</textPath><textPath y:href="#p">u</textPath></text></svg>`, two],
+      [`<svg xmlns="${S}">${defs}<text><textPath xmlns:xlink="${X}" xlink:href="#p">t</textPath><textPath xmlns:q="${X}" q:href="#p">u</textPath></text></svg>`, two],
+    ];
+    if (!forms.every(([raw, want]) => stable(raw) === want)) return false;
+    // A root with other attributes, a fragment (the wrapper is the root), and
+    // a prefix that an element between the root and the reference rebinds.
+    const others = [
+      `<svg viewBox="0 0 9 9" xmlns:x="${X}" width="9" xmlns="${S}">${defs}<g fill="#000" xmlns:y="${X}"><text><textPath startOffset="1" y:href="#p" fill="#111">t</textPath></text></g></svg>`,
+      `<g xmlns:x="${X}">${defs}<text><textPath x:href="#p">t</textPath></text></g><rect width="1" height="1"/>`,
+      `<svg xmlns="${S}" xmlns:xlink="${X}">${defs}<g xmlns:xlink="urn:other"><text><textPath xlink:href="#p">t</textPath></text></g><text><textPath xlink:href="#p">u</textPath></text></svg>`,
+    ];
+    return others.every((raw) => {
+      const out = stable(raw);
+      if (!out || /urn:other/.test(out) || (out.match(/xmlns:xlink=/g) || []).length !== 1) return false;
+      const d = new DOMParser().parseFromString(out, "image/svg+xml");
+      return d.documentElement.getAttribute("xmlns:xlink") === X &&
+             Array.from(d.querySelectorAll("*")).every((el) => Array.from(el.attributes).every((a) => a.name !== "xlink:href" || a.namespaceURI === X));
+    });
+  }},
+  { name: "SVG work bounds: the sanitizer accepts its own output at every bound edge (3 passes)", fn: async () => {
+    const X = "http://www.w3.org/1999/xlink", S = "http://www.w3.org/2000/svg";
+    const names = ["x", "y", "width", "height", "opacity", "fill-opacity", "stroke-opacity", "stroke-width", "fill-rule", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-dashoffset", "paint-order", "vector-effect", "display", "visibility", "shape-rendering", "image-rendering", "text-rendering", "color-rendering", "color-interpolation", "clip-rule", "mask-type", "cx", "cy", "r", "rx", "ry", "x1", "y1", "x2", "y2", "dx", "dy", "rotate", "method", "spacing", "side", "text-anchor", "dominant-baseline", "baseline-shift", "font-size", "font-stretch", "font-style", "font-variant", "font-weight", "letter-spacing", "word-spacing", "text-decoration", "direction", "unicode-bidi", "writing-mode", "mode", "slope", "intercept", "amplitude", "exponent", "transform", "fill", "stroke", "color", "stroke-dasharray", "points", "d", "offset"];
+    const attrs = (n) => names.slice(0, n).map((k) => `${k}="1"`).join(" ");
+    // [markup, element to look for, true = it must be kept]
+    const cases = [];
+    for (const n of [62, 63, 64, 65]) cases.push(
+      [`<svg xmlns="${S}"><image ${attrs(n)}/><rect/></svg>`, "<image", n <= 64],
+      [`<svg xmlns="${S}"><g xmlns:x="${X}"><image x:href="#f" ${attrs(n)}/></g><rect/></svg>`, "<image", n <= 63],
+      [`<svg xmlns="${S}"><image xmlns:x="${X}" x:href="#f" ${attrs(n)}/><rect/></svg>`, "<image", n <= 63],
+      [`<svg xmlns="${S}"><a href="https://example.com/" ${attrs(n)}><rect/></a><rect/></svg>`, "<a ", n <= 63],
+      [`<svg xmlns="${S}" xmlns:x="${X}" ${attrs(n)}><image x:href="#f"/></svg>`, "<image", n <= 64]);
+    const pad = (open, close, fill, len) => open + fill.repeat(Math.floor((len - open.length - close.length) / fill.length)) + close;
+    cases.push(
+      [pad(`<svg xmlns="${S}"><text>`, "</text></svg>", "a", 1000000), "<text", true],
+      [pad(`<svg xmlns="${S}"><text>`, "</text></svg>", "a>", 999990), "<text", false],
+      [pad("<text>", "</text><rect/>", "a", 1000000), "<text", false],
+      ["<g/>".repeat(49999), "<g", true],
+      ["<g/>".repeat(50000), "<g", false],
+      [`<text>${"xmlns ".repeat(1000)}</text>${"<g/>".repeat(998)}`, "<text", false],
+      [`<svg xmlns="${S}"><g xmlns:x="${X}">${"<image x:href='#f'/>".repeat(49000)}</g></svg>`, "<image", false]);
+    return cases.every(([raw, mark, keep]) => {
+      const a = sanitizeSvgMarkup(raw), b = sanitizeSvgMarkup(a), c = sanitizeSvgMarkup(b);
+      return a === b && b === c && a.length <= 1000000 && a.includes(mark) === keep;
+    });
   }},
 ]);
 

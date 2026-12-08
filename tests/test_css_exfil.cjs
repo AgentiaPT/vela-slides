@@ -840,6 +840,11 @@ else bad("scrubSubObject missing scrubber/`_`-drop wiring");
       vm.createContext(ctx6);
       vm.runInContext(
         [grab(/const SVG_ALLOWED_TAGS = new Set\(\[[\s\S]*?\]\);/, "SVG_ALLOWED_TAGS (branding)"),
+          grab(/const SVG_ALLOWED_ATTRS = new Set\(\[[\s\S]*?\]\);/, "SVG_ALLOWED_ATTRS (branding)"),
+          // v13.95: the SVG anchor gate calls sanitizeUrl. Without it the
+          // sanitizer throws on an anchor and returns "", so a negative test on
+          // an SVG logo link would pass for the wrong reason.
+          grab(/function sanitizeUrl\(url[\s\S]*?\n\}/, "sanitizeUrl (branding)"),
           grab(/const SVG_URL_REF_ATTRS = new Set\(\[[\s\S]*?\]\);/, "SVG_URL_REF_ATTRS (branding)"),
           grab(/function isSvgStyleSafe\(css\)\s*\{[\s\S]*?\n\}/, "isSvgStyleSafe (branding)"),
           grab(/function sanitizeSvgMarkup\(raw\)\s*\{[\s\S]*?\n\}/, "sanitizeSvgMarkup (branding)"),
@@ -864,11 +869,11 @@ else bad("scrubSubObject missing scrubber/`_`-drop wiring");
           grab(/function sanitizeStyle\(style\)\s*\{[\s\S]*?\n\}/, "sanitizeStyle (branding)"),
           grab(/const MAX_SUBOBJECT_DEPTH = .+;/, "MAX_SUBOBJECT_DEPTH (branding)"),
           grab(/function scrubSubObject\(obj, depth = 0\)\s*\{[\s\S]*?\n\}/, "scrubSubObject (branding)"),
-          // v13.94: the reload path also clamps the numeric sizing fields.
+          // v13.96: the reload path also clamps the numeric sizing fields.
           grab(/const defaultBranding = \{[\s\S]*?\n\};/, "defaultBranding (branding)"),
           grab(/function clampBrandingNumber\([\s\S]*?\n\}/, "clampBrandingNumber (branding)"),
           grab(/const BRANDING_NUMERIC_BOUNDS = \{[\s\S]*?\n\};/, "BRANDING_NUMERIC_BOUNDS (branding)"),
-          // v13.94: the reload path runs the shared branding sanitizer.
+          // v13.96: the reload path runs the shared branding sanitizer.
           grab(/const isPlainDeckObject = .+;/, "isPlainDeckObject (branding)"),
           grab(/function sanitizeString\(val, maxLen = 500\)\s*\{[\s\S]*?\n\}/, "sanitizeString (branding)"),
           grab(/function sanitizeUrl\(url, allowedProtocols[\s\S]*?\n\}/, "sanitizeUrl (branding)"),
@@ -938,7 +943,7 @@ else bad("scrubSubObject missing scrubber/`_`-drop wiring");
         // would DECLARE a CSS custom property if branding were ever spread into a
         // style object, which is the store half of the indirection class.
         {
-          // v13.94: the reload path keeps the known branding keys only (allowlist).
+          // v13.96: the reload path keeps the known branding keys only (allowlist).
           const keyed = resanitizeLoadedBranding({ enabled: true, "--p": "https:a.invalid/b", _priv: 1, footerLeft: "Acme", other: "x" });
           if (!("--p" in keyed) && !("_priv" in keyed) && !("other" in keyed) && keyed.footerLeft === "Acme" && keyed.enabled === true)
             ok("resanitizeLoadedBranding drops `--`/`_` key namespaces, keeps real branding fields");
@@ -947,6 +952,10 @@ else bad("scrubSubObject missing scrubber/`_`-drop wiring");
         const legitLogo = resanitizeLoadedBranding({ enabled: true, logo: PNG });
         if (legitLogo.logo === PNG) ok("resanitizeLoadedBranding preserves a legit data:image/* logo");
         else bad("resanitizeLoadedBranding altered a legit data:image logo", JSON.stringify(legitLogo.logo));
+        // Positive control for the sanitizeUrl dependency of the SVG anchor gate.
+        const svgLogo = resanitizeLoadedBranding({ enabled: true, logo: "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg"><a href="https://example.com/doc"><rect width="1" height="1"/></a></svg>') });
+        if (typeof svgLogo.logo === "string" && decodeURIComponent(svgLogo.logo).includes('href="https://example.com/doc"')) ok("resanitizeLoadedBranding keeps an SVG logo with an allowed link (anchor gate has its dependency)");
+        else bad("SVG logo with an allowed link was dropped or lost its link", JSON.stringify(svgLogo.logo));
         const hostileLogo = resanitizeLoadedBranding({ enabled: true, logo: "http://127.0.0.1:1/logo-beacon.png" });
         if (!hostileLogo.logo) ok("resanitizeLoadedBranding strips a non-data: external logo URL");
         else bad("resanitizeLoadedBranding left an external logo URL", JSON.stringify(hostileLogo.logo));

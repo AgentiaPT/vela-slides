@@ -8,7 +8,6 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write
 
 jobs:
   version-bump-check:
@@ -20,6 +19,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Check VELA_VERSION bump for shipped file changes
         id: version_check
@@ -91,6 +91,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -110,9 +112,14 @@ jobs:
   test:
     name: Test Suite
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write # the PR results comment at the end of this job
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Record job start time
         id: jobtimer
@@ -187,6 +194,14 @@ jobs:
         # opt-in (the committed dev bundle keeps its runtime-gated hooks), and
         # that the stripped output still parses. See tests/test_release_build.cjs.
         run: tools/vela-dev/scripts/ci-local.sh --gate release
+
+      - name: Sanitizer-harness drift guard
+        # The vela-browser-test skill's sanitizer-harness.cjs slices the real
+        # sanitizers out of part-imports.jsx by text anchors. No other gate
+        # runs it, so a moved anchor made it fail to start without notice.
+        # The smoke mode fails if the slice does not load, or if a generic
+        # known-bad input is not neutralized, or if a benign input is dropped.
+        run: tools/vela-dev/scripts/ci-local.sh --gate harness
 
       - name: Run non-browser stacks + browser install (concurrent)
         id: phase1

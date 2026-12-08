@@ -367,7 +367,7 @@ function innerReducer(state, a) {
     // happens to supply a data: URI. Clamp here too so that stays true no matter
     // who dispatches. (v13.46)
     case "SET_BRANDING": {
-      // One shared sanitizer for import, storage reload and this door (v13.94):
+      // One shared sanitizer for import, storage reload and this door (v13.96):
       // key allowlist, type / range / enum clamps, color scrub, logo clamp.
       const b = sanitizeBranding({ ...state.branding, ...(isPlainDeckObject(a.branding) ? a.branding : {}) }, false);
       return { ...state, branding: b };

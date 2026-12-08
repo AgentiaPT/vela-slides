@@ -14,7 +14,7 @@ that symbol in the named part for the line. No line numbers here — they rot.
 - Startup Patch System: STARTUP_PATCH VELA_TEST_STARTUP_PATCH levenshtein extractSlideText applyStartupPatch
 - Distributed Storage: dirty tracking: _dirtyMods _deletedMods _loadedMods _autoEditItemId _fullRewrite now
 - Validation Constants: MAX_IMPORT_SIZE VALID_STATUSES VALID_IMPORTANCES SAFE_BLOCK_TYPES defaultBranding linkPreview
-- Sanitizers: sanitizeString deckText isPlainDeckObject isReservedObjectKey withoutReservedKeys sanitizeDeckTitle SESSION_EPOCH_MIN SESSION_EPOCH_MAX SESSION_LEN_MIN SESSION_LEN_MAX SESSION_STALE_MS sanitizeSession resanitizeLoadedSession sanitizeUrl LINK_HOST_LABEL LINK_HOST LINK_BARE_EMAIL LINK_BARE_HOST linkFromInput openExternalLink SVG_ALLOWED_TAGS SVG_URL_REF_ATTRS CSS_FETCH_SCHEME SVG_VALUE_FNS SVG_STYLE_PROPS SVG_ROOT_BLOCKED isSvgStyleSafe isSvgInlineStyleSafe sanitizeSvgMarkup SAFE_RASTER_DATA_IMAGE sanitizeImageDataUri SAFE_STYLE_KEYS STYLE_VALUE_REJECT sanitizeStyle CSS_COLOR_KEY scrubCssFields scrubColorFields CSS_LAYOUT_KEY scrubLayoutFields CSS_PAINT_KEY cssKeyStem scrubPaintFields velaTestSurfaceEnabled MAX_SUBOBJECT_DEPTH scrubSubObject cssUrl CSS_COLOR_OK cssColor CSS_GRADIENT_OK cssGradient
+- Sanitizers: sanitizeString deckText isPlainDeckObject isReservedObjectKey withoutReservedKeys sanitizeDeckTitle SESSION_EPOCH_MIN SESSION_EPOCH_MAX SESSION_LEN_MIN SESSION_LEN_MAX SESSION_STALE_MS sanitizeSession resanitizeLoadedSession sanitizeUrl LINK_HOST_LABEL LINK_HOST LINK_BARE_EMAIL LINK_BARE_HOST linkFromInput openExternalLink SVG_ALLOWED_TAGS SVG_URL_REF_ATTRS SVG_ALLOWED_ATTRS CSS_FETCH_SCHEME SVG_VALUE_FNS SVG_STYLE_PROPS SVG_ROOT_BLOCKED isSvgStyleSafe isSvgInlineStyleSafe sanitizeSvgMarkup SAFE_RASTER_DATA_IMAGE sanitizeImageDataUri SAFE_STYLE_KEYS STYLE_VALUE_REJECT sanitizeStyle CSS_COLOR_KEY scrubCssFields scrubColorFields CSS_LAYOUT_KEY scrubLayoutFields CSS_PAINT_KEY cssKeyStem scrubPaintFields velaTestSurfaceEnabled MAX_SUBOBJECT_DEPTH scrubSubObject cssUrl CSS_COLOR_OK cssColor CSS_GRADIENT_OK cssGradient
 - Deck-ingress key allowlists: SAFE_SLIDE_KEYS SAFE_BLOCK_KEYS SLIDE_NUMERIC_BOUNDS SLIDE_KEYWORD_OK clampDeckNumber MAX_BLOCK_DEPTH BLOCK_ARRAY_KEYS BLOCK_TEXT_LIMITS BLOCK_TOKEN_MAX BLOCK_STRING_TOKEN_KEYS BLOCK_SIZE_TOKEN_KEYS BLOCK_STRING_KEYS
 - Block sub-items (elements of `items` / `quadrants`, and their nested `items`): SUBITEM_MAX_COUNT SUBITEM_MAX_STRING SUBITEM_ICON_MAX SUBITEM_TEXT_KEYS SUBITEM_LIST_LIMITS SUBITEM_POINT_RULE SUBITEM_SIDE_RULE SUBITEM_LIST_RULE SUBITEM_DEFAULT_RULE SUBITEM_QUADRANT_RULE SUBITEM_RULES sanitizeSubItem sanitizeSubItems sanitizeBlock VALID_COMMENT_STATUSES MAX_COMMENTS sanitizeComment
 - Offline Study Notes sanitizer: sanitizeStudyNotes sanitizeSlide stableIdFrom sanitizeItem resanitizeLoadedLanes clampBrandingNumber BRANDING_NUMERIC_BOUNDS BRANDING_TEXT_LIMITS BRANDING_TEXT_MAX BRANDING_COLOR_KEYS BRANDING_LOGO_POSITIONS sanitizeBranding resanitizeLoadedBranding KEEPABLE_DECK_ID isKeepableDeckId adoptPriorDeckIds localDeckPayload validateAndSanitizeDeck
@@ -343,8 +343,8 @@ add_lane add_item batch_add_items remove_item remove_lane rename_item rename_lan
 
 ## Navigability debt (WARN — candidates for banners or splits)
 
-- part-imports.jsx: 1024-line unbannered stretch after line 558
-- part-imports.jsx: 386-line unbannered stretch after line 1940
+- part-imports.jsx: 1270-line unbannered stretch after line 559
+- part-imports.jsx: 386-line unbannered stretch after line 2187
 - part-blocks.jsx: 828-line unbannered stretch after line 1422
 - part-canvas.jsx: 688-line unbannered stretch after line 153
 - part-canvas.jsx: 358-line unbannered stretch after line 856
@@ -353,12 +353,12 @@ add_lane add_item batch_add_items remove_item remove_lane rename_item rename_lan
 - part-slidepanel.jsx: 372-line unbannered stretch after line 568
 - part-slidepanel.jsx: 530-line unbannered stretch after line 1812
 - part-uitest.jsx: 617-line unbannered stretch after line 1255
-- part-uitest2.jsx: 448-line unbannered stretch after line 2
-- part-uitest2.jsx: 593-line unbannered stretch after line 1457
-- part-uitest2.jsx: 858-line unbannered stretch after line 2376
-- part-uitest2.jsx: 376-line unbannered stretch after line 4162
-- part-uitest2.jsx: 1160-line unbannered stretch after line 4538
-- part-uitest2.jsx: 1049-line unbannered stretch after line 7198
+- part-uitest2.jsx: 586-line unbannered stretch after line 2
+- part-uitest2.jsx: 593-line unbannered stretch after line 1595
+- part-uitest2.jsx: 858-line unbannered stretch after line 2514
+- part-uitest2.jsx: 376-line unbannered stretch after line 4300
+- part-uitest2.jsx: 1160-line unbannered stretch after line 4676
+- part-uitest2.jsx: 1049-line unbannered stretch after line 7336
 - part-demo.jsx: 407-line unbannered stretch after line 510
 - part-demo.jsx: 373-line unbannered stretch after line 917
 - part-pdf.jsx: 414-line unbannered stretch after line 582

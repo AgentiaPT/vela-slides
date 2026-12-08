@@ -271,9 +271,10 @@ def test_security():
     else:
         fail("svg block sanitizeSvgMarkup routing", "svg block must use DOM-based sanitizer at import and render")
 
-    #    href is ALLOWLIST (http/https/mailto/tel + fragment/relative). Blocklist alone
-    #    would let file:/blob:/chrome:/intent: through after browser normalization.
-    if '["http", "https", "mailto", "tel"].includes(m[1].toLowerCase())' in all_jsx:
+    #    <a href> is ALLOWLIST through the canonical link gate (sanitizeUrl), plus a
+    #    same-document fragment. Blocklist alone would let file:/blob:/chrome:/intent:
+    #    through after browser normalization. (Behaviour: tests/test_svg_mxss.cjs.)
+    if 'const safe = sanitizeUrl(a.value);' in all_jsx and 'if (!safe) { drop(); continue; }' in all_jsx:
         ok("SVG href validation uses scheme allowlist (post-DOMParser)")
     else:
         fail("SVG href allowlist", "href scheme check must use an allowlist, not a blocklist")
@@ -292,7 +293,7 @@ def test_security():
 
     # 6b. sanitizeString hardened against incomplete single-pass tag stripping:
     #     strip /<[^>]*>/ to a fixpoint, then drop each residual tag-opening run of "<"
-    #     (CodeQL js/incomplete-multi-character-sanitization). Since v13.94 the
+    #     (CodeQL js/incomplete-multi-character-sanitization). Since v13.96 the
     #     fixpoint is one linear pass over the part up to the last ">" (the
     #     behaviour is pinned by tests/test_sanitizer_robustness.cjs against the
     #     previous loop); the loop form must not come back (quadratic time).
@@ -470,7 +471,7 @@ def test_security():
         fail("SVG presentation-attr URL filter",
              "fill/filter/mask/marker/clip-path/cursor values must pass isSvgStyleSafe; style= must pass isSvgInlineStyleSafe")
     # (3) non-anchor href/xlink:href is #fragment-only; <a> keeps the scheme allowlist.
-    if 'name === "href" && tag === "a"' in all_jsx:
+    if 'if (ref.startsWith("#")) {' in all_jsx and '} else if (tag === "a" && !xlink) {' in all_jsx:
         ok("SVG href policy split: <a> click-nav allowlist vs #fragment-only auto-load refs")
     else:
         fail("SVG non-anchor href fragment-only",
@@ -660,7 +661,9 @@ def test_security():
         fail("guidelines control-char strip", "strip regex absent — prompt-injection scaffolding chars not removed")
 
     # 10. scheme check strips ASCII control/whitespace before matching (entity/whitespace bypass) (v12.44/45)
-    if 'replace(/[\\u0000-\\u0020]+/g, "").toLowerCase()' in all_jsx:
+    #     The fragment test skips leading control/whitespace as a URL parser does; every
+    #     other anchor value is parsed by sanitizeUrl, which rejects by parsed scheme.
+    if 'a.value.replace(/^[\\u0000-\\u0020]+/, "")' in all_jsx and 'const safe = sanitizeUrl(a.value);' in all_jsx:
         ok("SVG scheme check strips control/whitespace before scheme match")
     else:
         fail("SVG scheme normalization", "java\\tscript: / control-char bypass risk")
@@ -697,7 +700,7 @@ def test_security():
         fail("raw window.open of deck link", "deck-supplied links must go through openExternalLink")
     else:
         ok("no raw window.open() of deck-supplied links")
-    # Since v13.94 one shared list-element sanitizer does this for each block type.
+    # Since v13.96 one shared list-element sanitizer does this for each block type.
     if 'if (k === "link" || k === "href") {\n      if (t === "string") c[k] = sanitizeUrl(v);' in all_jsx:
         ok("item-level link fields sanitized in sanitizeBlock")
     else:
@@ -775,7 +778,7 @@ def test_css_color_exfil():
         fail("bgImage data:image-only", "bgImage must clamp to data:image/* like the image block")
 
     # (5) branding color scalars routed through the scrub (sanitizeString alone passes a short url()).
-    #     Since v13.94 the shared branding sanitizer does this on each door.
+    #     Since v13.96 the shared branding sanitizer does this on each door.
     _sb = re.search(r"\nfunction sanitizeBranding\(raw, fill\) \{\n([\s\S]*?)\n\}\n", imports)
     if _sb and 'scrubColorFields(b);' in _sb.group(1) and 'sanitizeBranding(raw.branding, true)' in imports:
         ok("branding accentColor/footerBg/footerColor scrubbed")
@@ -792,7 +795,7 @@ def test_css_color_exfil():
     # scrubSubObject supersedes scrubColorFields here (v13.46): branding is a raw
     # spread that keeps arbitrary KEYS, so it needs the `_`/`--` namespace drops and
     # the paint/layout scrubbers too, not just colour-value scrubbing.
-    # v13.94: the shared sanitizeBranding supersedes it on this door too (key
+    # v13.96: the shared sanitizeBranding supersedes it on this door too (key
     # allowlist, type / range clamps, color scrub, logo clamp).
     if "sanitizeBranding({ ...state.branding" in setb:
         ok("SET_BRANDING sanitizes the merged branding via the shared branding sanitizer")

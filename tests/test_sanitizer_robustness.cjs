@@ -97,7 +97,7 @@ const randomString = (rnd, alphabet, maxLen) => {
 
 // ━━━ 1. sanitizeString: same output as the implementation it replaced ━━━
 console.log("\n── sanitizeString: differential (oracle = previous implementation) ──");
-// ORACLE. sanitizeString before v13.94, in its slow and clear form. Do not
+// ORACLE. sanitizeString before v13.96, in its slow and clear form. Do not
 // "fix" it: it is the reference for the output. It is only called on short input.
 //   previous = true  : the verbatim previous implementation. Its last step is
 //                      ONE pass, so a tag opener can stay in the output.
@@ -169,7 +169,7 @@ function sanitizeStringDefect(s, n) {
 // ━━━ 2. isSvgStyleSafe: same result as the implementation it replaced ━━━
 console.log("\n── isSvgStyleSafe: differential (oracle = previous implementation) ──");
 {
-  // ORACLE. Verbatim copy of the checks of isSvgStyleSafe before v13.94 (the
+  // ORACLE. Verbatim copy of the checks of isSvgStyleSafe before v13.96 (the
   // comments are left out). Only called on short input.
   function oracleIsSvgStyleSafe(css) {
     if (typeof css !== "string" || css.length > 5000) return false;
@@ -486,7 +486,7 @@ console.log("\n── Complete clamps: containers, list elements, branding, rese
     if ((n > 200 || q > 200 || inner > 200) && !bad) bad = `${type}: ${n} items, ${q} quadrants, ${inner} nested`;
   }
   check("list counts are capped on each block type (items, quadrants and nested items <= 200)", !bad, bad);
-  // No cap or limit is lower than before v13.94: a reload must not cut content
+  // No cap or limit is lower than before v13.96: a reload must not cut content
   // that the editor wrote. A list or key that had a limit keeps exactly that
   // limit; one that had no limit gets a generous one.
   {
