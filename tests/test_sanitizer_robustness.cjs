@@ -727,7 +727,10 @@ console.log("\n── Example decks keep their content ──");
 // ━━━ 6. Time budget: the work grows in proportion to the input size ━━━
 console.log("\n── Time budget ──");
 {
-  const BUDGET_MS = 200;
+  // A wide budget: linear code needs about 0.1 s here, and the super-linear code
+  // that this test guards against needs 10 s or more. A tight budget fails
+  // under CI load for no reason.
+  const BUDGET_MS = 2000;
   const M = 1000000;
   const shapes = {
     "open run": "<".repeat(2 * M),
