@@ -164,9 +164,11 @@ const velaClipboardReadSlides = async () => {
   return [];
 };
 
-const VELA_VERSION = "13.94";
+const VELA_VERSION = "13.97";
 const VELA_CHANGELOG = [
-  { v: "13.94", d: "Skill: the description now names the Playwright screenshot runbook for repo checkouts." },
+  { v: "13.97", d: "Skill: the description now names the Playwright screenshot runbook for repo checkouts." },
+  { v: "13.96", d: ["Security (hardening, low): deck sanitizers now run in linear time on malformed text and no longer stop on unexpected value types.", "Deck import: slide, block, list-item and branding fields are held to their real type, range and count.", "One shared rule for list items, and one for branding on import, reload and edit.", "Deck text filter: no markup opener can stay in the output; a run of '<' directly before a letter is removed whole.", "Branding: a color is checked, never cut; footer text keeps the typed characters.", "Deck validator: a file that cannot be read gives a normal error; the error report is bounded; warnings never change the result.", "Regression tests added."] },
+  { v: "13.95", d: ["Security (hardening, low): Deck SVG: attributes are now judged by namespace and local name against an explicit allowlist, so alternative spellings and unknown attributes are dropped.", "Deck SVG: links follow the block-link rule (web and mail links, and links inside the same SVG); other link forms are dropped.", "Deck SVG: an external link opens in a new tab; link navigation attributes from the deck are not kept.", "Deck SVG: size and work limits keep the sanitizer time in proportion to the input; an SVG above the limits is dropped.", "Regression tests added."] },
   { v: "13.93", d: ["Security (hardening, low): Desktop: the agent gatekeeper no longer writes its startup secret to the extension log.", "Regression tests added."] },
   { v: "13.92", d: ["Dev: headless UI test battery parks the pointer outside the page, so newer headless browsers send no hover events to Present.", "Dev: a layout test accepts the alignment names that newer Chromium reports."] },
   { v: "13.91", d: ["Security (hardening, low): host-published state flags are now read by exact type through one shared helper, so page content cannot stand in for a host signal.", "Deck SVG: element ids in the app's reserved name space are dropped; other ids and their references stay.", "Regression tests added."] },
@@ -561,13 +563,58 @@ function sanitizeString(val, maxLen = 500) {
   // Defense-in-depth: strip NULL bytes (sentinel safety for parseInline link
   // extraction), then strip HTML tags. A single pass of /<[^>]*>/ is incomplete:
   // it needs a closing '>', so an unclosed or regex-reconstructed '<script...'
-  // could survive. We repeat the tag strip to a fixpoint, then drop any residual
-  // tag-opening '<' (one followed by a letter, '!' or '/'). A bare '<' used as
-  // math (e.g. 'a < b') is preserved. Truncate last.
+  // could survive. We strip tags to a fixpoint, then drop each residual
+  // tag-opening RUN of '<' (a run that ends at a letter, '!' or '/'). A bare '<'
+  // used as math (e.g. 'a < b') is preserved. Truncate last.
+  // INVARIANT: the output never matches /<[a-zA-Z!\/]/.
+  //
+  // LINEAR TIME (v13.96): the strip runs only on the part up to the LAST '>'.
+  // There each '<' has a '>' after it, so each match attempt succeeds and the
+  // scan never restarts over a long unclosed run. No match can start after the
+  // last '>', so the tail is copied as is. The first pass removes every '<' of
+  // the head, so the "repeat until stable" loop ends after one more linear pass
+  // that finds no match; it stays so that the fixpoint is explicit in the code.
+  // The loop must run on the HEAD only: on the whole string its last pass scans
+  // the unclosed tail once for each '<' in it (quadratic on hostile input).
   let out = val.replace(/\u0000/g, "");
-  let prev;
-  do { prev = out; out = out.replace(/<[^>]*>/g, ""); } while (out !== prev);
-  return out.replace(/<(?=[a-zA-Z!/])/g, "").slice(0, maxLen);
+  const lastGt = out.lastIndexOf(">");
+  if (lastGt !== -1) {
+    let head = out.slice(0, lastGt + 1);
+    let prev;
+    do { prev = head; head = head.replace(/<[^>]*>/g, ""); } while (head !== prev);
+    out = head + out.slice(lastGt + 1);
+  }
+  // The opener strip takes the whole RUN: with one '<' only, the '<' before it
+  // becomes the new opener. /<+/g has no condition after the run, so it does
+  // not backtrack (linear); the callback reads one character.
+  return out.replace(/<+/g, (run, at, str) => (/[a-zA-Z!/]/.test(str.charAt(at + run.length)) ? "" : run)).slice(0, maxLen);
+}
+
+// TOTAL text coercion for an untrusted deck value. Never throws and never calls
+// a method of the value: a JSON object can carry its own `toString` / `valueOf`
+// key, and String(v) or a template literal on it throws a TypeError in the
+// middle of the sanitizer. Type-check first, coerce never (secure-coding §3.2):
+// string -> as is; finite number / boolean -> its text (same as String(v));
+// all other types (null, object, array, function, symbol, bigint, NaN,
+// Infinity) -> "". Use this in place of String(v) on each deck value.
+function deckText(v) {
+  if (typeof v === "string") return v;
+  if (typeof v === "number") return Number.isFinite(v) ? String(v) : "";
+  if (typeof v === "boolean") return v ? "true" : "false";
+  return "";
+}
+// A plain JSON object (not null, not an array).
+const isPlainDeckObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+// ONE reserved-name guard for deck-supplied KEYS and for deck strings that our
+// code uses as a key of a plain object (ids, keyword tokens). Such a name reads
+// an inherited member (a function) instead of "missing", and an own `__proto__`
+// key changes the prototype of a later copy. `prototype` is added for symmetry.
+const isReservedObjectKey = (k) => k === "prototype" || k in Object.prototype;
+// Shallow copy of a deck object without reserved own keys.
+function withoutReservedKeys(obj) {
+  const out = {};
+  for (const k of Object.keys(obj)) if (!isReservedObjectKey(k)) out[k] = obj[k];
+  return out;
 }
 
 // deckTitle is re-assigned raw (not run through sanitizeString) at a handful of
@@ -578,7 +625,7 @@ function sanitizeString(val, maxLen = 500) {
 // still ride into state/storage. Small robustness coercion: always a string,
 // capped to a sane title length. (v13.26, F-12)
 function sanitizeDeckTitle(t) {
-  return String(t == null ? "" : t).slice(0, 200) || "Untitled";
+  return deckText(t).slice(0, 200) || "Untitled";
 }
 
 // Deck-level presentation session { start, end } (epoch ms). Numbers only: the
@@ -735,6 +782,68 @@ const SVG_URL_REF_ATTRS = new Set([
   "marker", "marker-start", "marker-mid", "marker-end", "cursor", "color-profile",
 ]);
 
+// SECURITY (v13.95): ATTRIBUTE allowlist for deck SVG — the attribute side of
+// SVG_ALLOWED_TAGS. Names are LOWER-CASED LOCAL names of attributes in NO
+// namespace; sanitizeSvgMarkup decides on (namespaceURI, localName), never on
+// the qualified name, because the qualified name is only one spelling: the
+// prefix is chosen by the document, and the output is read again by an HTML
+// parser (render) and by XML consumers (exports), which do not agree on what a
+// prefixed name means. Anything not listed here is dropped, so an unknown or
+// future attribute fails closed instead of depending on a denylist entry.
+// The set is the geometry / presentation / filter-primitive vocabulary of the
+// elements in SVG_ALLOWED_TAGS. Deliberately absent: every event handler,
+// class / role / aria-* / tabindex / data-* (app-chrome tie-ins),
+// pointer-events, src / srcset, all animation-timing attributes, and the
+// navigation attributes of <a> other than href (the sanitizer itself writes a
+// constant target / rel on an external link; a deck value never survives), and
+// every element above the per-element attribute bound. The VALUE gates (href,
+// style, url-reference attributes, reserved ids, root-blocked attributes) still
+// run on the attributes this list admits — it is an additional gate, not a
+// replacement.
+const SVG_ALLOWED_ATTRS = new Set([
+  // core / structure
+  "id", "lang", "style", "href", "version", "baseprofile", "systemlanguage",
+  // conditional processing (<switch> branch choice; inert tokens, no fetch)
+  "requiredextensions", "requiredfeatures",
+  "viewbox", "preserveaspectratio", "x", "y", "width", "height", "transform",
+  "transform-origin",
+  // shapes / paths
+  "cx", "cy", "r", "rx", "ry", "x1", "y1", "x2", "y2", "d", "points", "pathlength",
+  // paint
+  "fill", "fill-opacity", "fill-rule", "stroke", "stroke-opacity", "stroke-width",
+  "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray",
+  "stroke-dashoffset", "paint-order", "vector-effect", "opacity", "color",
+  "display", "visibility", "overflow", "cursor", "shape-rendering",
+  "image-rendering", "text-rendering", "color-rendering", "color-interpolation",
+  "color-interpolation-filters", "clip-path", "clip-rule", "mask", "mask-type",
+  "filter", "marker", "marker-start", "marker-mid", "marker-end",
+  // gradients / patterns / markers / masks / clips
+  "offset", "stop-color", "stop-opacity", "gradientunits", "gradienttransform",
+  "spreadmethod", "fx", "fy", "fr", "patternunits", "patterncontentunits",
+  "patterntransform", "markerwidth", "markerheight", "markerunits", "refx", "refy",
+  "orient", "maskunits", "maskcontentunits", "clippathunits",
+  // text
+  "dx", "dy", "rotate", "textlength", "lengthadjust", "startoffset", "method",
+  "spacing", "side", "text-anchor", "dominant-baseline", "alignment-baseline",
+  "baseline-shift", "font-family", "font-size", "font-size-adjust", "font-stretch",
+  "font-style", "font-variant", "font-weight", "letter-spacing", "word-spacing",
+  "text-decoration", "kerning", "direction", "unicode-bidi", "writing-mode",
+  "glyph-orientation-horizontal", "glyph-orientation-vertical",
+  // SVG fonts (deprecated, declarative only)
+  "unicode", "glyph-name", "glyphref", "format", "arabic-form", "orientation",
+  "horiz-adv-x", "horiz-origin-x", "horiz-origin-y", "vert-adv-y", "vert-origin-x",
+  "vert-origin-y", "u1", "u2", "g1", "g2", "k",
+  // filters and filter primitives ("type" is admitted on fe* elements only)
+  "filterunits", "primitiveunits", "in", "in2", "result", "mode", "values",
+  "tablevalues", "slope", "intercept", "amplitude", "exponent", "operator",
+  "k1", "k2", "k3", "k4", "order", "kernelmatrix", "divisor", "bias", "targetx",
+  "targety", "edgemode", "kernelunitlength", "preservealpha", "surfacescale",
+  "diffuseconstant", "specularconstant", "specularexponent", "lighting-color",
+  "scale", "xchannelselector", "ychannelselector", "azimuth", "elevation",
+  "stddeviation", "flood-color", "flood-opacity", "radius", "z", "pointsatx",
+  "pointsaty", "pointsatz", "limitingconeangle", "basefrequency", "numoctaves",
+  "seed", "stitchtiles",
+]);
 // A URL scheme token that the browser will fetch. Used by isSvgStyleSafe below:
 // the `//` reject there assumes an authority is written with its slashes, but the
 // URL parser canonicalizes the SPECIAL schemes without them (`https:host/p` is
@@ -886,6 +995,51 @@ const SVG_ROOT_BLOCKED = new Set(["transform", "transform-origin", "transform-bo
 // payloads slipped through child node types (CDATA/comment/PI), see v12.52.
 function isSvgStyleSafe(css) {
   if (typeof css !== "string" || css.length > 5000) return false;
+  // LINEAR-TIME scanners (v13.96). Each one gives the same result as the regex
+  // it replaced; the regex form restarted its scan at each character of a long
+  // run, so the work grew with the square of the run length. They are nested
+  // here so that this function stays self-contained.
+  // tests/test_sanitizer_robustness.cjs compares old and new on random input.
+  //
+  // fnCalls: each `name(` in the CSS, in source order. `name` starts at the
+  // first letter of a [\w-] run and ends at the end of the run; `quoted` is true
+  // when a quote follows the paren. Same matches as
+  //   /[a-z][\w-]*(?=\s*\()/gi      (all names)
+  //   /[a-z][\w-]*\s*\(\s*['"]/gi   (names where quoted is true)
+  // One regex match for each whole run, so each character is read a fixed
+  // number of times.
+  const cssFunctionCalls = () => {
+    const calls = [];
+    const run = /[\w-]+/g;
+    const tail = /\s*\(\s*(['"])?/y;
+    let m;
+    while ((m = run.exec(css))) {
+      const name = m[0].replace(/^[^a-zA-Z]+/, "");
+      if (!name) continue;
+      tail.lastIndex = run.lastIndex;
+      const t = tail.exec(css);
+      if (t) calls.push({ name, quoted: !!t[1] });
+    }
+    return calls;
+  };
+  // Same result as /\b[\d.]+(?:vw|vh|...|cqb)\b/i.test(css). For each whole
+  // [\d.] run that a unit follows, the old regex needed a word boundary
+  // somewhere in the run: at its start, or between a digit and a dot.
+  const cssHasViewportUnit = () => {
+    const run = /[\d.]+/g;
+    const unit = /(?:vw|vh|vmin|vmax|vi|vb|dvw|dvh|dvi|dvb|svw|svh|lvw|lvh|cqw|cqh|cqi|cqb)\b/iy;
+    let m;
+    while ((m = run.exec(css))) {
+      unit.lastIndex = run.lastIndex;
+      if (!unit.test(css)) continue;
+      const r = m[0];
+      const hasDot = r.indexOf(".") !== -1;
+      if (hasDot && /\d/.test(r)) return true;
+      const prevIsWord = m.index > 0 && /\w/.test(css[m.index - 1]);
+      if (prevIsWord === hasDot) return true;
+    }
+    return false;
+  };
   if (css.indexOf("\\") !== -1) return false;
   if (css.indexOf("<") !== -1) return false;
   if (css.indexOf("]]>") !== -1) return false;
@@ -951,8 +1105,8 @@ function isSvgStyleSafe(css) {
   // and is already validated to be a #fragment above. Function-name-agnostic, so
   // functions that don't exist yet cannot reopen this. Closes the residual
   // image-set() bypass of the v12.53 url() exfil fix.
-  const fnStr = css.match(/[a-z][\w-]*\s*\(\s*['"]/gi);
-  if (fnStr && fnStr.some((m) => !/^url\s*\(/i.test(m))) return false;
+  const fnCalls = cssFunctionCalls();
+  if (fnCalls.some((f) => f.quoted && f.name.toLowerCase() !== "url")) return false;
   // Function ALLOWLIST (see SVG_VALUE_FNS). The rules above reject the ways a URL
   // can be SPELLED; this rejects the functions that can DEREFERENCE one. Without
   // it a relative reference — no scheme, no //, no quote, no url() token — is
@@ -960,8 +1114,7 @@ function isSvgStyleSafe(css) {
   // being fetched. Two independent gates instead of one, so neither has to be
   // perfect. Escapes and comments are already rejected, so a function token cannot
   // be obfuscated past this scan.
-  const fnNames = css.match(/[a-z][\w-]*(?=\s*\()/gi);
-  if (fnNames && fnNames.some((n) => !SVG_VALUE_FNS.has(n.toLowerCase()))) return false;
+  if (fnCalls.some((f) => !SVG_VALUE_FNS.has(f.name.toLowerCase()))) return false;
   // UI-integrity: reject CSS layout/positioning properties. SVG paint via inline
   // style is fine (fill/stroke/opacity/stroke-width/…), but position/inset/z-index/
   // pointer-events let a deck element ESCAPE its container and overlay, hide, or
@@ -973,7 +1126,7 @@ function isSvgStyleSafe(css) {
   if (/(?:^|[;{}\s])(?:position|top|left|right|bottom|inset(?:-block|-inline)?(?:-start|-end)?|z-index|pointer-events)\s*:/i.test(css)) return false;
   // Viewport-relative sizing is itself an overlay primitive (a 100vw×100vh element);
   // legit SVG paint never needs it.
-  if (/\b[\d.]+(?:vw|vh|vmin|vmax|vi|vb|dvw|dvh|dvi|dvb|svw|svh|lvw|lvh|cqw|cqh|cqi|cqb)\b/i.test(css)) return false;
+  if (cssHasViewportUnit()) return false;
   return true;
 }
 
@@ -1012,6 +1165,85 @@ function isSvgInlineStyleSafe(css, tag) {
 function sanitizeSvgMarkup(raw) {
   if (typeof raw !== "string") return "";
   try {
+    const SVG_NS = "http://www.w3.org/2000/svg";
+    const XLINK_NS = "http://www.w3.org/1999/xlink";
+    const XML_NS = "http://www.w3.org/XML/1998/namespace";
+    const XMLNS_NS = "http://www.w3.org/2000/xmlns/";
+    // SECURITY (v13.95): WORK BOUNDS, so that sanitizing costs time in proportion
+    // to the input and one hostile string cannot hold the main thread. The svg
+    // block and the lane diagram are sliced by their callers; the data-URI image
+    // path (sanitizeImageDataUri) is not, so the bounds live here and hold for
+    // every caller. All three FAIL CLOSED (§3.3: a guard drops, it never skips).
+    // Sized against real content: the largest SVG in this repository has about
+    // 2,000 characters, 27 elements and 21 attributes on one element; these
+    // limits leave a wide margin for exported illustrations and logos.
+    //  - MAX_CHARS: longer markup is rejected before it is parsed;
+    //  - MAX_ELEMENTS: the walk stops and rejects the whole markup;
+    //  - MAX_ATTRS: an element with more attributes is dropped with its subtree
+    //    BEFORE any per-attribute work. Removal from a live attribute map costs
+    //    time in proportion to the size of the map, so without this bound the
+    //    attribute pass is quadratic in the attribute count of one element.
+    //    A copy of, or a loop over, a live attribute map has the same cost, so
+    //    the test is on `attributes.length`, before either. The output checks
+    //    below only see elements that passed it;
+    //  - MAX_NS_WORK: the XML parser does work for every element in proportion
+    //    to the namespace declarations in scope, before the walk sees a node.
+    //    Only the text can bound that: (declarations) x (tag starts), both
+    //    counted from the raw string, is an upper limit of that product.
+    //    Ordinary files have about ten declarations, or one per referencing
+    //    element, and stay far below the limit.
+    // PROPERTY: the output always passes these bounds as input, because the app
+    // sanitizes again on storage reload and on render, and content that passed
+    // once must not be lost later. The sanitizer can add text (escapes, the
+    // default declaration, the XLink declaration, the two link constants), so:
+    //  - the two text bounds (overTextBounds) are tested on the OUTPUT too,
+    //    before the output checks parse it, and an output above them is
+    //    rejected. No later step runs on text above MAX_CHARS;
+    //  - MAX_ATTRS does not count what the sanitizer itself can add to an
+    //    element: namespace declarations and the two link constants
+    //    (MAX_ATTRS_OWN of them at most);
+    //  - the wrapper element counts toward MAX_ELEMENTS when it is emitted.
+    const MAX_CHARS = 1000000, MAX_ELEMENTS = 50000, MAX_ATTRS = 64, MAX_ATTRS_OWN = 4, MAX_NS_WORK = 1000000;
+    const overTextBounds = (str) => str.length > MAX_CHARS
+      || (str.split("xmlns").length - 1) * (str.split("<").length - 1) > MAX_NS_WORK;
+    if (overTextBounds(raw)) return "";
+
+    // (Nested, like the output checks below, so the sanitizer stays self-contained.)
+    // The decision on ONE attribute of a deck SVG element, taken on its namespace
+    // and local name. Shared by the sanitizing walk and by the output check in
+    // sanitizeSvgMarkup so the two cannot drift. Returns the lower-cased local name
+    // under which the value gates must judge the attribute ("href" for an XLink
+    // href too), or "" when the attribute must be dropped, or "ns" for a permitted
+    // namespace attribute that carries no value to gate, or "nav" for one of the
+    // two navigation constants of <a>.
+    //  - no namespace: the name must be in SVG_ALLOWED_ATTRS. The one exception
+    //    is <a target="_blank"> / <a rel="noopener noreferrer">, with exactly
+    //    these values: the walk writes them on an external link so a click
+    //    opens a new tab instead of replacing the app page. The walk removes
+    //    every deck-supplied target / rel first, so only its own constants can
+    //    be in the output, and the output check accepts nothing else;
+    //  - XLink: only href — an XLink href is a real reference whatever prefix the
+    //    document bound to that namespace;
+    //  - xml: only space / lang (never base, which re-aims relative references);
+    //  - xmlns: only the default SVG declaration and the standard xlink binding —
+    //    a custom binding is how a prefix alias is made, and a foreign vocabulary
+    //    has no use in a diagram;
+    //  - any other namespace: dropped.
+    function svgAttrKind(a, tag) {
+      const ns = a.namespaceURI, local = a.localName || "", name = local.toLowerCase();
+      if (ns === null) {
+        if (tag === "a" && ((local === "target" && a.value === "_blank") || (local === "rel" && a.value === "noopener noreferrer"))) return "nav";
+        if (!SVG_ALLOWED_ATTRS.has(name) && !(name === "type" && tag.startsWith("fe"))) return "";
+        return name;
+      }
+      if (ns === XLINK_NS) return name === "href" ? "href" : "";
+      if (ns === XML_NS) return a.prefix === "xml" && (local === "space" || local === "lang") ? "ns" : "";
+      if (ns === XMLNS_NS) {
+        if (a.name === "xmlns" && a.value === SVG_NS) return "ns";
+        if (a.name === "xmlns:xlink" && a.value === XLINK_NS) return "ns";
+      }
+      return "";
+    }
     // Output-side mutation-XSS backstop (nested so the whole sanitizer stays
     // self-contained). The sanitized string is about to be handed to
     // dangerouslySetInnerHTML, which re-parses it in HTML mode. Re-parse it here
@@ -1031,9 +1263,38 @@ function sanitizeSvgMarkup(raw) {
       }
       return true;
     };
+    // The same backstop for the XML view. The HTML re-parse above is what the
+    // render sink sees; the exporters and the data-URI image path hand the same
+    // string to XML consumers, which resolve namespaces. Re-parse the output as
+    // XML and require every element and attribute to pass the SAME decision the
+    // walk applied (svgAttrKind), with every XLink href a same-document
+    // reference under the standard prefix, and the XLink declaration on the
+    // root only. Fails closed if serialization, or a future edit of the walk,
+    // lets a prefix alias or a foreign namespace through. (v13.95)
+    const xmlViewIsClean = (str) => {
+      const d = new DOMParser().parseFromString(str, "image/svg+xml");
+      if (d.querySelector("parsererror")) return false;
+      for (const el of d.querySelectorAll("*")) {
+        if (el.prefix || el.namespaceURI !== SVG_NS) return false;
+        const tag = (el.localName || "").toLowerCase();
+        for (const a of el.attributes) {
+          const kind = svgAttrKind(a, tag);
+          if (!kind) return false;
+          if (a.namespaceURI === XLINK_NS && (a.name !== "xlink:href" || !a.value.startsWith("#"))) return false;
+          if (a.name === "xmlns:xlink" && el !== d.documentElement) return false;
+        }
+      }
+      return true;
+    };
     const doc = new DOMParser().parseFromString(`<svg xmlns="http://www.w3.org/2000/svg">${raw}</svg>`, "image/svg+xml");
     const err = doc.querySelector("parsererror");
     if (err) return "";
+    // xmlns:xlink declarations seen, and whether any XLink attribute was kept.
+    // Every one of them is removed after the walk; the root of the output gets
+    // the one declaration when a reference stays.
+    const xlinkDecls = [];
+    let xlinkKept = false;
+    let elements = 0, kept = 0;
     const walk = (node) => {
       const children = Array.from(node.childNodes);
       for (const child of children) {
@@ -1043,6 +1304,8 @@ function sanitizeSvgMarkup(raw) {
         // serialized string is re-parsed as HTML by dangerouslySetInnerHTML (mutation XSS).
         if (child.nodeType !== 1 && child.nodeType !== 3) { child.remove(); continue; }
         if (child.nodeType === 1) {
+          // Work bound (see MAX_ELEMENTS): reject the whole markup, caught below.
+          if (++elements > MAX_ELEMENTS) throw new Error("svg: too many elements");
           const tag = child.localName.toLowerCase();
           // SECURITY (v12.54): allowlist — anything not explicitly known-safe is removed.
           // Replaces the previous SVG_BLOCKED_TAGS blocklist (inherently incomplete).
@@ -1055,67 +1318,101 @@ function sanitizeSvgMarkup(raw) {
           // point, or a parser quirk) is exactly the construct that re-parses
           // differently at the HTML dangerouslySetInnerHTML sink. Drop anything
           // outside the SVG namespace. Mirrors DOMPurify's _checkValidNamespace.
-          if (child.namespaceURI !== "http://www.w3.org/2000/svg") { child.remove(); continue; }
+          if (child.namespaceURI !== SVG_NS) { child.remove(); continue; }
+          // A PREFIXED element in the SVG namespace is the element form of a
+          // prefix alias: an XML consumer reads it as the allowlisted element,
+          // the HTML sink reads the qualified name as an unknown one. The two
+          // views must not differ, and no deck diagram needs a prefix on an
+          // SVG element, so drop it with its subtree. (v13.95)
+          if (child.prefix) { child.remove(); continue; }
+          // Work bound (see MAX_ATTRS): no diagram element needs this many
+          // attributes. Drop the element before the attribute pass looks at it.
+          // The cheap test on the length comes first; the exact count then
+          // reads at most MAX_ATTRS + MAX_ATTRS_OWN attributes.
+          if (child.attributes.length > MAX_ATTRS + MAX_ATTRS_OWN) { child.remove(); continue; }
+          if (child.attributes.length > MAX_ATTRS) {
+            let counted = 0;
+            for (const a of child.attributes) if (a.namespaceURI !== XMLNS_NS && svgAttrKind(a, tag) !== "nav") counted++;
+            if (counted > MAX_ATTRS) { child.remove(); continue; }
+          }
           // <style> is not in SVG_ALLOWED_TAGS (removed at the allowlist check
           // above) — an inline stylesheet is document-global, not SVG-scoped, so
           // it is dropped outright rather than filtered. isSvgStyleSafe still runs
           // on the inline style="" attribute and url-ref attrs (element-local reach)
           // in the attribute pass below.
           const attrs = Array.from(child.attributes);
+          // Set by the href gate below, used after the loop: the kept XLink href
+          // (at most one per element), and whether <a> kept an external link.
+          let xlinkRef = null, external = false;
           for (const a of attrs) {
-            const name = a.name.toLowerCase();
-            if (name.startsWith("on")) { child.removeAttribute(a.name); continue; }
+            const drop = () => child.removeAttributeNode(a);
+            // SECURITY (v13.95): one decision per attribute, on namespace + LOCAL
+            // name (svgAttrKind), and by allowlist. Every check below uses the
+            // normalized `name`, so a prefixed spelling and the plain spelling of
+            // the same attribute are always judged the same way, and an attribute
+            // nobody listed is dropped here rather than surviving by default.
+            const name = svgAttrKind(a, tag);
+            if (!name) { drop(); continue; }
+            if (name === "ns") { if (a.name === "xmlns:xlink") xlinkDecls.push([child, a]); continue; }
+            // A deck-supplied target / rel never survives, whatever its value. The
+            // constants are written after the loop, for an external link only.
+            if (name === "nav") { drop(); continue; }
+            // The checks from here to the href gate name attributes the allowlist
+            // already excludes. They stay as a second layer (§0.2: a denylist only
+            // on top of an allowlist) so that a later addition to
+            // SVG_ALLOWED_ATTRS cannot re-admit one of these classes.
+            if (name.startsWith("on")) { drop(); continue; }
             // UI-integrity (namespace forgery, §3.13): the app marks its own chrome
             // and export plumbing with data-* attributes and queries them. No deck
-            // feature needs data-* in SVG, so drop every one (both spellings: a
-            // prefixed name keeps "data-…" as its localName).
-            if (name.startsWith("data-") || (a.localName || "").toLowerCase().startsWith("data-")) { child.removeAttribute(a.name); continue; }
+            // feature needs data-* in SVG, so drop every one.
+            if (name.startsWith("data-")) { drop(); continue; }
             // UI-integrity (§3.15): class lets deck SVG opt into the app's global
             // stylesheet rules (hover transforms etc. on the root <svg>, which
             // SVG_ROOT_BLOCKED forbids as attributes). role / aria-* / tabindex /
             // autofocus let deck SVG take focus and pose as app widgets that the
             // keyboard handlers treat specially. No deck diagram needs them; paint
             // uses presentation attributes and refs use id, which stays.
-            // Both spellings, as for data-* above.
-            const chromeAttr = /^(?:class|role|tabindex|autofocus|aria-.*)$/;
-            if (chromeAttr.test(name) || chromeAttr.test((a.localName || "").toLowerCase())) { child.removeAttribute(a.name); continue; }
+            if (/^(?:class|role|tabindex|autofocus|aria-.*)$/.test(name)) { drop(); continue; }
             // Reserved host namespace (second layer; velaHostValue is the primary
             // control): the app's own `__vela` global names are never a diagram
             // reference, so an id there is dropped. Every other id stays, so
             // url(#id) / href="#id" references keep working.
-            if ((name === "id" || (a.localName || "").toLowerCase() === "id") && /^__vela/i.test(a.value)) { child.removeAttribute(a.name); continue; }
+            if (name === "id" && /^__vela/i.test(a.value)) { drop(); continue; }
             // src/srcset never appear on legitimate SVG elements (SVG uses href/
             // xlink:href), so they survive the SVG parse inert — but the sanitized
             // string is later parsed in an HTML context (dangerouslySetInnerHTML into a
             // <div>), where <image> is the HTML alias for <img> and src/srcset become a
             // zero-click external fetch on render. Strip them outright. (v12.62)
-            if (name === "src" || name === "srcset") { child.removeAttribute(a.name); continue; }
-            // SECURITY: href/xlink:href are ALLOWLIST after DOMParser normalization.
-            // Entities (&#x3a;, &#58;, &#115;) are already decoded by the parser; we strip
-            // ASCII control/whitespace (browsers ignore them inside a scheme — "java\tscript:"
-            // is "javascript:"), then check via fixed allowlists. Mixed-case is folded by
-            // toLowerCase(). Blocklist alone would let file:, blob:, chrome:, intent:, etc.
-            if (name === "href" || name === "xlink:href") {
-              const norm = a.value.replace(/[\u0000-\u0020]+/g, "");
-              const lower = norm.toLowerCase();
-              // <a href> = BUCKET B (click nav): http/https/mailto/tel only.
-              // Every OTHER href/xlink:href (image/feImage/use/tref/altGlyph/…) =
-              // BUCKET A (auto-fetched on render): same-document #fragment ONLY — no
-              // external, no data:, no blob:. Vela decks load nothing external. Closes
-              // <feImage href> (Roundcube-class) + external <image href> zero-click
-              // beacons the old http/https allowance left open on non-anchors. (v12.59)
-              if (name === "href" && tag === "a") {
-                const m = norm.match(/^([a-z][a-z0-9+\-.]*):/i);
-                if (m && !["http", "https", "mailto", "tel"].includes(m[1].toLowerCase())) { child.removeAttribute(a.name); continue; }
-              } else if (!lower.startsWith("#")) {
-                child.removeAttribute(a.name); continue;
-              }
+            if (name === "src" || name === "srcset") { drop(); continue; }
+            // SECURITY: href, in no namespace or in the XLink namespace under ANY
+            // prefix, is an ALLOWLIST with ONE URL gate. Entities are already
+            // decoded by the parser.
+            //  - A same-document "#fragment" reference is kept on every element.
+            //    Leading control/whitespace (which a URL parser skips) is removed
+            //    so the emitted value is the one that was judged.
+            //  - <a href> = BUCKET B (click navigation): the canonical sanitizeUrl
+            //    gate, the same one block.link uses — explicit absolute scheme
+            //    from its allowlist, no backslash or schemeless-authority forms —
+            //    and its canonical result is what is written back (§3.1). There is
+            //    no second, weaker copy of that gate here (§0.4).
+            //  - Every OTHER href (image/feImage/tref/altGlyph/…) = BUCKET A
+            //    (auto-fetched on render): same-document #fragment ONLY — no
+            //    external, no data:, no blob:. Vela decks load nothing external.
+            //    An XLink href is held to this bar on <a> too. (v12.59, v13.95)
+            if (name === "href") {
+              const xlink = a.namespaceURI === XLINK_NS;
+              const ref = a.value.replace(/^[\u0000-\u0020]+/, "");
+              if (ref.startsWith("#")) {
+                if (ref !== a.value) a.value = ref;
+              } else if (tag === "a" && !xlink) {
+                const safe = sanitizeUrl(a.value);
+                if (!safe) { drop(); continue; }
+                if (safe !== a.value) a.value = safe;
+                external = true;
+              } else { drop(); continue; }
+              if (xlink) xlinkRef = a;
+              continue;
             }
-            const val = a.value.trim().toLowerCase();
-            // Scheme check ignores ASCII whitespace/control chars (browsers strip tab/newline/CR inside URL schemes — "java\tscript:" === "javascript:")
-            const scheme = a.value.replace(/[\u0000-\u0020]+/g, "").toLowerCase();
-            if ((name === "href" || name === "xlink:href") && (scheme.startsWith("javascript:") || scheme.startsWith("data:") || scheme.startsWith("vbscript:"))) { child.removeAttribute(a.name); continue; }
-            if (name === "xlink:href" && !val.startsWith("#")) { child.removeAttribute(a.name); continue; }
             // BUCKET A — CSS / presentation references that auto-fetch on render:
             // style="…" plus paint/filter/mask/marker/clip-path/cursor attributes.
             // isSvgStyleSafe allows only url(#fragment); rejects external url(),
@@ -1141,22 +1438,59 @@ function sanitizeSvgMarkup(raw) {
             // sibling blocks and the branding layer. Strip it there. Inner
             // viewport-establishing elements keep it: <marker overflow="visible">
             // is the standard arrowhead idiom and cannot escape the root's clip.
-            if (tag === "svg" && SVG_ROOT_BLOCKED.has(name)) { child.removeAttribute(a.name); continue; }
+            if (tag === "svg" && SVG_ROOT_BLOCKED.has(name)) { drop(); continue; }
             // pointer-events is named in isSvgStyleSafe's UI-integrity denylist but
             // was reachable as a presentation attribute — the same asymmetry the
             // property allowlist exists to remove. It makes an interceptor that
             // paints nothing at all (fill="none"/opacity:0) still take clicks, so
             // it amplifies any relocation primitive. Strip it in both spellings.
-            if (name === "pointer-events") { child.removeAttribute(a.name); continue; }
+            if (name === "pointer-events") { drop(); continue; }
             const urlRefAttr = SVG_URL_REF_ATTRS.has(name) || CSS_PAINT_KEY.test(cssKeyStem(name));
-            if (urlRefAttr && !cssOk(a.value)) { child.removeAttribute(a.name); continue; }
+            if (urlRefAttr && !cssOk(a.value)) { drop(); continue; }
           }
+          if (xlinkRef) {
+            // Re-emit under the standard prefix. No document-chosen alias
+            // reaches the output, whatever prefix a serializer would pick on
+            // its own. The binding is NOT declared here: one declaration per
+            // element makes the output larger than the input by a factor, and
+            // changes the attribute count that a second pass reads. The root
+            // of the output gets the one declaration after the walk.
+            if (xlinkRef.name !== "xlink:href") {
+              const v = xlinkRef.value;
+              child.removeAttributeNode(xlinkRef);
+              child.setAttributeNS(XLINK_NS, "xlink:href", v);
+            }
+            xlinkKept = true;
+          }
+          // An external link opens in a new tab and gives the new page no handle
+          // on this one. Without the constant target, a click replaces the app
+          // page itself. These are our values, never the deck's (see "nav").
+          if (external) { child.setAttribute("target", "_blank"); child.setAttribute("rel", "noopener noreferrer"); }
+          kept++;
           walk(child);
         }
       }
     };
     const root = doc.documentElement;
     walk(root);
+    const top = Array.from(root.children);
+    const outEl = (top.length === 1 && (top[0].localName || "").toLowerCase() === "svg") ? top[0] : root;
+    // ONE canonical XLink binding: no declaration on any descendant (the walk
+    // kept only standard ones, so nothing between the root and a reference can
+    // bind the prefix to another namespace), and the standard declaration on
+    // the root of the output when a reference stays. It is put where a parse of
+    // the output lists it — with the declarations, before the other attributes,
+    // after the default one — so the attribute order of the output is the
+    // order a second pass reads, and pass 2 returns pass 1. (The rebuild
+    // handles one element, of at most MAX_ATTRS + MAX_ATTRS_OWN attributes.)
+    for (const [el, decl] of xlinkDecls) el.removeAttributeNode(decl);
+    if (xlinkKept) {
+      const rest = Array.from(outEl.attributes);
+      for (let i = rest.length - 1; i >= 0; i--) outEl.removeAttributeNode(rest[i]);
+      for (const r of rest) if (r.name === "xmlns") outEl.setAttributeNodeNS(r);
+      outEl.setAttributeNS(XMLNS_NS, "xmlns:xlink", XLINK_NS);
+      for (const r of rest) if (r.name !== "xmlns") outEl.setAttributeNodeNS(r);
+    }
     // The sanitized markup is injected via dangerouslySetInnerHTML into an HTML
     // <div>. If the returned string is not SVG-scoped at the top level, the HTML
     // parser runs in HTML insertion mode, where <image> is the spec alias for <img>
@@ -1166,13 +1500,16 @@ function sanitizeSvgMarkup(raw) {
     // else keeps our <svg> wrapper so the sink always parses it in SVG foreign-content
     // scope, neutralizing HTML-aliasing for the whole tag class. (v12.62)
     if (!root.innerHTML.trim()) return "";
-    const top = Array.from(root.children);
-    const out = (top.length === 1 && (top[0].localName || "").toLowerCase() === "svg")
-      ? top[0].outerHTML
-      : root.outerHTML;
+    // The emitted wrapper is an element that a second pass counts.
+    if (outEl === root && kept + 1 > MAX_ELEMENTS) return "";
+    const out = outEl === root ? root.outerHTML : top[0].outerHTML;
+    // Output-side work bound (see PROPERTY above): fail closed before the two
+    // output checks parse the string and before a caller encodes it.
+    if (overTextBounds(out)) return "";
     // Defense in depth: reject the whole payload if an HTML re-parse would expose
-    // script/handlers the SVG parse hid (mutation-XSS backstop). (v13.19)
-    return outputIsClean(out) ? out : "";
+    // script/handlers the SVG parse hid (mutation-XSS backstop, v13.19), or if
+    // the XML view of the output does not hold the attribute invariant (v13.95).
+    return outputIsClean(out) && xmlViewIsClean(out) ? out : "";
   } catch (_) { return ""; }
 }
 
@@ -1452,7 +1789,7 @@ function scrubSubObject(obj, depth = 0) {
 // one unvalidated caller must not become a zero-click beacon. data: is unaffected
 // (CSS_FETCH_SCHEME lists only schemes that reach the network). (v13.46)
 function cssUrl(u) {
-  const s = String(u == null ? "" : u);
+  const s = deckText(u);
   if (CSS_FETCH_SCHEME.test(s)) return 'url("")';
   return 'url("' + s.replace(/[\\"]/g, "\\$&").replace(/[\n\r\f]/g, "") + '")';
 }
@@ -1579,6 +1916,8 @@ const SLIDE_NUMERIC_BOUNDS = {
   contentFlex: [0.1, 20, false],
   imageFlex: [0.1, 20, false],
 };
+// Slide keyword scalars (layout, align, verticalAlign): a short lower-case token.
+const SLIDE_KEYWORD_OK = /^[a-z][a-z0-9-]{0,31}$/;
 function clampDeckNumber(v, min, max, isInt) {
   const n = typeof v === "number" ? v
     : (typeof v === "string" && v.trim() !== "" ? Number(v) : NaN);
@@ -1591,6 +1930,134 @@ function clampDeckNumber(v, min, max, isInt) {
 // deeply self-nested structure is never authored content — it is a cheap way to
 // blow the stack (or the render tree) at load. Blocks deeper than this are dropped.
 const MAX_BLOCK_DEPTH = 4;
+// Block keys that hold an array. `headers` / `rows` are table-only: no other
+// renderer reads them, so on other types they are deleted (they would keep raw
+// nested content that no branch cleans).
+const BLOCK_ARRAY_KEYS = new Set(["items", "quadrants", "headers", "rows"]);
+// Block text keys -> length limit. String or finite number in, sanitized text out.
+// A limit is never lower than the limit before v13.96: the editor writes these
+// values and the next reload sanitizes them again, so a lower limit would cut
+// user text. The first two rows had these limits before; the last two rows had
+// none and get a generous one.
+const BLOCK_TEXT_LIMITS = new Map([
+  ["text", 2000], ["content", 2000], ["label", 200], ["caption", 500], ["author", 200], ["value", 100], ["title", 500],
+  ["loopLabel", 200], ["alt", 500], ["centerLabel", 200], ["centerSub", 200], ["annotation", 500],
+  ["gateLabel", 2000], ["dividerLabel", 2000], ["leftLabel", 2000], ["rightLabel", 2000],
+  ["xLeft", 2000], ["xRight", 2000], ["yTop", 2000], ["yBottom", 2000],
+]);
+// Block keys that the renderers read with string methods, compare with fixed
+// keywords, or use as a key of a size table: a short string token. No enum copy
+// here (it could drift from the renderers): type + length + reserved-name rule.
+// The SIZE keys can also be a number.
+const BLOCK_TOKEN_MAX = 64;
+const BLOCK_STRING_TOKEN_KEYS = new Set(["lang", "name", "icon", "gateIcon", "leftIcon", "rightIcon", "iconShape", "align", "fit", "direction", "connectorStyle", "loopStyle", "variant"]);
+const BLOCK_SIZE_TOKEN_KEYS = new Set(["size", "weight", "titleSize", "textSize", "labelSize", "sublabelSize", "captionSize"]);
+// Block keys that are a string or nothing; each has its own gate in sanitizeBlock.
+const BLOCK_STRING_KEYS = new Set(["link", "src", "markup"]);
+
+// ━━━ Block sub-items (elements of `items` / `quadrants`, and their nested `items`) ━━━
+// ONE sanitizer for all block types. Before v13.96 each type had its own branch
+// and each branch cleaned some fields only; a type with no branch kept its
+// sub-items raw. Rules for one element object (sanitizeSubItem):
+//   - reserved own keys (isReservedObjectKey) are dropped;
+//   - `items`  : array only, recursive, at most MAX_BLOCK_DEPTH levels;
+//   - `style`  : sanitizeStyle;   `link` / `href` : sanitizeUrl (string only);
+//   - `icon`   : short string;    `blocks` : grid cells only (set by the caller);
+//   - text keys (SUBITEM_TEXT_KEYS and the keys of the rule `limits`): string
+//                or finite number -> sanitizeString with the limit; a boolean
+//                is dropped;
+//   - other    : string (sanitizeString, capped), finite number, boolean, null.
+//                Objects and arrays are deleted.
+// Rules for the array (sanitizeSubItems), from the per-type `rule`:
+//   max      - count cap. Real decks use 2-12 elements (bullets up to about 20);
+//              the caps are the limits that the type branches had before, and
+//              SUBITEM_MAX_COUNT for a list that had no cap before.
+//   str      - a string element is kept as sanitized text with this limit
+//   fill     - a wrong-type element is replaced by this safe empty element
+//              (position matters: grid cells, quadrants, points); without
+//              `fill` it is dropped
+//   needText - an object element must have a non-empty string `text`
+//   only     - keep these keys only
+//   limits   - text limits of the type (the limits that its branch had
+//              before); a string with no limit here gets SUBITEM_MAX_STRING
+//   value    - "text": value -> text; "percent": number -> 0..100
+//   points   - rule for the nested `items` (default: SUBITEM_DEFAULT_RULE)
+// No cap or limit is lower than before v13.96 (a reload must not cut content
+// that the editor wrote): a key or list with no limit before gets a generous one.
+// The `_` / `--` key drops and the color / paint / layout scrub stay in
+// scrubSubObject, which sanitizeBlock runs on the result.
+const SUBITEM_MAX_COUNT = 200;
+const SUBITEM_MAX_STRING = 2000;
+const SUBITEM_ICON_MAX = 64;
+const SUBITEM_TEXT_KEYS = new Set(["text", "label", "title", "sublabel", "date"]);
+const SUBITEM_LIST_LIMITS = { text: 1000, label: 200, title: 500, sublabel: 200, date: 50 };
+const SUBITEM_POINT_RULE = { max: 10, str: 500, fill: () => "", needText: true, limits: { text: 500 } };
+const SUBITEM_SIDE_RULE = { max: 4, limits: { title: 200 }, points: SUBITEM_POINT_RULE };
+const SUBITEM_LIST_RULE = { max: 20, limits: SUBITEM_LIST_LIMITS };
+const SUBITEM_DEFAULT_RULE = { max: SUBITEM_MAX_COUNT, str: SUBITEM_MAX_STRING };
+// `quadrants` had no rule before v13.96: generous cap, position kept.
+const SUBITEM_QUADRANT_RULE = { max: SUBITEM_MAX_COUNT, fill: () => ({}) };
+const SUBITEM_RULES = new Map([
+  ["bullets", { max: 50, str: 1000, fill: () => "", needText: true, only: ["text", "icon", "link"], limits: { text: 1000 } }],
+  ["grid", { max: 6, fill: () => ({}), blocks: true }],
+  ["icon-row", { max: 20, str: 500, limits: { text: 500, label: 200, title: 500 }, value: "text" }],
+  ["checklist", { max: 20, str: 1000, limits: SUBITEM_LIST_LIMITS }],
+  ["progress", { max: 20, limits: { label: 200, value: 20 }, value: "percent" }],
+  ["comparison", SUBITEM_SIDE_RULE], ["matrix", SUBITEM_SIDE_RULE],
+  ...["flow", "steps", "timeline", "tag-group", "funnel", "cycle", "number-row"].map((t) => [t, SUBITEM_LIST_RULE]),
+]);
+function sanitizeSubItem(it, rule, depth) {
+  const c = {};
+  for (const k of Object.keys(it)) {
+    if (isReservedObjectKey(k)) continue;
+    const v = it[k];
+    const t = typeof v;
+    if (k === "items") {
+      if (Array.isArray(v) && depth < MAX_BLOCK_DEPTH) c.items = sanitizeSubItems(v, rule.points || SUBITEM_DEFAULT_RULE, depth + 1);
+    } else if (k === "blocks") {
+      if (rule.blocks) c.blocks = null; // placeholder (keeps the key position); the grid branch fills it
+    } else if (k === "style") {
+      const s = sanitizeStyle(v);
+      if (s && Object.keys(s).length) c.style = s;
+    } else if (k === "link" || k === "href") {
+      if (t === "string") c[k] = sanitizeUrl(v);
+    } else if (k === "icon") {
+      if (t === "string" && v.length <= SUBITEM_ICON_MAX) c.icon = sanitizeString(v, SUBITEM_ICON_MAX);
+    } else if (k === "value" && rule.value === "text") {
+      // The number 0 stays a number (as before v13.96: the renderers read it as "not set").
+      if (t === "string" || (t === "number" && Number.isFinite(v))) c.value = v === 0 ? 0 : sanitizeString(deckText(v), 100);
+    } else if (t === "string") {
+      c[k] = sanitizeString(v, (rule.limits && rule.limits[k]) || SUBITEM_MAX_STRING);
+    } else if (t === "number") {
+      if (!Number.isFinite(v)) continue;
+      if (SUBITEM_TEXT_KEYS.has(k)) c[k] = String(v);
+      else c[k] = k === "value" && rule.value === "percent" ? Math.max(0, Math.min(v, 100)) : v;
+    } else if (t === "boolean") {
+      // A boolean is a flag (checked, done, highlight, ...), never a text.
+      if (!SUBITEM_TEXT_KEYS.has(k) && !(rule.limits && k in rule.limits)) c[k] = v;
+    } else if (v === null) {
+      c[k] = v;
+    }
+  }
+  return c;
+}
+function sanitizeSubItems(arr, rule, depth = 0) {
+  const out = [];
+  for (const it of arr.slice(0, rule.max)) {
+    if (typeof it === "string" && rule.str) { out.push(sanitizeString(it, rule.str)); continue; }
+    if (!isPlainDeckObject(it) || (rule.needText && !(typeof it.text === "string" && it.text))) {
+      if (rule.fill) out.push(rule.fill());
+      continue;
+    }
+    const c = sanitizeSubItem(it, rule, depth);
+    if (!rule.only) { out.push(c); continue; }
+    const picked = {};
+    for (const k of rule.only) if (c[k]) picked[k] = c[k];
+    if (!("text" in picked)) picked.text = "";
+    out.push(picked);
+  }
+  return out;
+}
 
 function sanitizeBlock(block, depth = 0) {
   if (!block || typeof block !== "object" || Array.isArray(block)) return null;
@@ -1605,116 +2072,72 @@ function sanitizeBlock(block, depth = 0) {
   // `hidden` (element visibility toggle) — coerce to a strict boolean so a
   // non-boolean value can never reach layout/render logic.
   if ("hidden" in clean) { if (clean.hidden === true) clean.hidden = true; else delete clean.hidden; }
-  if (clean.text) clean.text = sanitizeString(clean.text, 2000);
-  if (clean.content) clean.content = sanitizeString(clean.content, 2000);
-  if (clean.label) clean.label = sanitizeString(clean.label, 200);
-  if (clean.caption) clean.caption = sanitizeString(clean.caption, 500);
-  if (clean.author) clean.author = sanitizeString(clean.author, 200);
-  if (clean.value) clean.value = sanitizeString(String(clean.value), 100);
-  if (clean.title) clean.title = sanitizeString(clean.title, 500);
-  // Text-ish block fields that also reach the Markdown exporter — strip HTML at
-  // ingress so no field relies on the export encoder alone (defense-in-depth,
-  // complete mediation): a `<img>`/autolink in these must never survive import.
-  if (clean.loopLabel) clean.loopLabel = sanitizeString(clean.loopLabel, 200);
-  if (clean.alt) clean.alt = sanitizeString(clean.alt, 500);
-  if (clean.centerLabel) clean.centerLabel = sanitizeString(clean.centerLabel, 200);
-  if (clean.centerSub) clean.centerSub = sanitizeString(clean.centerSub, 200);
-  if (clean.annotation) clean.annotation = sanitizeString(clean.annotation, 500);
-  if (clean.link) clean.link = sanitizeUrl(clean.link);
+  // Type clamp (v13.96). Each block key is held to its real JSON type. The rule
+  // does not depend on truthiness: 0, false and "" get the rule of their type.
+  // Fail closed: the wrong type is deleted and the renderer uses its default.
+  // `null` stays (an unset field; the renderers read it as missing).
+  //   items / quadrants / headers / rows - array (headers / rows: table only)
+  //   style                              - plain object
+  //   text keys (BLOCK_TEXT_LIMITS)      - string or finite number -> sanitized text
+  //   token keys                         - short string (SIZE keys: or a number)
+  //   link / src / markup                - string; each has its own gate below
+  //   all other keys                     - string, finite number or boolean
+  for (const k of Object.keys(clean)) {
+    const v = clean[k];
+    if (k === "type" || v === null) continue;
+    const t = typeof v;
+    const isText = BLOCK_TEXT_LIMITS.has(k);
+    const stringOnly = BLOCK_STRING_KEYS.has(k) || BLOCK_STRING_TOKEN_KEYS.has(k);
+    let keep;
+    if (BLOCK_ARRAY_KEYS.has(k)) keep = Array.isArray(v) && (clean.type === "table" || (k !== "headers" && k !== "rows"));
+    else if (k === "style") keep = isPlainDeckObject(v);
+    else if (t === "string") keep = true;
+    else if (t === "number") keep = Number.isFinite(v) && !stringOnly;
+    else keep = t === "boolean" && !isText && !stringOnly && !BLOCK_SIZE_TOKEN_KEYS.has(k);
+    if (!keep) { delete clean[k]; continue; }
+    // `value: 0` stays the number 0 (as before v13.96: the renderers read it as "not set").
+    if (isText) clean[k] = k === "value" && v === 0 ? 0 : sanitizeString(deckText(v), BLOCK_TEXT_LIMITS.get(k));
+    else if (t === "string" && (BLOCK_STRING_TOKEN_KEYS.has(k) || BLOCK_SIZE_TOKEN_KEYS.has(k))) {
+      if (v.length > BLOCK_TOKEN_MAX || isReservedObjectKey(v)) delete clean[k];
+      else clean[k] = sanitizeString(v, BLOCK_TOKEN_MAX);
+    }
+  }
+  // The text keys above also reach the Markdown exporter: HTML is stripped at
+  // ingress so no field relies on the export encoder alone (complete mediation).
+  if ("link" in clean && clean.link !== null) clean.link = sanitizeUrl(clean.link);
   // Image block <img src> auto-fetches on render. Vela decks load nothing
   // external, so restrict to inline data:image/* (no network, no data:text/html).
   // Mirrors the branding-logo rule (data:-only). (v12.59)
   if (clean.src && clean.type === "image") {
     clean.src = sanitizeImageDataUri(sanitizeUrl(clean.src, ["data:"]));
   }
+  // Sub-items: one shared sanitizer for each type (see sanitizeSubItems).
   if (Array.isArray(clean.items)) {
-    if (clean.type === "bullets") {
-      clean.items = clean.items.slice(0, 50).map((it) =>
-        typeof it === "string" ? sanitizeString(it, 1000) : typeof it === "object" && it.text ? { text: sanitizeString(it.text, 1000), ...(it.icon ? { icon: it.icon } : {}), ...(it.link ? { link: sanitizeUrl(it.link) } : {}) } : ""
-      );
-    }
+    const rawItems = clean.items;
+    clean.items = sanitizeSubItems(rawItems, SUBITEM_RULES.get(clean.type) || SUBITEM_DEFAULT_RULE);
     if (clean.type === "grid") {
+      // The grid rule keeps one output cell for each input cell (wrong-type
+      // cell -> empty cell), so index i is the same cell in both arrays.
       // NOTE: pass the recursion depth explicitly — a bare `.map(sanitizeBlock)`
       // would hand the array INDEX to the depth parameter.
-      clean.items = clean.items.slice(0, 6).map((cell) => ({
-        ...cell,
-        // Cap nested breadth too: without this, a grid cell can carry an
-        // unbounded blocks array (and each may itself be a grid), bypassing the
-        // 30-blocks/slide breadth limit the slide-level arrays enforce.
-        blocks: Array.isArray(cell?.blocks) ? cell.blocks.slice(0, 30).map((b) => sanitizeBlock(b, depth + 1)).filter(Boolean) : [],
-      }));
-    }
-    if (clean.type === "icon-row") {
-      clean.items = clean.items.slice(0, 20).map((it) => {
-        if (typeof it === "string") return sanitizeString(it, 500);
-        if (!it || typeof it !== "object") return null;
-        const c = { ...it };
-        if (c.text) c.text = sanitizeString(c.text, 500);
-        if (c.label) c.label = sanitizeString(c.label, 200);
-        if (c.title) c.title = sanitizeString(c.title, 500);
-        if (c.value) c.value = sanitizeString(String(c.value), 100);
-        if (c.link) c.link = sanitizeUrl(c.link);
-        return c;
-      }).filter(Boolean);
-    }
-    if (clean.type === "flow" || clean.type === "steps" || clean.type === "timeline" || clean.type === "tag-group" || clean.type === "funnel" || clean.type === "cycle" || clean.type === "number-row" || clean.type === "checklist") {
-      clean.items = clean.items.slice(0, 20).map((it) => {
-        // A checklist item may be a plain string (the renderer and validate.py
-        // accept it); keep it as sanitized text instead of dropping it.
-        if (typeof it === "string" && clean.type === "checklist") return sanitizeString(it, 1000);
-        if (!it || typeof it !== "object") return null;
-        const c = { ...it };
-        if (c.label) c.label = sanitizeString(c.label, 200);
-        if (c.title) c.title = sanitizeString(c.title, 500);
-        if (c.sublabel) c.sublabel = sanitizeString(c.sublabel, 200);
-        if (c.text) c.text = sanitizeString(c.text, 1000);
-        if (c.date) c.date = sanitizeString(c.date, 50);
-        if (c.link) c.link = sanitizeUrl(c.link);
-        return c;
-      }).filter(Boolean);
-    }
-    if (clean.type === "progress") {
-      clean.items = clean.items.slice(0, 20).map((it) => {
-        if (!it || typeof it !== "object") return null;
-        const c = { ...it };
-        if (c.label) c.label = sanitizeString(c.label, 200);
-        if (typeof c.value === "number") c.value = Math.max(0, Math.min(c.value, 100));
-        else if (c.value != null) c.value = sanitizeString(String(c.value), 20);
-        return c;
-      }).filter(Boolean);
-    }
-    if (clean.type === "comparison" || clean.type === "matrix") {
-      clean.items = clean.items.slice(0, 4).map((it) => {
-        if (!it || typeof it !== "object") return null;
-        const c = { ...it };
-        if (c.title) c.title = sanitizeString(c.title, 200);
-        if (Array.isArray(c.items)) c.items = c.items.slice(0, 10).map((pt) => {
-          if (typeof pt === "string") return sanitizeString(pt, 500);
-          if (pt && typeof pt === "object" && pt.text) {
-            const p2 = { ...pt, text: sanitizeString(pt.text, 500) };
-            // Defense-in-depth (v12.67): nested comparison/matrix points aren't spread into
-            // inline CSS today, but scrub style/color so a future renderer change can't leak.
-            if ("style" in p2) { const ps = sanitizeStyle(p2.style); if (ps && Object.keys(ps).length) p2.style = ps; else delete p2.style; }
-            scrubColorFields(p2);
-            scrubLayoutFields(p2);
-            return p2;
-          }
-          return "";
-        });
-        return c;
-      }).filter(Boolean);
+      // Cap nested breadth too: without this, a grid cell can carry an
+      // unbounded blocks array (and each may itself be a grid), bypassing the
+      // 30-blocks/slide breadth limit the slide-level arrays enforce.
+      clean.items.forEach((cell, i) => {
+        const raw = isPlainDeckObject(rawItems[i]) ? rawItems[i].blocks : null;
+        cell.blocks = Array.isArray(raw) ? raw.slice(0, 30).map((b) => sanitizeBlock(b, depth + 1)).filter(Boolean) : [];
+      });
     }
   }
+  if (Array.isArray(clean.quadrants)) clean.quadrants = sanitizeSubItems(clean.quadrants, SUBITEM_QUADRANT_RULE);
   if (clean.type === "table") {
-    // Fail closed: a headers / rows value that is not an array is dropped. The
-    // renderer takes its column count from these, so a raw object here would
-    // carry a deck-chosen `length` past the caps below.
-    if (Array.isArray(clean.headers)) clean.headers = clean.headers.slice(0, 10).map((h) => sanitizeString(String(h), 200));
-    else delete clean.headers;
+    // A headers / rows value that is not an array is deleted by the type clamp
+    // above (the renderer takes its column count from these). Each cell goes
+    // through deckText, so a cell is text and nesting ends at the cell level.
+    if (Array.isArray(clean.headers)) clean.headers = clean.headers.slice(0, 10).map((h) => sanitizeString(deckText(h), 200));
     if (Array.isArray(clean.rows)) clean.rows = clean.rows.slice(0, 30).map((row) =>
-      Array.isArray(row) ? row.slice(0, 10).map((cell) => sanitizeString(String(cell), 500)) : []
+      Array.isArray(row) ? row.slice(0, 10).map((cell) => sanitizeString(deckText(cell), 500)) : []
     );
-    else delete clean.rows;
   }
   if (clean.type === "svg") {
     // DOM-based sanitization (same pipeline as study-notes/chat diagrams). The previous
@@ -1750,10 +2173,11 @@ const MAX_COMMENTS = 500;
 function sanitizeComment(c) {
   if (!c || typeof c !== "object") return null;
   return {
-    id: typeof c.id === "string" ? c.id.slice(0, 40) : "c_" + uid(),
+    id: typeof c.id === "string" && !isReservedObjectKey(c.id.slice(0, 40)) ? c.id.slice(0, 40) : "c_" + uid(),
     text: sanitizeString(c.text || "", 1000),
     anchor: typeof c.anchor === "string" ? sanitizeString(c.anchor, 200) : null,
-    blockIndex: typeof c.blockIndex === "number" ? c.blockIndex : null,
+    // An array index of a block in the slide: a small non-negative integer.
+    blockIndex: Number.isInteger(c.blockIndex) && c.blockIndex >= 0 && c.blockIndex < 1000 ? c.blockIndex : null,
     status: VALID_COMMENT_STATUSES.has(c.status) ? c.status : "open",
     // null, not now(): a stamp here changed an unchanged deck on each open (CR01).
     createdAt: typeof c.createdAt === "string" ? c.createdAt.slice(0, 30) : null,
@@ -1780,7 +2204,7 @@ function sanitizeStudyNotes(raw) {
   }
   if (Array.isArray(raw.questions)) {
     const qs = raw.questions.slice(0, 6)
-      .map((q) => sanitizeString(typeof q === "string" ? q : String(q || ""), 160))
+      .map((q) => sanitizeString(deckText(q), 160))
       .filter((q) => q.length > 0);
     if (qs.length) out.questions = qs;
   }
@@ -1791,7 +2215,8 @@ function sanitizeStudyNotes(raw) {
       if (count >= 24) break;
       if (typeof k !== "string" || !v || typeof v !== "object") continue;
       const key = k.toLowerCase().replace(/[^\w\-]/g, "").slice(0, 48);
-      if (!key) continue;
+      // The key becomes a key of the plain `gl` object: no reserved names.
+      if (!key || isReservedObjectKey(key)) continue;
       const def = sanitizeString(typeof v.definition === "string" ? v.definition : "", 400);
       if (!def) continue;
       const entry = { definition: def };
@@ -1823,6 +2248,32 @@ function sanitizeSlide(slide) {
     const n = clampDeckNumber(clean[k], min, max, isInt);
     if (n === undefined) delete clean[k]; else clean[k] = n;
   }
+  // Type clamps (v13.96) for the other slide scalars. Each one is read by the
+  // renderers with string / number methods or in arithmetic, so the wrong JSON
+  // type is deleted here (fail closed) and the reader uses its default.
+  //   duration                  - seconds; finite number, 0..24 h
+  //   timeLock                  - boolean
+  //   layout/align/verticalAlign - short keyword token; the renderers compare
+  //                               it with their own fixed values (no second
+  //                               enum copy here that could drift)
+  //   image                     - legacy inline image: data:image/* only, the
+  //                               same rule as bgImage below
+  //   blocks/L/R/bullets/comments - arrays only
+  if ("duration" in clean) {
+    const d = clampDeckNumber(clean.duration, 0, 86400, false);
+    if (d === undefined) delete clean.duration; else clean.duration = d;
+  }
+  if ("timeLock" in clean && typeof clean.timeLock !== "boolean") delete clean.timeLock;
+  for (const k of ["layout", "align", "verticalAlign"]) {
+    if (k in clean && !(typeof clean[k] === "string" && SLIDE_KEYWORD_OK.test(clean[k]) && !isReservedObjectKey(clean[k]))) delete clean[k];
+  }
+  if ("image" in clean) {
+    const im = typeof clean.image === "string" ? sanitizeImageDataUri(sanitizeUrl(clean.image, ["data:"])) : "";
+    if (im) clean.image = im; else delete clean.image;
+  }
+  for (const k of ["blocks", "L", "R", "bullets", "comments"]) {
+    if (k in clean && !Array.isArray(clean[k])) delete clean[k];
+  }
   // `hidden` (slide excluded from presentation/counts) — strict boolean only.
   if ("hidden" in clean) { if (clean.hidden === true) clean.hidden = true; else delete clean.hidden; }
   // `reviewed` (editor review-cycle mark; never rendered or exported) — strict boolean only.
@@ -1836,16 +2287,24 @@ function sanitizeSlide(slide) {
   if (Array.isArray(clean.blocks)) clean.blocks = clean.blocks.slice(0, 30).map((b) => sanitizeBlock(b)).filter(Boolean);
   if (Array.isArray(clean.L)) clean.L = clean.L.slice(0, 30).map((b) => sanitizeBlock(b)).filter(Boolean);
   if (Array.isArray(clean.R)) clean.R = clean.R.slice(0, 30).map((b) => sanitizeBlock(b)).filter(Boolean);
-  if (clean.title) clean.title = sanitizeString(clean.title, 500);
-  if (clean.subtitle) clean.subtitle = sanitizeString(clean.subtitle, 500);
-  if (clean.quote) clean.quote = sanitizeString(clean.quote, 2000);
-  if (clean.author) clean.author = sanitizeString(clean.author, 200);
+  // Text scalars: the rule does not depend on truthiness. A string is
+  // sanitized; a value of another type is deleted; `null` stays (unset).
+  for (const [k, n] of [["title", 500], ["subtitle", 500], ["quote", 2000], ["author", 200]]) {
+    if (!(k in clean) || clean[k] === null) continue;
+    if (typeof clean[k] === "string") clean[k] = sanitizeString(clean[k], n); else delete clean[k];
+  }
   // Speaker/presenter notes are plain-text metadata that the Markdown exporter
   // emits — HTML-strip them at ingress so no field depends on the export encoder
   // alone (defense-in-depth, complete mediation).
-  if (clean.speakerNotes) clean.speakerNotes = sanitizeString(String(clean.speakerNotes), 5000);
-  if (clean.notes) clean.notes = sanitizeString(String(clean.notes), 5000);
-  if (Array.isArray(clean.bullets)) clean.bullets = clean.bullets.slice(0, 30).map((b) => sanitizeString(String(b), 1000));
+  // A string or a finite number is note text; a boolean / object / array is
+  // deleted (not changed into text such as "false").
+  for (const k of ["speakerNotes", "notes"]) {
+    const v = clean[k];
+    if (v == null) continue;
+    if (typeof v === "string" || (typeof v === "number" && Number.isFinite(v))) clean[k] = sanitizeString(deckText(v), 5000);
+    else delete clean[k];
+  }
+  if (Array.isArray(clean.bullets)) clean.bullets = clean.bullets.slice(0, 30).map((b) => sanitizeString(deckText(b), 1000));
   if (Array.isArray(clean.comments)) clean.comments = clean.comments.slice(0, MAX_COMMENTS).map(sanitizeComment).filter(Boolean);
   if (clean.studyNotes) {
     const sn = sanitizeStudyNotes(clean.studyNotes);
@@ -1896,7 +2355,7 @@ function sanitizeItem(item) {
     comments,
     status: VALID_STATUSES.has(item.status) ? item.status : "todo",
     importance: VALID_IMPORTANCES.has(item.importance) ? item.importance : "should",
-    order: typeof item.order === "number" ? item.order : 0,
+    order: clampBrandingNumber(item.order, -1e6, 1e6, 0), // finite, sane range (same clamp helper as the branding numbers)
     slides: Array.isArray(item.slides) ? item.slides.slice(0, 100).map(sanitizeSlide).filter(Boolean) : [],
     // A missing createdAt stays absent (nothing reads it): stamping now() here
     // changed the deck on every open (CR01).
@@ -1928,44 +2387,95 @@ function resanitizeLoadedLanes(lanes) {
   if (!Array.isArray(lanes)) return lanes;
   return lanes.map((lane) => {
     if (!lane || typeof lane !== "object") return lane;
+    // Reserved own keys (isReservedObjectKey) are dropped from each lane and
+    // item: a later copy of the object must not get a deck-chosen prototype.
     const items = Array.isArray(lane.items) ? lane.items.map((item) => {
       if (!item || typeof item !== "object") return item;
-      if (!Array.isArray(item.slides)) return item;
-      return { ...item, slides: item.slides.map(sanitizeSlide).filter(Boolean) };
+      const it = withoutReservedKeys(item);
+      if (Array.isArray(it.slides)) it.slides = it.slides.map(sanitizeSlide).filter(Boolean);
+      return it;
     }) : lane.items;
-    return { ...lane, items };
+    return { ...withoutReservedKeys(lane), items };
   });
 }
 
-// SECURITY (storage-load re-sanitization, branding leg): resanitizeLoadedLanes
-// above re-scrubs slide/block content read back from storage but deliberately
-// leaves `branding` untouched (it isn't "slide content"). Branding's own color
-// scalars (accentColor, footerBg, footerColor, ...) feed the exact same raw-CSS
-// `background`/`color` sinks as slide/block fields, so a value that predates a
-// scrubber fix (or reached storage through any future ingestion gap) would
-// reload — and keep reloading — with its dangerous value intact, the same
-// persistence gap resanitizeLoadedLanes exists to close for slides. Reuse
-// scrubColorFields — the SAME function the SET_BRANDING reducer already runs on
-// every runtime branding edit — so a persisted branding object can never be
-// more trusted than a freshly-edited one. `logo` is additionally re-clamped to
-// an inline `data:image/*` URI (mirroring validateAndSanitizeDeck's import-time
-// clamp): it is an <img src> fetch sink that scrubColorFields' key patterns
-// don't cover, so it needs its own re-validation on the same reload path. Every
-// other branding field (names, ids, toggles, numeric sizing) is left exactly as
-// read — this only re-runs the two sanitizers that already gate fresh ingress. (v13.27)
-function resanitizeLoadedBranding(branding) {
-  if (!branding || typeof branding !== "object") return branding;
-  const b = { ...branding };
-  // Same canonical scrub as the SET_BRANDING reducer path: branding reloaded from
-  // storage is exactly as untrusted as branding arriving in a deck, and it is a
-  // raw spread that keeps arbitrary KEYS, so it needs the key-namespace drops too
-  // — not only value scrubbing. Both paths must stay on one helper. (v13.46)
-  scrubSubObject(b);
-  if ("logo" in b) {
-    const clamped = sanitizeImageDataUri(typeof b.logo === "string" ? b.logo : "");
-    if (clamped) b.logo = clamped; else delete b.logo;
+// Branding number: a finite number clamped to [min, max]; all other types and
+// NaN / Infinity give the default. Both bounds are needed: a negative or huge
+// size goes to layout arithmetic and inline CSS. A value <= 0 on a field with a
+// positive minimum is "not set" (the renderers read these as `value || default`),
+// so it gives the default, not the minimum.
+function clampBrandingNumber(v, min, max, dflt) {
+  if (typeof v !== "number" || !Number.isFinite(v) || (v <= 0 && min > 0)) return dflt;
+  return Math.max(min, Math.min(v, max));
+}
+// The bounds contain each value that the branding panel controls can produce.
+const BRANDING_NUMERIC_BOUNDS = {
+  accentHeight: [0, 20], logoSize: [20, 120], footerSize: [6, 16],
+  imgMaxWidth: [300, 960], imgQuality: [0.15, 0.85],
+};
+// Footer text. Import keeps its limit; the reload and reducer doors had no
+// limit before v13.96 and get a generous one (BRANDING_TEXT_MAX).
+const BRANDING_TEXT_LIMITS = { footerLeft: 100, footerCenter: 100, footerRight: 100 };
+const BRANDING_TEXT_MAX = 2000;
+const BRANDING_COLOR_KEYS = new Set(["accentColor", "footerBg", "footerColor"]);
+const BRANDING_LOGO_POSITIONS = new Set(["top-left", "top-right", "bottom-left", "bottom-right"]);
+
+// ONE branding sanitizer for the three doors into `branding`: deck import
+// (fill = true: a full object; each missing or invalid field gets its default),
+// storage reload and the SET_BRANDING reducer (fill = false: only the keys that
+// the input carries, in the input order). Same field rules on each door:
+//   - only the keys of defaultBranding are kept (allowlist);
+//   - toggles -> boolean; numbers -> clampBrandingNumber; logoPosition -> enum;
+//   - colors -> cssColor (the gate of the render sink). A color is never cut:
+//     a cut value is a different, invalid color. A rejected color gets the
+//     default on import and is dropped on the other doors;
+//   - footer text -> import: sanitizeString (as before). Reload and reducer:
+//     string type, NUL strip and length limit only. The text that the user
+//     types in the branding panel must stay as typed ("a < b", "<Team>"); the
+//     sink is a React text node and the exporters encode;
+//   - logo -> inline data:image/* only (an <img src> fetch sink).
+// A persisted or dispatched branding object is never more trusted than a deck.
+function sanitizeBranding(raw, fill) {
+  const r = isPlainDeckObject(raw) ? raw : {};
+  const b = {};
+  for (const k of Object.keys(fill ? defaultBranding : r)) {
+    if (!Object.prototype.hasOwnProperty.call(defaultBranding, k)) continue;
+    const v = Object.prototype.hasOwnProperty.call(r, k) ? r[k] : undefined;
+    const d = defaultBranding[k];
+    if (k === "enabled") b[k] = !!v;
+    else if (k === "accentBar") b[k] = v !== false;
+    else if (k in BRANDING_NUMERIC_BOUNDS) b[k] = clampBrandingNumber(v, ...BRANDING_NUMERIC_BOUNDS[k], d);
+    else if (k === "logoPosition") b[k] = BRANDING_LOGO_POSITIONS.has(v) ? v : d;
+    else if (k === "logo") {
+      const logo = sanitizeImageDataUri(typeof v === "string" ? sanitizeUrl(v, ["data:"]) : "");
+      if (logo) b.logo = logo; else if (fill) b.logo = null;
+    }
+    // Import keeps its rule "an empty text field gets the default"; on the
+    // other doors an empty string is a user edit (a cleared footer) and stays.
+    else if (BRANDING_COLOR_KEYS.has(k)) {
+      const c = cssColor(v);
+      if (c) b[k] = c; else if (fill) b[k] = d;
+    }
+    else if (typeof v !== "string") b[k] = d;
+    else if (fill) b[k] = v ? sanitizeString(v, BRANDING_TEXT_LIMITS[k]) : d;
+    else b[k] = v.replace(/\u0000/g, "").slice(0, BRANDING_TEXT_MAX);
   }
+  scrubColorFields(b);
   return b;
+}
+
+// SECURITY (storage-load re-sanitization, branding leg): resanitizeLoadedLanes
+// above re-scrubs slide/block content read back from storage but leaves
+// `branding` untouched (it isn't "slide content"). Branding feeds raw-CSS
+// sinks, an <img src> and renderer string methods, so a value that predates a
+// sanitizer fix (or reached storage through an ingestion gap) would reload with
+// its dangerous value intact. This runs the SAME sanitizeBranding as the import
+// and SET_BRANDING doors. null / undefined stay (the caller uses its default);
+// all other values that are not a plain object give the default branding.
+// (v13.27; shared sanitizer v13.96)
+function resanitizeLoadedBranding(branding) {
+  if (branding == null) return branding;
+  return isPlainDeckObject(branding) ? sanitizeBranding(branding, false) : { ...defaultBranding };
 }
 
 // Lane/module ids a deck may keep when the caller passes { keepIds: true }.
@@ -2043,30 +2553,9 @@ function validateAndSanitizeDeck(raw, opts) {
     }).filter(Boolean) : [];
     return { id: laneId, title: sanitizeString(lane.title || "Untitled", 100), collapsed: !!lane.collapsed, items };
   }).filter(Boolean);
-  const rawBranding = raw.branding && typeof raw.branding === "object" ? raw.branding : {};
-  const importedBranding = {
-    ...defaultBranding,
-    enabled: !!rawBranding.enabled,
-    accentBar: rawBranding.accentBar !== false,
-    accentColor: sanitizeString(rawBranding.accentColor || "#3B82F6", 20),
-    accentHeight: typeof rawBranding.accentHeight === "number" ? Math.min(rawBranding.accentHeight, 20) : 4,
-    logo: sanitizeImageDataUri(typeof rawBranding.logo === "string" ? sanitizeUrl(rawBranding.logo, ["data:"]) : "") || null,
-    logoPosition: ["top-left", "top-right", "bottom-left", "bottom-right"].includes(rawBranding.logoPosition) ? rawBranding.logoPosition : "top-left",
-    logoSize: typeof rawBranding.logoSize === "number" ? Math.min(rawBranding.logoSize, 120) : 56,
-    footerLeft: sanitizeString(rawBranding.footerLeft || "", 100),
-    footerCenter: sanitizeString(rawBranding.footerCenter || "", 100),
-    footerRight: sanitizeString(rawBranding.footerRight || "auto", 100),
-    footerBg: sanitizeString(rawBranding.footerBg || "rgba(0,0,0,0.35)", 50),
-    footerColor: sanitizeString(rawBranding.footerColor || "#94a3b8", 20),
-    footerSize: typeof rawBranding.footerSize === "number" ? Math.min(rawBranding.footerSize, 16) : 9,
-    imgMaxWidth: typeof rawBranding.imgMaxWidth === "number" ? Math.max(300, Math.min(rawBranding.imgMaxWidth, 960)) : 600,
-    imgQuality: typeof rawBranding.imgQuality === "number" ? Math.max(0.15, Math.min(rawBranding.imgQuality, 0.85)) : 0.45,
-  };
-  // Branding color scalars (accentColor, footerBg, footerColor) feed inline CSS;
-  // sanitizeString only strips tags/truncates and would pass a short url(...) —
-  // scrub them like every other color field. logo is sanitized as an inline
-  // data: image (raster passthrough, svg routed through sanitizeSvgMarkup). (v12.63)
-  scrubColorFields(importedBranding);
+  // Branding: the shared sanitizer (type, range, enum, text, color scrub, logo
+  // as an inline data: image). Unknown keys are dropped.
+  const importedBranding = sanitizeBranding(raw.branding, true);
   // guidelines is deck-supplied text injected into the Vera system prompt. Strip
   // control chars (defense-in-depth: no smuggled NUL/bidi/format scaffolding) and
   // cap length. NOTE: this is not a complete prompt-injection defense — the field
@@ -7191,12 +7680,9 @@ function innerReducer(state, a) {
     // happens to supply a data: URI. Clamp here too so that stays true no matter
     // who dispatches. (v13.46)
     case "SET_BRANDING": {
-      const b = { ...state.branding, ...a.branding };
-      scrubSubObject(b);
-      if ("logo" in b) {
-        const clamped = sanitizeImageDataUri(typeof b.logo === "string" ? b.logo : "");
-        if (clamped) b.logo = clamped; else delete b.logo;
-      }
+      // One shared sanitizer for import, storage reload and this door (v13.96):
+      // key allowlist, type / range / enum clamps, color scrub, logo clamp.
+      const b = sanitizeBranding({ ...state.branding, ...(isPlainDeckObject(a.branding) ? a.branding : {}) }, false);
       return { ...state, branding: b };
     }
     case "SET_GUIDELINES": return { ...state, guidelines: a.guidelines };
@@ -17835,16 +18321,154 @@ uiSuite("SVG Sanitizer (XSS)", [
            !has('<a href="chrome://settings"><text>x</text></a>', "chrome:") &&
            !has('<a href="intent://x"><text>x</text></a>', "intent:");
   }},
-  // Allowlisted schemes + fragment + relative must SURVIVE the allowlist (regression guard).
-  { name: "Allowlisted href schemes preserved (http/https/mailto/tel/#frag/relative)", fn: async () => {
+  // The link forms the canonical gate (sanitizeUrl) admits, plus a same-document
+  // fragment, must SURVIVE (regression guard). v13.95: the SVG anchor uses that
+  // one gate, so a form it rejects for block.link (no explicit scheme, tel:) is
+  // dropped here too — see the next test.
+  { name: "Allowlisted href forms preserved (http/https/mailto/#frag)", fn: async () => {
     const keptHref = (mk) => { const d = document.createElement("div"); d.innerHTML = sanitizeSvgMarkup(mk);
       const a = d.querySelector("a"); return a && a.getAttribute("href"); };
     return !!keptHref('<a href="https://example.com/x"><text>x</text></a>') &&
            !!keptHref('<a href="http://example.com/x"><text>x</text></a>') &&
            !!keptHref('<a href="mailto:a@b.c"><text>x</text></a>') &&
-           !!keptHref('<a href="tel:+15551234"><text>x</text></a>') &&
-           !!keptHref('<a href="#anchor"><text>x</text></a>') &&
-           !!keptHref('<a href="path/to/x.svg"><text>x</text></a>');
+           !!keptHref('<a href="#anchor"><text>x</text></a>');
+  }},
+  // v13.95 — the attribute pass decides on namespace + local name, by allowlist.
+  // These run in the real browser parser and serializer (the Node suite in
+  // tests/test_svg_mxss.cjs covers the same invariant under jsdom).
+  { name: "SVG anchor href agrees with the canonical link gate; navigation attributes are constants", fn: async () => {
+    const anchor = (mk) => new DOMParser().parseFromString(sanitizeSvgMarkup(mk), "image/svg+xml").querySelector("a");
+    const forms = ["https://example.com/a", "http://example.com", "mailto:a@b.c", "//example.com/x", "/\\example.com", "https:example.com", "path/to/x.svg", "tel:+15551234", "ftp://example.com/"];
+    const agree = forms.every((v) => { const a = anchor(`<a href="${v}"><text>x</text></a>`); return a && a.getAttribute("href") === (sanitizeUrl(v) || null); });
+    const nav = anchor('<a href="https://example.com/" ping="https://example.com/p" target="_top" download="x" rel="opener" referrerpolicy="unsafe-url" type="text/html"><text>x</text></a>');
+    // A deck target / rel never survives. An external link gets the two constant
+    // values (a click opens a new tab, not the app page); other links get none.
+    const sig = (a) => !!a && Array.from(a.attributes).map((x) => `${x.name}=${x.value}`).join(" ");
+    const frag = anchor('<a href="#local" target="_blank" rel="noopener noreferrer"><text>x</text></a>');
+    const none = anchor('<a target="_blank" rel="noopener noreferrer"><text>x</text></a>');
+    return agree && sig(nav) === "href=https://example.com/ target=_blank rel=noopener noreferrer" &&
+           sig(frag) === "href=#local" && sig(none) === "";
+  }},
+  { name: "SVG conditional attributes kept: <switch> shows the same branch", fn: async () => {
+    const d = document.createElement("div");
+    d.style.cssText = "position:fixed;left:-9999px;top:0";
+    d.innerHTML = sanitizeSvgMarkup('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><switch><rect id="sw-a" requiredExtensions="urn:example:not-supported" width="10" height="10"/><rect id="sw-b" width="20" height="20"/></switch></svg>');
+    document.body.appendChild(d);
+    try {
+      const a = d.querySelector("#sw-a"), b = d.querySelector("#sw-b");
+      return !!a && !!b && a.getAttribute("requiredExtensions") === "urn:example:not-supported" &&
+             a.getBoundingClientRect().width === 0 && b.getBoundingClientRect().width === 20;
+    } finally { d.remove(); }
+  }},
+  { name: "SVG aliased XLink prefix: second sanitizer pass changes nothing", fn: async () => {
+    const X = "http://www.w3.org/1999/xlink", S = "http://www.w3.org/2000/svg";
+    return [
+      `<svg xmlns="${S}"><defs><path id="p" d="M0 0h9"/></defs><text><textPath startOffset="1" xmlns:q="${X}" q:href="#p">t</textPath></text></svg>`,
+      `<svg xmlns="${S}" xmlns:q="${X}" width="9" q:href="#p"><defs><path id="p" d="M0 0h9"/></defs><text><textPath q:href="#p" startOffset="1">t</textPath></text></svg>`,
+      `<defs><path id="p" d="M0 0h9"/></defs><text><textPath xmlns:q="${X}" q:href="  #p">t</textPath></text>`,
+      `<svg xmlns="${S}"><a href="https://example.com/" target="_top"><rect width="1" height="1"/></a></svg>`,
+    ].every((mk) => { const one = sanitizeSvgMarkup(mk); return /<(?:textPath|a) /.test(one) && !/q:href|xmlns:q/.test(one) && sanitizeSvgMarkup(one) === one; });
+  }},
+  { name: "SVG work bounds: over-bound element dropped, large input ends in time", fn: async () => {
+    const S = "http://www.w3.org/2000/svg";
+    const junk = (n) => `<svg xmlns="${S}"><g ${Array.from({ length: n }, (_, i) => `j${i}="x"`).join(" ")}><circle id="inside" r="1"/></g><rect width="1" height="1"/></svg>`;
+    const under = sanitizeSvgMarkup(junk(63)), over = sanitizeSvgMarkup(junk(65));
+    const t0 = performance.now();
+    const wide = sanitizeSvgMarkup(junk(30000));
+    const uri = sanitizeImageDataUri("data:image/svg+xml," + encodeURIComponent(junk(30000)));
+    const tooMany = sanitizeSvgMarkup(`<svg xmlns="${S}">${"<g/>".repeat(60000)}<rect/></svg>`);
+    const tooLong = sanitizeImageDataUri("data:image/svg+xml," + encodeURIComponent(`<svg xmlns="${S}"><text>${"a".repeat(1000001)}</text></svg>`));
+    // The parser cost grows with (elements) x (namespace declarations in scope).
+    const nsFlood = (n, per) => { let open = "", close = ""; for (let k = 0; k < n / per; k++) { open += "<g" + Array.from({ length: per }, (_, i) => ` xmlns:p${k * per + i}="urn:u${i}"`).join("") + ">"; close += "</g>"; } return `<svg xmlns="${S}">${open}${"<g/>".repeat(n)}${close}<rect/></svg>`; };
+    const ns = [sanitizeSvgMarkup(nsFlood(4000, 4000)), sanitizeSvgMarkup(nsFlood(4000, 60)), sanitizeImageDataUri("data:image/svg+xml," + encodeURIComponent(nsFlood(4000, 4000)))];
+    const ms = performance.now() - t0;
+    const refs = sanitizeSvgMarkup(`<svg xmlns="${S}"><defs><path id="p" d="M0 0h9"/></defs>${'<text><textPath xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#p">t</textPath></text>'.repeat(200)}</svg>`);
+    if (ns.join("") !== "" || (refs.match(/xlink:href="#p"/g) || []).length !== 200) return false;
+    return /id="inside"/.test(under) && !/inside|<g/.test(over) && /<rect/.test(over) &&
+           !/inside/.test(wide) && /<rect/.test(wide) && /rect/.test(decodeURIComponent(uri)) && !/inside/.test(decodeURIComponent(uri)) &&
+           tooMany === "" && tooLong === "" && ms < 3000;
+  }},
+  { name: "SVG attributes: unknown names dropped, diagram vocabulary kept", fn: async () => {
+    const d = new DOMParser().parseFromString(sanitizeSvgMarkup('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9" contenteditable="true" foo="1"><defs><linearGradient id="g" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#f00"/></linearGradient><filter id="f"><feColorMatrix type="saturate" values="0.5"/></filter></defs><rect foo="1" draggable="true" x="1" y="1" width="5" height="5" fill="url(#g)" filter="url(#f)" stroke-width="2"/></svg>'), "image/svg+xml");
+    const names = (sel) => Array.from(d.querySelector(sel).attributes).map((x) => x.name).sort().join(",");
+    return names("svg") === "viewBox,xmlns" && names("rect") === "fill,filter,height,stroke-width,width,x,y" &&
+           names("linearGradient") === "gradientUnits,id" && names("feColorMatrix") === "type,values";
+  }},
+  { name: "SVG namespaces: prefix aliases and foreign vocabularies leave no trace in the XML view", fn: async () => {
+    const X = "http://www.w3.org/1999/xlink", S = "http://www.w3.org/2000/svg", E = "https://example.invalid/x";
+    const cases = [
+      `<svg xmlns="${S}" xmlns:x="${X}"><image x:href="${E}" width="1" height="1"/><rect/></svg>`,
+      `<svg xmlns="${S}" xmlns:x="${X}"><a x:href="${E}"><rect/></a></svg>`,
+      `<svg xmlns="${S}" xmlns:s="${S}"><rect s:style="fill:url(${E})" s:onload="void 0" s:filter="url(${E}#a)"/><s:image href="${E}"/></svg>`,
+      `<svg xmlns="${S}" xml:base="${E}/" xmlns:ev="http://www.w3.org/2001/xml-events"><rect ev:event="click"/></svg>`,
+    ];
+    const clean = cases.every((mk) => {
+      const out = sanitizeSvgMarkup(mk);
+      if (!/<rect/.test(out) || /example\.invalid/.test(out)) return false;
+      return Array.from(new DOMParser().parseFromString(out, "image/svg+xml").querySelectorAll("*")).every((el) =>
+        !el.prefix && el.namespaceURI === S && Array.from(el.attributes).every((a) => a.namespaceURI === null || a.name === "xmlns"));
+    });
+    const ref = sanitizeSvgMarkup(`<svg xmlns="${S}" xmlns:x="${X}"><defs><path id="p" d="M0 0h9"/></defs><text><textPath x:href="#p">t</textPath></text></svg>`);
+    const tp = new DOMParser().parseFromString(ref, "image/svg+xml").querySelector("textPath");
+    return clean && !!tp && tp.getAttributeNS(X, "href") === "#p" && /xlink:href="#p"/.test(ref) && !/x:href/.test(ref);
+  }},
+  { name: "SVG XLink declaration: one, on the root; one canonical form; 3 passes agree", fn: async () => {
+    const X = "http://www.w3.org/1999/xlink", S = "http://www.w3.org/2000/svg", defs = '<defs><path id="p" d="M0 0h9"/></defs>';
+    const one = `<svg xmlns="${S}" xmlns:xlink="${X}">${defs}<text><textPath xlink:href="#p">t</textPath></text></svg>`;
+    const two = `<svg xmlns="${S}" xmlns:xlink="${X}">${defs}<text><textPath xlink:href="#p">t</textPath><textPath xlink:href="#p">u</textPath></text></svg>`;
+    const stable = (raw) => { const a = sanitizeSvgMarkup(raw), b = sanitizeSvgMarkup(a), c = sanitizeSvgMarkup(b); return a === b && b === c ? a : null; };
+    const forms = [
+      [one, one],
+      [`<svg xmlns:xlink="${X}">${defs}<text><textPath xlink:href="#p">t</textPath></text></svg>`, one],
+      [`<svg xmlns="${S}">${defs}<text xmlns:xlink="${X}"><textPath xlink:href="#p">t</textPath></text></svg>`, one],
+      [`<svg xmlns="${S}">${defs}<text><textPath xmlns:xlink="${X}" xlink:href="#p">t</textPath></text></svg>`, one],
+      [`<svg xmlns="${S}" xmlns:x="${X}">${defs}<text><textPath x:href="#p">t</textPath></text></svg>`, one],
+      [`<svg xmlns="${S}">${defs}<text xmlns:x="${X}"><textPath x:href="#p">t</textPath></text></svg>`, one],
+      [`<svg xmlns="${S}">${defs}<text><textPath xmlns:x="${X}" x:href="#p">t</textPath></text></svg>`, one],
+      [`<svg xmlns="${S}" xmlns:x="${X}">${defs}<text xmlns:y="${X}"><textPath x:href="#p">t</textPath><textPath y:href="#p">u</textPath></text></svg>`, two],
+      [`<svg xmlns="${S}">${defs}<text><textPath xmlns:xlink="${X}" xlink:href="#p">t</textPath><textPath xmlns:q="${X}" q:href="#p">u</textPath></text></svg>`, two],
+    ];
+    if (!forms.every(([raw, want]) => stable(raw) === want)) return false;
+    // A root with other attributes, a fragment (the wrapper is the root), and
+    // a prefix that an element between the root and the reference rebinds.
+    const others = [
+      `<svg viewBox="0 0 9 9" xmlns:x="${X}" width="9" xmlns="${S}">${defs}<g fill="#000" xmlns:y="${X}"><text><textPath startOffset="1" y:href="#p" fill="#111">t</textPath></text></g></svg>`,
+      `<g xmlns:x="${X}">${defs}<text><textPath x:href="#p">t</textPath></text></g><rect width="1" height="1"/>`,
+      `<svg xmlns="${S}" xmlns:xlink="${X}">${defs}<g xmlns:xlink="urn:other"><text><textPath xlink:href="#p">t</textPath></text></g><text><textPath xlink:href="#p">u</textPath></text></svg>`,
+    ];
+    return others.every((raw) => {
+      const out = stable(raw);
+      if (!out || /urn:other/.test(out) || (out.match(/xmlns:xlink=/g) || []).length !== 1) return false;
+      const d = new DOMParser().parseFromString(out, "image/svg+xml");
+      return d.documentElement.getAttribute("xmlns:xlink") === X &&
+             Array.from(d.querySelectorAll("*")).every((el) => Array.from(el.attributes).every((a) => a.name !== "xlink:href" || a.namespaceURI === X));
+    });
+  }},
+  { name: "SVG work bounds: the sanitizer accepts its own output at every bound edge (3 passes)", fn: async () => {
+    const X = "http://www.w3.org/1999/xlink", S = "http://www.w3.org/2000/svg";
+    const names = ["x", "y", "width", "height", "opacity", "fill-opacity", "stroke-opacity", "stroke-width", "fill-rule", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-dashoffset", "paint-order", "vector-effect", "display", "visibility", "shape-rendering", "image-rendering", "text-rendering", "color-rendering", "color-interpolation", "clip-rule", "mask-type", "cx", "cy", "r", "rx", "ry", "x1", "y1", "x2", "y2", "dx", "dy", "rotate", "method", "spacing", "side", "text-anchor", "dominant-baseline", "baseline-shift", "font-size", "font-stretch", "font-style", "font-variant", "font-weight", "letter-spacing", "word-spacing", "text-decoration", "direction", "unicode-bidi", "writing-mode", "mode", "slope", "intercept", "amplitude", "exponent", "transform", "fill", "stroke", "color", "stroke-dasharray", "points", "d", "offset"];
+    const attrs = (n) => names.slice(0, n).map((k) => `${k}="1"`).join(" ");
+    // [markup, element to look for, true = it must be kept]
+    const cases = [];
+    for (const n of [62, 63, 64, 65]) cases.push(
+      [`<svg xmlns="${S}"><image ${attrs(n)}/><rect/></svg>`, "<image", n <= 64],
+      [`<svg xmlns="${S}"><g xmlns:x="${X}"><image x:href="#f" ${attrs(n)}/></g><rect/></svg>`, "<image", n <= 63],
+      [`<svg xmlns="${S}"><image xmlns:x="${X}" x:href="#f" ${attrs(n)}/><rect/></svg>`, "<image", n <= 63],
+      [`<svg xmlns="${S}"><a href="https://example.com/" ${attrs(n)}><rect/></a><rect/></svg>`, "<a ", n <= 63],
+      [`<svg xmlns="${S}" xmlns:x="${X}" ${attrs(n)}><image x:href="#f"/></svg>`, "<image", n <= 64]);
+    const pad = (open, close, fill, len) => open + fill.repeat(Math.floor((len - open.length - close.length) / fill.length)) + close;
+    cases.push(
+      [pad(`<svg xmlns="${S}"><text>`, "</text></svg>", "a", 1000000), "<text", true],
+      [pad(`<svg xmlns="${S}"><text>`, "</text></svg>", "a>", 999990), "<text", false],
+      [pad("<text>", "</text><rect/>", "a", 1000000), "<text", false],
+      ["<g/>".repeat(49999), "<g", true],
+      ["<g/>".repeat(50000), "<g", false],
+      [`<text>${"xmlns ".repeat(1000)}</text>${"<g/>".repeat(998)}`, "<text", false],
+      [`<svg xmlns="${S}"><g xmlns:x="${X}">${"<image x:href='#f'/>".repeat(49000)}</g></svg>`, "<image", false]);
+    return cases.every(([raw, mark, keep]) => {
+      const a = sanitizeSvgMarkup(raw), b = sanitizeSvgMarkup(a), c = sanitizeSvgMarkup(b);
+      return a === b && b === c && a.length <= 1000000 && a.includes(mark) === keep;
+    });
   }},
 ]);
 

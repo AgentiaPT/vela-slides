@@ -39,10 +39,11 @@ proof. This skill gives you the two layers needed to do that here.
 ## Layer 1 — real sanitizers (static): `scripts/sanitizer-harness.cjs`
 
 Loads the actual `validateAndSanitizeDeck` / `sanitizeSvgMarkup` / `sanitizeStyle` /
-`scrubColorFields` / `sanitizeUrl` from `app/parts/part-imports.jsx` into jsdom.
+`scrubColorFields` / `sanitizeUrl` from `src/parts/part-imports.jsx` into jsdom.
 
 ```bash
 node .claude/skills/vela-browser-test/scripts/sanitizer-harness.cjs   # self-test
+node .claude/skills/vela-browser-test/scripts/sanitizer-harness.cjs --smoke   # drift guard (CI gate `harness`)
 ```
 ```js
 const H = require("<repo>/.claude/skills/vela-browser-test/scripts/sanitizer-harness.cjs");

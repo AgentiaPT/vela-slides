@@ -95,7 +95,7 @@ All in `src/parts/part-imports.jsx` unless noted.
 | Value inside `url(...)` | `cssUrl(v)` | string concatenation |
 | `block.style` object | `sanitizeStyle` (keys: `SAFE_STYLE_KEYS`, values: `STYLE_VALUE_REJECT`) | a second value regex |
 | Nested/spread sub-objects | `scrubSubObject` (+ `scrubColorFields` / `scrubPaintFields` / `scrubLayoutFields`) | raw spread |
-| SVG markup | `sanitizeSvgMarkup` (tags: `SVG_ALLOWED_TAGS`; CSS: `isSvgStyleSafe`) | a tag denylist |
+| SVG markup | `sanitizeSvgMarkup` (tags: `SVG_ALLOWED_TAGS`; attributes: `SVG_ALLOWED_ATTRS`, judged on namespace + local name; links: `sanitizeUrl`; CSS: `isSvgStyleSafe`) | a tag or attribute denylist; a check on the qualified (prefixed) attribute name |
 | Image data URI | `sanitizeImageDataUri` (`SAFE_RASTER_DATA_IMAGE`, SVG re-encoded) | passing `data:` through |
 | New slide/block field | add it to `SAFE_SLIDE_KEYS` / `SAFE_BLOCK_KEYS` (+ `validate.py`, `block-schema.md`, compact/turbo maps) | reading a key that isn't allowlisted (CI lint fails) |
 | Numeric layout field | `clampDeckNumber` + `SLIDE_NUMERIC_BOUNDS` | trusting the number |

@@ -100,6 +100,7 @@ NODE_LIFEBOAT_SUITES = [
     ("tests/test_block_toolbar_clip.cjs", "Block toolbar clip (CR4)"),
     ("tests/test_icon_picker_escape.cjs", "Icon picker Escape (CR5)"),
     ("tests/test_deck_key_allowlist.cjs", "Deck-ingress key allowlist (drop/survive/clamp/depth)"),
+    ("tests/test_sanitizer_robustness.cjs", "Deck sanitizer robustness (total, linear time, typed)"),
     ("tests/test_story_logic.cjs",        "Story images (state machine, drop filter, grid plans)"),
     ("tests/test_narrow_layout.cjs",      "Narrow (portrait) layout rules (grid columns, flow direction, safe widths)"),
     ("tests/test_reducer.cjs",            "Reducer state transitions (62 actions + UNDO/REDO)"),
@@ -118,6 +119,13 @@ NODE_LIFEBOAT_SUITES = [
     ("tests/test_host_flags.cjs",         "Host flags are read by exact type (never a DOM object)"),
 ]
 
+def node_suite_timeout(fname):
+    """Time limit of one plain node suite. The render totality section of the
+    block-render suite renders some thousands of blocks; on a loaded CI runner
+    it needs more than the default limit. The prefetch and the run must use
+    the same value, or the prefetched result is not found."""
+    return 240 if fname.endswith("test_block_render.cjs") else 60
+
 def prefetch_node_suites():
     """Start the unit gate's plain node suites now; slowest first."""
     t = lambda name: os.path.join(REPO_ROOT, "tests", name)
@@ -128,7 +136,7 @@ def prefetch_node_suites():
     for fname, _label in sorted(NODE_LIFEBOAT_SUITES, key=lambda e: e[0] not in (
             "tests/test_nl_window_agents.cjs", "tests/test_deck_io_save.cjs",
             "tests/test_underline.cjs", "tests/test_block_render.cjs")):
-        prefetch_run(["node", os.path.join(REPO_ROOT, fname)], **plain)
+        prefetch_run(["node", os.path.join(REPO_ROOT, fname)], **dict(plain, timeout=node_suite_timeout(fname)))
     for name in ("test_image_preserve.cjs", "test_ux_logic.cjs", "test_css_exfil.cjs"):
         prefetch_run(["node", t(name)], **plain)
 
@@ -270,9 +278,10 @@ def test_security():
     else:
         fail("svg block sanitizeSvgMarkup routing", "svg block must use DOM-based sanitizer at import and render")
 
-    #    href is ALLOWLIST (http/https/mailto/tel + fragment/relative). Blocklist alone
-    #    would let file:/blob:/chrome:/intent: through after browser normalization.
-    if '["http", "https", "mailto", "tel"].includes(m[1].toLowerCase())' in all_jsx:
+    #    <a href> is ALLOWLIST through the canonical link gate (sanitizeUrl), plus a
+    #    same-document fragment. Blocklist alone would let file:/blob:/chrome:/intent:
+    #    through after browser normalization. (Behaviour: tests/test_svg_mxss.cjs.)
+    if 'const safe = sanitizeUrl(a.value);' in all_jsx and 'if (!safe) { drop(); continue; }' in all_jsx:
         ok("SVG href validation uses scheme allowlist (post-DOMParser)")
     else:
         fail("SVG href allowlist", "href scheme check must use an allowlist, not a blocklist")
@@ -290,10 +299,13 @@ def test_security():
         fail("sanitizeString NULL byte stripping", "required for parseInline link sentinel safety")
 
     # 6b. sanitizeString hardened against incomplete single-pass tag stripping:
-    #     repeat /<[^>]*>/ to a fixpoint, then drop any residual tag-opening "<"
-    #     (CodeQL js/incomplete-multi-character-sanitization).
-    if 'while (out !== prev)' in all_jsx and 'replace(/<(?=[a-zA-Z!/])/g' in all_jsx:
-        ok("sanitizeString loops tag strip to fixpoint + drops residual '<'")
+    #     strip /<[^>]*>/ to a fixpoint, then drop each residual tag-opening run of "<"
+    #     (CodeQL js/incomplete-multi-character-sanitization). Since v13.96 the
+    #     fixpoint is one linear pass over the part up to the last ">" (the
+    #     behaviour is pinned by tests/test_sanitizer_robustness.cjs against the
+    #     previous loop); the loop form must not come back (quadratic time).
+    if 'out.lastIndexOf(">")' in all_jsx and 'while (out !== prev)' not in all_jsx and 'return out.replace(/<+/g, (run, at, str) =>' in all_jsx:
+        ok("sanitizeString strips tags in one linear pass + drops each residual run of '<'")
     else:
         fail("sanitizeString incomplete-sanitization hardening",
              "must loop /<[^>]*>/ to a fixpoint and strip residual tag-opening '<'")
@@ -444,8 +456,11 @@ def test_security():
     # jsdom round-trip (9c), these source checks document & pin the mechanism.
     # (1) isSvgStyleSafe rejects non-url() functions fed a string literal
     #     (image-set/image/cross-fade/src string sources — the residual bypass).
-    if re.search(r"isSvgStyleSafe[\s\S]*?\[a-z\]\\\[\\w-\\\]\*\\s\*\\\(\\s\*\['\"\]", all_jsx) or \
-       re.search(r"isSvgStyleSafe[\s\S]*?some\(\(m\)\s*=>\s*!/\^url", all_jsx):
+    #     Checked on the code statement inside the function body (comment lines
+    #     are removed first), so leftover text in a comment cannot pass it.
+    _svg_fn = re.search(r"\nfunction isSvgStyleSafe\(css\) \{\n([\s\S]*?)\n\}\n", all_jsx)
+    _svg_code = "\n".join(l for l in (_svg_fn.group(1) if _svg_fn else "").split("\n") if not l.lstrip().startswith("//"))
+    if 'if (fnCalls.some((f) => f.quoted && f.name.toLowerCase() !== "url")) return false;' in _svg_code:
         ok("isSvgStyleSafe rejects string-source CSS functions (image-set/image/cross-fade/src)")
     else:
         fail("isSvgStyleSafe string-source function reject",
@@ -463,7 +478,7 @@ def test_security():
         fail("SVG presentation-attr URL filter",
              "fill/filter/mask/marker/clip-path/cursor values must pass isSvgStyleSafe; style= must pass isSvgInlineStyleSafe")
     # (3) non-anchor href/xlink:href is #fragment-only; <a> keeps the scheme allowlist.
-    if 'name === "href" && tag === "a"' in all_jsx:
+    if 'if (ref.startsWith("#")) {' in all_jsx and '} else if (tag === "a" && !xlink) {' in all_jsx:
         ok("SVG href policy split: <a> click-nav allowlist vs #fragment-only auto-load refs")
     else:
         fail("SVG non-anchor href fragment-only",
@@ -621,7 +636,8 @@ def test_security():
         script = os.path.join(REPO_ROOT, fname)
         if os.path.exists(script):
             try:
-                r = run_prefetched(["node", script], capture_output=True, text=True, timeout=60)
+                limit = node_suite_timeout(fname)
+                r = run_prefetched(["node", script], capture_output=True, text=True, timeout=limit)
                 if r.returncode == 0:
                     m = re.search(r'(\d+)\s+passed,\s+(\d+)\s+failed', r.stdout)
                     count = m.group(1) if m else "?"
@@ -631,7 +647,7 @@ def test_security():
             except FileNotFoundError:
                 fail(label, "node not on PATH")
             except subprocess.TimeoutExpired:
-                fail(label, "timeout after 60s")
+                fail(label, f"timeout after {limit}s")
         else:
             fail(label, f"missing: {script}")
 
@@ -653,7 +669,9 @@ def test_security():
         fail("guidelines control-char strip", "strip regex absent — prompt-injection scaffolding chars not removed")
 
     # 10. scheme check strips ASCII control/whitespace before matching (entity/whitespace bypass) (v12.44/45)
-    if 'replace(/[\\u0000-\\u0020]+/g, "").toLowerCase()' in all_jsx:
+    #     The fragment test skips leading control/whitespace as a URL parser does; every
+    #     other anchor value is parsed by sanitizeUrl, which rejects by parsed scheme.
+    if 'a.value.replace(/^[\\u0000-\\u0020]+/, "")' in all_jsx and 'const safe = sanitizeUrl(a.value);' in all_jsx:
         ok("SVG scheme check strips control/whitespace before scheme match")
     else:
         fail("SVG scheme normalization", "java\\tscript: / control-char bypass risk")
@@ -690,7 +708,8 @@ def test_security():
         fail("raw window.open of deck link", "deck-supplied links must go through openExternalLink")
     else:
         ok("no raw window.open() of deck-supplied links")
-    if 'if (c.link) c.link = sanitizeUrl(c.link)' in all_jsx:
+    # Since v13.96 one shared list-element sanitizer does this for each block type.
+    if 'if (k === "link" || k === "href") {\n      if (t === "string") c[k] = sanitizeUrl(v);' in all_jsx:
         ok("item-level link fields sanitized in sanitizeBlock")
     else:
         fail("item-level link sanitization", "icon-row/flow/etc. item links must be sanitizeUrl'd")
@@ -767,7 +786,9 @@ def test_css_color_exfil():
         fail("bgImage data:image-only", "bgImage must clamp to data:image/* like the image block")
 
     # (5) branding color scalars routed through the scrub (sanitizeString alone passes a short url()).
-    if 'scrubColorFields(importedBranding)' in imports:
+    #     Since v13.96 the shared branding sanitizer does this on each door.
+    _sb = re.search(r"\nfunction sanitizeBranding\(raw, fill\) \{\n([\s\S]*?)\n\}\n", imports)
+    if _sb and 'scrubColorFields(b);' in _sb.group(1) and 'sanitizeBranding(raw.branding, true)' in imports:
         ok("branding accentColor/footerBg/footerColor scrubbed")
     else:
         fail("branding color scrub", "footerBg/accentColor pass a short url() through sanitizeString")
@@ -782,10 +803,12 @@ def test_css_color_exfil():
     # scrubSubObject supersedes scrubColorFields here (v13.46): branding is a raw
     # spread that keeps arbitrary KEYS, so it needs the `_`/`--` namespace drops and
     # the paint/layout scrubbers too, not just colour-value scrubbing.
-    if "scrubSubObject(b)" in setb:
-        ok("SET_BRANDING scrubs the merged branding via the canonical sub-object scrubber")
+    # v13.96: the shared sanitizeBranding supersedes it on this door too (key
+    # allowlist, type / range clamps, color scrub, logo clamp).
+    if "sanitizeBranding({ ...state.branding" in setb:
+        ok("SET_BRANDING sanitizes the merged branding via the shared branding sanitizer")
     else:
-        fail("SET_BRANDING scrub", "branding dispatch must run scrubSubObject on the merged object")
+        fail("SET_BRANDING scrub", "branding dispatch must run sanitizeBranding on the merged object")
     # Each slide-mutating action must funnel its incoming slide(s) through sanitizeSlide
     # (covers style objects + bgImage data: clamp + image src + svg markup + color scrub).
     for action, end in [('case "SET_SLIDES"', 'case "ADD_SLIDE"'),
@@ -4031,6 +4054,200 @@ def test_slide_numeric_fields():
         fail("imageCols sink clamp missing in part-canvas.jsx")
 
 
+def test_validate_total_on_hostile_shapes():
+    """validate.py reads an untrusted file: a value of the wrong JSON type must
+    give an error line (or be skipped), never a traceback."""
+    print("\n── validate.py is total on wrong-type deck values ──")
+    import contextlib, importlib, io
+    sys.path.insert(0, SCRIPTS)
+    vmod = importlib.import_module("validate")
+    importlib.reload(vmod)
+
+    def nested(n, leaf=None):
+        v = leaf
+        for _ in range(n):
+            v = [v]
+        return v
+
+    hostile = [None, {}, [], [None], [[None]], {"toString": 1}, {"type": {}}, {"type": []}, {"items": 5},
+               5, -1, 0, float("inf"), True, False, "", "x", "S", "#", nested(50), "<" * 50000]
+
+    def good_slide():
+        return {"bg": "#0f172a", "color": "#e2e8f0", "duration": 60,
+                "blocks": [{"type": "heading", "text": "Hi"}]}
+
+    def deck_of(slide):
+        return {"deckTitle": "T", "lanes": [{"title": "L", "items": [{"title": "I", "slides": [slide]}]}]}
+
+    cases = []
+    for h in hostile:
+        cases.append(("deck", h))
+        cases.append(("lanes", {"deckTitle": "T", "lanes": h}))
+        cases.append(("lane", {"deckTitle": "T", "lanes": [h]}))
+        cases.append(("lane.items", {"deckTitle": "T", "lanes": [{"items": h}]}))
+        cases.append(("item", {"deckTitle": "T", "lanes": [{"items": [h]}]}))
+        cases.append(("item.slides", {"deckTitle": "T", "lanes": [{"items": [{"slides": h}]}]}))
+        cases.append(("slide", deck_of(h)))
+        cases.append(("session", dict(deck_of(good_slide()), session=h)))
+        cases.append(("deckTitle", dict(deck_of(good_slide()), deckTitle=h)))
+        for k in ("duration", "bg", "bgGradient", "color", "blocks", "L", "R", "layout", "studyNotes",
+                  "story", "imageCols", "gap", "title"):
+            sl = good_slide(); sl[k] = h
+            cases.append((f"slide.{k}", deck_of(sl)))
+        for k in ("text", "diagram", "questions", "glossary"):
+            sl = good_slide(); sl["studyNotes"] = {"text": "t", k: h}
+            cases.append((f"studyNotes.{k}", deck_of(sl)))
+        for col in ("blocks", "L", "R"):
+            sl = good_slide(); sl[col] = [h, {"type": h}]
+            cases.append((f"{col}[]", deck_of(sl)))
+            for bt in ("grid", "checklist", "flow", "bullets"):
+                sl = good_slide()
+                sl[col] = [{"type": bt, "items": h}, {"type": bt, "items": [h, {"blocks": h, "label": h, "bg": h}]}]
+                cases.append((f"{col} {bt}.items", deck_of(sl)))
+
+    tmpdir = tempfile.mkdtemp()
+    failures = []
+    try:
+        p = os.path.join(tmpdir, "h.vela")
+
+        def run(label, text):
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(text)
+            try:
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    res = vmod.validate(p)
+                if not (isinstance(res, tuple) and len(res) == 3 and isinstance(res[0], list)):
+                    failures.append(f"{label}: bad result")
+            except SystemExit:
+                pass  # a clean, deliberate exit of the format expander
+            except BaseException as e:  # noqa: BLE001 - the test is about ANY exception
+                failures.append(f"{label}: {type(e).__name__}")
+
+        for label, deck in cases:
+            run(label, json.dumps(deck))
+        sl = good_slide(); sl["blocks"] = [{"type": "grid", "items": nested(400, {"bg": "x"})}]
+        run("deep block tree", json.dumps(deck_of(sl)))
+        run("deep JSON", "[" * 100000 + "]" * 100000)
+
+        if not failures:
+            ok(f"validate() returns a result for {len(cases) + 2} wrong-type decks (no exception)")
+        else:
+            fail("validate() raised on a wrong-type deck", "; ".join(failures[:6]) + f" ({len(failures)} total)")
+
+        # File content that the JSON reader refuses: each one is an error
+        # result (API) and exit code 1 with no traceback (CLI).
+        cli = [sys.executable, os.path.join(SCRIPTS, "validate.py")]
+        raw_cases = [
+            ("empty file", b""),
+            ("bytes that are not UTF-8", b'{"deckTitle": "\xff\xfe"}'),
+            ("byte order mark", b"\xef\xbb\xbf" + json.dumps(deck_of(good_slide())).encode("utf-8")),
+            ("integer with too many digits", ('{"deckTitle":"T","lanes":[],"n":' + "9" * 5000 + "}").encode("ascii")),
+            ("text that is not JSON", b"{not json"),
+        ]
+        bad = []
+        for label, data in raw_cases:
+            with open(p, "wb") as f:
+                f.write(data)
+            try:
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    errs = vmod.validate(p)[0]
+                if not errs:
+                    bad.append(f"{label}: no error")
+            except BaseException as e:  # noqa: BLE001 - the test is about ANY exception
+                bad.append(f"{label}: {type(e).__name__}")
+            r = subprocess.run(cli + [p], capture_output=True, text=True)
+            if r.returncode != 1 or "Traceback" in (r.stdout + r.stderr):
+                bad.append(f"{label}: CLI exit {r.returncode}")
+        try:
+            if not vmod.validate(os.path.join(tmpdir, "no-such-file.vela"))[0]:
+                bad.append("missing file: no error")
+        except BaseException as e:  # noqa: BLE001
+            bad.append(f"missing file: {type(e).__name__}")
+        if not bad:
+            ok(f"validate.py gives an error result for {len(raw_cases) + 1} files that cannot be read as JSON (API + CLI, no traceback)")
+        else:
+            fail("validate.py on a file that cannot be read as JSON", "; ".join(bad[:6]))
+
+        # The report is bounded: a large deck with an error in each slide ends
+        # fast, with a fixed number of lines and an error result.
+        many = {"deckTitle": "T", "lanes": [{"title": "L", "items": [{"title": "I", "slides": [
+            {"duration": "x", "blocks": [5, {"type": "nope"}], "L": 5} for _ in range(40000)]}]}]}
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(many, f)
+        t0 = time.time()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            errs = vmod.validate(p)[0]
+        dt = time.time() - t0
+        if len(errs) == vmod.MAX_REPORTED and errs[-1].startswith("Validation stopped") and dt < 10:
+            ok(f"validate.py stops at {vmod.MAX_REPORTED} report lines on a deck with an error in each of 40000 slides ({dt:.1f} s)")
+        else:
+            fail("validate.py report limit", f"{len(errs)} lines in {dt:.1f} s; last: {errs[-1][:80] if errs else ''}")
+        r = subprocess.run(cli + [p], capture_output=True, text=True)
+        if r.returncode == 1 and "Traceback" not in (r.stdout + r.stderr) and "Validation stopped" in r.stdout:
+            ok("CLI: the bounded report is an error result (exit 1), no traceback")
+        else:
+            fail("CLI: bounded report", (r.stdout + r.stderr)[-300:])
+
+        # The stop is for ERRORS only. A valid deck with more warnings than
+        # the limit stays valid: exit 0, complete stats, a bounded warning list.
+        warn_deck = {"deckTitle": "T", "lanes": [{"title": "L", "items": [{"title": "I", "slides": [
+            {"bg": "#0f172a", "duration": 60, "blocks": [{"type": "heading", "text": "Hi"}]} for _ in range(300)]}]}]}
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(warn_deck, f)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            errs, warns, st = vmod.validate(p)
+        if (not errs and st["slides"] == 300 and st["blocks"] == 300 and st["duration"] == 300 * 60
+                and len(warns) == vmod.MAX_REPORTED + 1 and re.fullmatch(r"10[0-9] more warnings not shown", warns[-1])):
+            ok("validate.py: 300 warnings give a valid result, complete stats and a bounded warning list")
+        else:
+            fail("validate.py: 300 warnings", f"errors={errs[:2]} warnings={len(warns)} last={warns[-1][:60] if warns else ''} stats={st}")
+        r = subprocess.run(cli + [p], capture_output=True, text=True)
+        if r.returncode == 0 and re.search(r"30[0-9] warnings:", r.stdout) and re.search(r"10[0-9] more warnings not shown", r.stdout) and "300 slides" in r.stdout:
+            ok("CLI: a deck with 300 warnings is valid (exit 0)")
+        else:
+            fail("CLI: 300 warnings", f"exit {r.returncode}: " + (r.stdout + r.stderr)[-300:])
+        r = subprocess.run([sys.executable, os.path.join(os.path.dirname(cli[-1]), "vela.py"), "deck", "validate", p, "--json"], capture_output=True, text=True)
+        try:
+            vj = json.loads(r.stdout)
+        except ValueError:
+            vj = {}
+        if r.returncode == 0 and vj.get("success") is True and vj.get("valid") is True:
+            ok("vela.py deck validate --json: success for a deck with 300 warnings")
+        else:
+            fail("vela.py deck validate --json: 300 warnings", f"exit {r.returncode}: " + (r.stdout + r.stderr)[:300])
+        # 300 errors: an error result (exit 1) and a bounded report.
+        err_deck = {"deckTitle": "T", "lanes": [{"title": "L", "items": [{"title": "I", "slides": [
+            {"bg": "#0f172a", "color": "#fff", "duration": 60, "blocks": [{"type": "nope"}]} for _ in range(300)]}]}]}
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(err_deck, f)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            errs = vmod.validate(p)[0]
+        r = subprocess.run(cli + [p], capture_output=True, text=True)
+        if len(errs) == vmod.MAX_REPORTED and errs[-1].startswith("Validation stopped") and r.returncode == 1:
+            ok("validate.py: 300 errors give an error result (exit 1) and a bounded report")
+        else:
+            fail("validate.py: 300 errors", f"{len(errs)} lines, exit {r.returncode}")
+
+        # A wrong-type duration is an error, and the CLI prints no traceback.
+        sl = good_slide(); sl["duration"] = "60"
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(deck_of(sl), f)
+        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "validate.py"), p], capture_output=True, text=True)
+        if r.returncode == 1 and "Traceback" not in (r.stdout + r.stderr) and "'duration' must be a number" in r.stdout:
+            ok("CLI: wrong-type duration is a validation error, no traceback")
+        else:
+            fail("CLI: wrong-type duration", (r.stdout + r.stderr)[-300:])
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(deck_of(good_slide()), f)
+        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "validate.py"), p], capture_output=True, text=True)
+        if r.returncode == 0:
+            ok("CLI: a valid deck still passes")
+        else:
+            fail("CLI: a valid deck still passes", (r.stdout + r.stderr)[-300:])
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 # ━━━ Gradient in a solid-color bg field (meridian CR02) ━━━━━━━━━━━
 # The app renders slide `bg` (and block bg / iconBg / headerBg) through
 # cssColor(), a fail-closed solid-color allowlist, so a gradient there is
@@ -4617,7 +4834,7 @@ def test_block_primitives():
 
     # 8. Sanitization handles new types (comparison/matrix have nested items)
     if "comparison" in imports_src and "matrix" in imports_src:
-        if 'clean.type === "comparison"' in imports_src and 'clean.type === "matrix"' in imports_src:
+        if '["comparison", SUBITEM_SIDE_RULE], ["matrix", SUBITEM_SIDE_RULE]' in imports_src and 'points: SUBITEM_POINT_RULE' in imports_src:
             ok("Sanitization handles comparison/matrix nested items")
         else:
             fail("Sanitization for comparison/matrix")
@@ -5277,6 +5494,7 @@ if __name__ == "__main__":
         test_deck_session()
         test_story_slide_fields()
         test_bg_gradient_validation()
+        test_validate_total_on_hostile_shapes()
         test_deck_key_allowlist_structure()
         test_pdf_title_cards()
         test_review_fix_title_and_shortcuts()

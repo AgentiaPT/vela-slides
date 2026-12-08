@@ -53,6 +53,8 @@ run_gate() {
     routing)  python3 tools/vela-dev/scripts/check-routing.py ;;
     codemap)  python3 tools/vela-dev/scripts/gen-codemap.py --check ;;
     release)  node tests/test_release_build.cjs && python3 -m unittest tests.test_release_notes -v ;;
+    # Drift guard: the security-test harness must load the real sanitizer slice.
+    harness)  node .claude/skills/vela-browser-test/scripts/sanitizer-harness.cjs --smoke ;;
     unit)     python3 tests/test_vela.py --unit ;;
     integ)    python3 tests/test_vela.py --integration ;;
     server)   python3 -m unittest tests.test_serve -v ;;
@@ -88,6 +90,7 @@ if [ "$PAR" -eq 0 ]; then
   run routing "Routing freshness"   run_gate routing
   run codemap "Code-map freshness"  run_gate codemap
   run release "Release hardening"   run_gate release
+  run harness "Sanitizer harness"   run_gate harness
   run unit    "Unit"                run_gate unit
   run integ   "Integration"         run_gate integ
   run server  "Server"              run_gate server
@@ -108,6 +111,7 @@ else
   run routing "Routing freshness"   run_gate routing
   run codemap "Code-map freshness"  run_gate codemap
   run release "Release hardening"   run_gate release
+  run harness "Sanitizer harness"   run_gate harness
   # Group A: independent non-browser stacks, concurrently.
   run unit    "Unit"                run_gate unit &
   run integ   "Integration"         run_gate integ &
