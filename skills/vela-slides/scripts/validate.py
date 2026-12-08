@@ -146,19 +146,57 @@ def _is_number(v):
     return (not isinstance(v, bool)) and isinstance(v, (int, float)) and v == v and v not in (float("inf"), float("-inf"))
 
 
+# Report limit. The file is untrusted: a large hostile deck can give one error
+# (or warning) for each of its values. The validator stops at the limit, so the
+# run time and the output stay small. A stop is always an ERROR result (fail
+# closed): the part of the deck that was not read is not known to be valid.
+MAX_REPORTED = 200
+
+
+class _ReportLimit(Exception):
+    pass
+
+
+class _BoundedReport(list):
+    def append(self, item):
+        if len(self) >= MAX_REPORTED:
+            raise _ReportLimit()
+        super().append(item)
+
+
 def validate(path):
     """Validate a deck file. Returns (errors, warnings, stats).
 
-    TOTAL on any JSON input: a value of the wrong type is reported as an error
-    and skipped. It must never end the validator with a traceback, because the
-    file content is untrusted.
+    TOTAL on any file content: a file that cannot be read as JSON, and a value
+    of the wrong type, are reported as an error. It must never end the
+    validator with a traceback, because the file content is untrusted.
     """
     stats = {"slides": 0, "blocks": 0, "duration": 0, "block_types": {}}
-    with open(path, 'r', encoding="utf-8") as f:
-        try:
+    errors = _BoundedReport()
+    warnings = _BoundedReport()
+    try:
+        return _validate(path, errors, warnings, stats)
+    except _ReportLimit:
+        del errors[MAX_REPORTED - 1:]
+        list.append(errors, f"Validation stopped: more than {MAX_REPORTED} errors or warnings — more are not shown")
+        return errors, warnings, stats
+
+
+def _validate(path, errors, warnings, stats):
+    # Each load failure is a normal error result: a file that is not there,
+    # bytes that are not UTF-8 (a BOM included), text that is not JSON (an
+    # empty file included), a number that Python refuses to convert, and
+    # nesting that is too deep. (JSONDecodeError and UnicodeDecodeError are
+    # subclasses of ValueError.)
+    try:
+        with open(path, 'r', encoding="utf-8") as f:
             deck = json.load(f)
-        except RecursionError:
-            return ["Deck JSON is nested too deep"], [], stats
+    except RecursionError:
+        return ["Deck JSON is nested too deep"], [], stats
+    except json.JSONDecodeError as e:
+        return [f"Deck file is not valid JSON (line {e.lineno}, column {e.colno}): {e.msg}"], [], stats
+    except (ValueError, OSError) as e:
+        return [f"Deck file could not be read as JSON ({type(e).__name__})"], [], stats
 
     # Auto-expand compact/turbo format to full format before validating
     if (isinstance(deck, dict) and "S" in deck) or isinstance(deck, list):
@@ -179,9 +217,6 @@ def validate(path):
                   f"validating the un-expanded form", file=sys.stderr)
         except (TypeError, ValueError, KeyError, IndexError, AttributeError, RecursionError) as e:
             return [f"Could not expand compact/turbo deck ({type(e).__name__}) — the deck structure is not valid"], [], stats
-
-    errors = []
-    warnings = []
 
     if not isinstance(deck, dict):
         return ["Deck must be a JSON object"], warnings, stats

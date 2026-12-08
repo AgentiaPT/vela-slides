@@ -790,7 +790,7 @@ else bad("scrubSubObject missing scrubber/`_`-drop wiring");
   else bad("storage-load path missing resanitizeLoadedLanes wiring", `only ${occurrences} call site(s)`);
   const IMPORTS2 = path.join(__dirname, "..", "src", "parts", "part-imports.jsx");
   const impsrc2 = fs.readFileSync(IMPORTS2, "utf8");
-  if (/function resanitizeLoadedLanes\(lanes\)/.test(impsrc2) && /item\.slides\.map\(sanitizeSlide\)/.test(impsrc2))
+  if (/function resanitizeLoadedLanes\(lanes\)/.test(impsrc2) && /it\.slides = it\.slides\.map\(sanitizeSlide\)/.test(impsrc2))
     ok("resanitizeLoadedLanes runs every persisted slide through sanitizeSlide");
   else bad("resanitizeLoadedLanes missing/not wired to sanitizeSlide");
 }
@@ -834,6 +834,7 @@ else bad("scrubSubObject missing scrubber/`_`-drop wiring");
       const ctx6 = {
         DOMParser: dom.window.DOMParser, document: dom.window.document, window: dom.window,
         atob: (b) => Buffer.from(b, "base64").toString("binary"),
+        URL,
         module: { exports: {} },
       };
       vm.createContext(ctx6);
@@ -867,6 +868,13 @@ else bad("scrubSubObject missing scrubber/`_`-drop wiring");
           grab(/const defaultBranding = \{[\s\S]*?\n\};/, "defaultBranding (branding)"),
           grab(/function clampBrandingNumber\([\s\S]*?\n\}/, "clampBrandingNumber (branding)"),
           grab(/const BRANDING_NUMERIC_BOUNDS = \{[\s\S]*?\n\};/, "BRANDING_NUMERIC_BOUNDS (branding)"),
+          // v13.94: the reload path runs the shared branding sanitizer.
+          grab(/const isPlainDeckObject = .+;/, "isPlainDeckObject (branding)"),
+          grab(/function sanitizeString\(val, maxLen = 500\)\s*\{[\s\S]*?\n\}/, "sanitizeString (branding)"),
+          grab(/function sanitizeUrl\(url, allowedProtocols[\s\S]*?\n\}/, "sanitizeUrl (branding)"),
+          grab(/const BRANDING_TEXT_LIMITS = .+;/, "BRANDING_TEXT_LIMITS (branding)"),
+          grab(/const BRANDING_LOGO_POSITIONS = .+;/, "BRANDING_LOGO_POSITIONS (branding)"),
+          grab(/function sanitizeBranding\(raw, fill\)\s*\{[\s\S]*?\n\}/, "sanitizeBranding (branding)"),
           grab(/function resanitizeLoadedBranding\(branding\)\s*\{[\s\S]*?\n\}/, "resanitizeLoadedBranding"),
           "module.exports = { resanitizeLoadedBranding, cssColor };"].join("\n"),
         ctx6, { filename: "part-imports-slice-branding.js" });
@@ -928,8 +936,9 @@ else bad("scrubSubObject missing scrubber/`_`-drop wiring");
         // would DECLARE a CSS custom property if branding were ever spread into a
         // style object, which is the store half of the indirection class.
         {
-          const keyed = resanitizeLoadedBranding({ enabled: true, "--p": "https:a.invalid/b", _priv: 1, footerText: "Acme" });
-          if (!("--p" in keyed) && !("_priv" in keyed) && keyed.footerText === "Acme" && keyed.enabled === true)
+          // v13.94: the reload path keeps the known branding keys only (allowlist).
+          const keyed = resanitizeLoadedBranding({ enabled: true, "--p": "https:a.invalid/b", _priv: 1, footerLeft: "Acme", other: "x" });
+          if (!("--p" in keyed) && !("_priv" in keyed) && !("other" in keyed) && keyed.footerLeft === "Acme" && keyed.enabled === true)
             ok("resanitizeLoadedBranding drops `--`/`_` key namespaces, keeps real branding fields");
           else bad("branding reload key-namespace drop", JSON.stringify(keyed));
         }

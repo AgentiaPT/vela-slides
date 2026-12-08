@@ -54,7 +54,7 @@ const combined = prelude + "\n" + importsSrc.slice(sliceStart, sliceEnd) + "\n" 
   " sanitizeImageDataUri, cssColor, cssGradient, cssUrl, isSvgStyleSafe, scrubSubObject," +
   " resanitizeLoadedLanes, resanitizeLoadedBranding, resanitizeLoadedSession," +
   " SAFE_SLIDE_KEYS, SAFE_BLOCK_KEYS, SAFE_BLOCK_TYPES, defaultBranding, CSS_FETCH_SCHEME, SVG_VALUE_FNS, " +
-  opt("deckText") + " };";
+  ["deckText", "sanitizeBranding", "isPlainDeckObject", "isReservedObjectKey"].map(opt).join(", ") + " };";
 let API;
 try {
   // eslint-disable-next-line no-new-func
@@ -68,7 +68,7 @@ const {
   sanitizeStudyNotes, sanitizeSession, sanitizeDeckTitle, sanitizeUrl, sanitizeStyle, sanitizeImageDataUri,
   cssColor, cssGradient, cssUrl, isSvgStyleSafe, scrubSubObject, resanitizeLoadedLanes,
   resanitizeLoadedBranding, resanitizeLoadedSession, SAFE_SLIDE_KEYS, SAFE_BLOCK_KEYS, SAFE_BLOCK_TYPES,
-  defaultBranding, CSS_FETCH_SCHEME, SVG_VALUE_FNS, deckText,
+  defaultBranding, CSS_FETCH_SCHEME, SVG_VALUE_FNS, deckText, sanitizeBranding, isPlainDeckObject,
 } = API;
 
 let passed = 0, failed = 0;
@@ -97,14 +97,29 @@ const randomString = (rnd, alphabet, maxLen) => {
 
 // ━━━ 1. sanitizeString: same output as the implementation it replaced ━━━
 console.log("\n── sanitizeString: differential (oracle = previous implementation) ──");
-// ORACLE. Verbatim copy of sanitizeString before v13.94. Do not "fix" it: it is
-// the reference for the output. It is only called on short input.
-function oracleSanitizeString(val, maxLen = 500) {
+// ORACLE. sanitizeString before v13.94, in its slow and clear form. Do not
+// "fix" it: it is the reference for the output. It is only called on short input.
+//   previous = true  : the verbatim previous implementation. Its last step is
+//                      ONE pass, so a tag opener can stay in the output.
+//   previous = false : the same, with the last step repeated until stable.
+// The contract: new output = previous output, except that no tag opener stays.
+const TAG_OPENER = /<[a-zA-Z!\/]/;
+function oracleSanitizeString(val, maxLen = 500, previous = false) {
   if (typeof val !== "string") return "";
   let out = val.replace(/\u0000/g, "");
   let prev;
   do { prev = out; out = out.replace(/<[^>]*>/g, ""); } while (out !== prev);
-  return out.replace(/<(?=[a-zA-Z!/])/g, "").slice(0, maxLen);
+  do { prev = out; out = out.replace(/<(?=[a-zA-Z!/])/g, ""); } while (!previous && out !== prev);
+  return out.slice(0, maxLen);
+}
+// One string against the contract; returns a text for the first defect, or null.
+function sanitizeStringDefect(s, n) {
+  const out = sanitizeString(s, n);
+  if (TAG_OPENER.test(out)) return "a tag opener stays";
+  if (out !== oracleSanitizeString(s, n)) return "not the oracle output";
+  const before = oracleSanitizeString(s, 1e9, true);
+  if (!TAG_OPENER.test(before) && sanitizeString(s, 1e9) !== before) return "not the previous output";
+  return null;
 }
 {
   const corpus = [
@@ -116,9 +131,25 @@ function oracleSanitizeString(val, maxLen = 500) {
   ];
   let bad = null;
   for (const s of corpus) for (const n of [500, 7, 0, 2000]) {
-    if (!bad && sanitizeString(s, n) !== oracleSanitizeString(s, n)) bad = JSON.stringify(s.slice(0, 40)) + " maxLen " + n;
+    const d = bad ? null : sanitizeStringDefect(s, n);
+    if (d) bad = d + ": " + JSON.stringify(s.slice(0, 40)) + " maxLen " + n;
   }
-  check(`fixed corpus: ${corpus.length} strings x 4 lengths give the oracle output`, !bad, "first difference: " + bad);
+  check(`fixed corpus: ${corpus.length} strings x 4 lengths give the oracle output`, !bad, "first defect: " + bad);
+  check("a bare '<' (math) is kept", sanitizeString("a < b") === "a < b" && sanitizeString("1 << 2") === "1 << 2" && sanitizeString("x <= y") === "x <= y");
+
+  // Exhaustive: each string of length 0..6 over the alphabet of the grammar.
+  const letters = ["<", ">", "/", "!", "a", " ", "\u0000"];
+  let count = 0;
+  bad = null;
+  const walk = (prefix, left) => {
+    if (bad) return;
+    count++;
+    const d = sanitizeStringDefect(prefix, 500);
+    if (d) { bad = d + ": " + JSON.stringify(prefix); return; }
+    if (left > 0) for (const c of letters) walk(prefix + c, left - 1);
+  };
+  walk("", 6);
+  check(`exhaustive: ${count} short strings give the oracle output and keep no tag opener`, !bad, "first defect: " + bad);
 
   const rnd = prng(0x5EED);
   const alphabet = ["<", ">", "/", "!", "a", " ", "\u0000"];
@@ -127,9 +158,10 @@ function oracleSanitizeString(val, maxLen = 500) {
   for (let i = 0; i < N && !bad; i++) {
     const s = randomString(rnd, alphabet, 28);
     const n = [500, 500, 500, 5, 0][Math.floor(rnd() * 5)];
-    if (sanitizeString(s, n) !== oracleSanitizeString(s, n)) bad = JSON.stringify(s) + " maxLen " + n;
+    const d = sanitizeStringDefect(s, n);
+    if (d) bad = d + ": " + JSON.stringify(s) + " maxLen " + n;
   }
-  check(`seeded random: ${N} strings give the oracle output`, !bad, "first difference: " + bad);
+  check(`seeded random: ${N} strings give the oracle output and keep no tag opener`, !bad, "first defect: " + bad);
   check("non-string input gives an empty string", [null, undefined, 5, {}, [], true].every((v) => sanitizeString(v) === ""));
   check("default length cap stays 500", sanitizeString("x".repeat(900)).length === 500);
 }
@@ -373,6 +405,220 @@ console.log("\n── Type clamps ──");
   check("valid branding numbers are kept as is", vb.accentHeight === 6 && vb.logoSize === 80 && vb.footerSize === 12 && vb.imgMaxWidth === 700 && vb.imgQuality === 0.6);
   const rb = resanitizeLoadedBranding({ enabled: true });
   check("storage reload adds no branding key that the stored object did not carry", JSON.stringify(rb) === '{"enabled":true}', JSON.stringify(rb));
+}
+
+// ━━━ 4b. Complete clamps: containers, list elements, branding, reserved names ━━━
+// Structural cases only (wrong JSON types, reserved key names, counts, depth).
+console.log("\n── Complete clamps: containers, list elements, branding, reserved names ──");
+{
+  const RESERVED = ["__proto__", "constructor", "prototype"];
+  const ownReserved = (o) => RESERVED.filter((k) => Object.prototype.hasOwnProperty.call(o, k));
+  const plain = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+  const scalar = (v) => v === null || typeof v === "string" || typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v));
+  const WRONG = [() => 5, () => 0, () => "x", () => "", () => true, () => false, () => ({ a: 1 }), J('{"toString":1}'), J('{"length":3}')];
+
+  // Container keys.
+  let bad = null;
+  for (const type of TYPES) for (const k of ["items", "quadrants", "headers", "rows", "style"]) WRONG.concat(k === "style" ? [() => [1]] : []).forEach((w, i) => {
+    const out = sanitizeBlock({ type, [k]: w() });
+    if (out && k in out && !bad) bad = `${type}.${k} #${i} kept ${JSON.stringify(out[k])}`;
+  });
+  check("a container key with a value of the wrong type is deleted (each type, each container key)", !bad, bad);
+  bad = null;
+  for (const type of TYPES) {
+    if (type === "table") continue;
+    const out = sanitizeBlock({ type, headers: ["h"], rows: [["c"]] });
+    if (("headers" in out || "rows" in out) && !bad) bad = type;
+  }
+  check("headers / rows are deleted on each block type that is not a table", !bad, bad);
+  let deep = "x";
+  for (let i = 0; i < 5000; i++) deep = [deep];
+  const deepBlocks = [
+    sanitizeBlock({ type: "text", text: "t", rows: deep, headers: deep }),
+    sanitizeBlock({ type: "table", headers: [deep], rows: [[deep], deep] }),
+    sanitizeBlock({ type: "flow", items: [{ label: "a", extra: deep, items: deep }], quadrants: deep }),
+  ];
+  let serial = true;
+  try { JSON.stringify(deepBlocks); } catch (_) { serial = false; }
+  check("deep nesting in rows, headers and list elements does not stay: the result serializes", serial);
+  const tb = sanitizeBlock({ type: "table", headers: [["a"]], rows: [[["b"], { c: 1 }, "d"]] });
+  check("table cells are text only", tb.headers[0] === "" && tb.rows[0].join("|") === "||d", JSON.stringify(tb));
+
+  // List elements: one rule for items and quadrants on each block type.
+  const elementDefect = (el, where) => {
+    if (typeof el === "string") return null;
+    if (!plain(el)) return `${where} is ${el === null ? "null" : Array.isArray(el) ? "an array" : typeof el}`;
+    if (ownReserved(el).length) return `${where} keeps a reserved key`;
+    for (const k of Object.keys(el)) {
+      const v = el[k];
+      if (k === "items" || k === "blocks") { if (!Array.isArray(v)) return `${where}.${k} is not an array`; }
+      else if (k === "style") { if (!plain(v)) return `${where}.style is not an object`; }
+      else if (!scalar(v)) return `${where}.${k} is not a scalar`;
+      else if ((k === "icon" || k === "link" || k === "href") && typeof v !== "string") return `${where}.${k} is not a string`;
+      if (k === "items") for (const sub of v) { const d = elementDefect(sub, where + ".items[]"); if (d) return d; }
+    }
+    return null;
+  };
+  const FIELDS = ["icon", "text", "label", "title", "value", "drop", "status", "date", "sublabel", "link", "href", "items", "style", "blocks", "extra"];
+  const hostileElements = () => {
+    const els = HOSTILE.map((h) => h());
+    for (const h of HOSTILE) for (const f of FIELDS) els.push({ text: "t", [f]: h() });
+    els.push(JSON.parse('{"text":"t","__proto__":{"text":"p"},"constructor":{"a":1},"prototype":1}'));
+    els.push({ text: "t", items: HOSTILE.map((h) => h()).concat([JSON.parse('{"text":"t","__proto__":{"a":1},"icon":{"a":1},"link":{"a":1}}')]) });
+    return els;
+  };
+  bad = null;
+  for (const type of TYPES) for (const list of ["items", "quadrants"]) {
+    const els = hostileElements();
+    // One element in each block: the count caps must not hide an element.
+    for (let i = 0; i < els.length && !bad; i++) {
+      const out = sanitizeBlock({ type, [list]: [els[i]] });
+      for (const el of out[list] || []) { const d = elementDefect(el, `${type}.${list}[] #${i}`); if (d && !bad) bad = d; }
+    }
+  }
+  check("list elements (items, quadrants, nested items) on each block type: plain objects or text, scalar fields, no reserved keys", !bad, bad);
+  bad = null;
+  for (const type of TYPES) {
+    const many = () => Array.from({ length: 500 }, (_, i) => ({ text: "t" + i, title: "t", label: "l", items: Array.from({ length: 500 }, () => "p") }));
+    const out = sanitizeBlock({ type, items: many(), quadrants: many() });
+    const n = (out.items || []).length, q = (out.quadrants || []).length;
+    const inner = Math.max(0, ...(out.items || []).concat(out.quadrants || []).map((e) => (e && Array.isArray(e.items) ? e.items.length : 0)));
+    if ((n > 50 || q > 4 || inner > 10) && !bad) bad = `${type}: ${n} items, ${q} quadrants, ${inner} nested`;
+  }
+  check("list counts are capped on each block type (items <= 50, quadrants <= 4, nested items <= 10)", !bad, bad);
+  const mq = sanitizeBlock({ type: "matrix", quadrants: [{ title: "<b>T</b>", link: "ftp://example.com/x", items: ["<i>p</i>", { text: "<u>q</u>", link: "ftp://example.com/y" }] }, null, "s", 5] });
+  check("matrix quadrants: text is tag-stripped, links go through the URL gate, wrong-type quadrants become empty ones",
+    mq.quadrants.length === 4 && mq.quadrants[0].title === "T" && mq.quadrants[0].link === "" && mq.quadrants[0].items[0] === "p"
+    && mq.quadrants[0].items[1].text === "q" && mq.quadrants[0].items[1].link === "" && [1, 2, 3].every((i) => JSON.stringify(mq.quadrants[i]) === "{}"), JSON.stringify(mq));
+  const keep = { type: "funnel", items: [{ label: "A", value: 124000, drop: "-5%", highlight: true, icon: "Zap", link: "https://example.com/", color: "#ff0000", note: null }] };
+  check("a valid list element is kept as is", JSON.stringify(sanitizeBlock(JSON.parse(JSON.stringify(keep)))) === JSON.stringify(keep), JSON.stringify(sanitizeBlock(JSON.parse(JSON.stringify(keep)))));
+  check("a list element icon is a short string or nothing",
+    !("icon" in sanitizeBlock({ type: "flow", items: [{ label: "a", icon: "x".repeat(65) }] }).items[0]) && sanitizeBlock({ type: "flow", items: [{ label: "a", icon: "Zap" }] }).items[0].icon === "Zap");
+  const pr = sanitizeBlock({ type: "progress", items: [{ label: "a", value: 250 }, { label: "b", value: -3 }, { label: "c", value: "70%" }] }).items;
+  check("progress values keep their rule (number 0..100, or short text)", pr[0].value === 100 && pr[1].value === 0 && pr[2].value === "70%");
+  const cells = sanitizeBlock({ type: "grid", items: ["x", ["a"], 5, null, { blocks: [{ type: "text", text: "t" }] }] }).items;
+  check("grid: a string, array, number or null cell gives an empty cell; a valid cell keeps its blocks",
+    cells.length === 5 && [0, 1, 2, 3].every((i) => JSON.stringify(cells[i]) === '{"blocks":[]}') && cells[4].blocks.length === 1 && cells[4].blocks[0].text === "t", JSON.stringify(cells));
+
+  // Block scalars: the type rule does not depend on truthiness.
+  const b0 = sanitizeBlock({ type: "text", text: 0, title: false, label: "", link: 0, caption: true, value: 0 });
+  check("block text keys: a number keeps its text, a boolean is deleted, an empty string stays; a link that is not a string is deleted",
+    b0.text === "0" && !("title" in b0) && b0.label === "" && !("link" in b0) && !("caption" in b0) && b0.value === "0", JSON.stringify(b0));
+  const TOKENS = ["lang", "name", "icon", "gateIcon", "leftIcon", "rightIcon", "iconShape", "align", "fit", "direction", "connectorStyle", "loopStyle", "variant"];
+  const SIZES = ["size", "weight", "titleSize", "textSize", "labelSize", "sublabelSize", "captionSize"];
+  bad = null;
+  for (const type of TYPES) for (const k of TOKENS.concat(SIZES)) {
+    const isSize = SIZES.includes(k);
+    for (const v of [5, 0, true, false, "constructor", "toString", "__proto__", "x".repeat(65)]) {
+      const out = sanitizeBlock({ type, [k]: v });
+      const kept = k in out;
+      const want = isSize && typeof v === "number";
+      if (kept !== want && !bad) bad = `${type}.${k} = ${JSON.stringify(v)} ${kept ? "kept" : "deleted"}`;
+    }
+    if (sanitizeBlock({ type, [k]: "left" })[k] !== "left" && !bad) bad = `${type}.${k} lost a valid token`;
+  }
+  check("block token keys: a short string that is not a reserved name (size keys: or a number); all other values are deleted", !bad, bad);
+  for (const k of ["xLeft", "xRight", "yTop", "yBottom", "gateLabel", "dividerLabel", "leftLabel", "rightLabel"]) {
+    const out = sanitizeBlock({ type: "matrix", [k]: "<b>A</b>" });
+    if (out[k] !== "A" && !bad) bad = k;
+  }
+  check("block label keys are tag-stripped text", !bad, bad);
+
+  // Slide scalars.
+  const s0 = sanitizeSlide({ title: 0, subtitle: false, quote: 5, author: {}, notes: false, speakerNotes: true });
+  check("slide text scalars of the wrong type are deleted (also 0 and false); boolean notes are deleted",
+    ["title", "subtitle", "quote", "author", "notes", "speakerNotes"].every((k) => !(k in s0)), JSON.stringify(s0));
+  const s1 = sanitizeSlide({ title: "", subtitle: "s", notes: "n", speakerNotes: 3 });
+  check("valid slide text scalars are kept", s1.title === "" && s1.subtitle === "s" && s1.notes === "n" && s1.speakerNotes === "3");
+  check("slide keyword: upper case, a 40-character token and a reserved name are deleted",
+    !("layout" in sanitizeSlide({ layout: "Cols" })) && !("layout" in sanitizeSlide({ layout: "a".repeat(40) }))
+    && !("align" in sanitizeSlide({ align: "constructor" })) && sanitizeSlide({ layout: "a".repeat(32) }).layout.length === 32);
+  const PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==";
+  check("slide image: a network or relative source is deleted; an inline raster image is kept",
+    !("image" in sanitizeSlide({ image: "https://example.com/a.png" })) && !("image" in sanitizeSlide({ image: "a.png" }))
+    && !("image" in sanitizeSlide({ image: "/img/a.png" })) && sanitizeSlide({ image: PNG }).image === PNG);
+
+  // Comments and modules.
+  const cm = (c) => sanitizeComment(Object.assign({ text: "t" }, c));
+  check("comment blockIndex: a small non-negative integer, or null",
+    cm({ blockIndex: 2 }).blockIndex === 2 && cm({ blockIndex: 0 }).blockIndex === 0
+    && [1.5, -1, 1e308, 1e9, "2", NaN, Infinity].every((v) => cm({ blockIndex: v }).blockIndex === null));
+  check("comment id: a reserved name is replaced", RESERVED.concat(["toString"]).every((id) => cm({ id }).id !== id) && cm({ id: "c_1" }).id === "c_1");
+  const ord = (o) => validateAndSanitizeDeck({ lanes: [{ items: [{ title: "m", order: o, slides: [] }] }] }).lanes[0].items[0].order;
+  check("module order: finite and in range", ord(3) === 3 && ord(-2) === -2 && ord(1e308) === 1e6 && ord(-1e308) === -1e6 && ord("4") === 0 && ord(Infinity) === 0 && ord(NaN) === 0);
+
+  // Reserved names on the study-notes and storage-reload paths.
+  const sn = sanitizeStudyNotes(JSON.parse('{"text":"t","glossary":{"__proto__":{"definition":"d"},"constructor":{"definition":"d"},"prototype":{"definition":"d"},"term":{"definition":"d"}}}'));
+  check("study-notes glossary: reserved names are not used as keys; the prototype of the result does not change",
+    Object.getPrototypeOf(sn.glossary) === Object.prototype && JSON.stringify(Object.keys(sn.glossary)) === '["term"]', JSON.stringify(sn));
+  const ll = resanitizeLoadedLanes(JSON.parse('[{"__proto__":{"x":1},"constructor":1,"id":"l1","title":"L","items":[{"__proto__":{"y":1},"prototype":2,"id":"i1","title":"M","order":1,"slides":[{"title":"s"}]},{"__proto__":{"z":1},"id":"i2"}]}]'));
+  check("storage reload: lanes and modules keep no reserved key; their other fields stay",
+    ownReserved(ll[0]).length === 0 && ll[0].items.every((it) => ownReserved(it).length === 0 && Object.getPrototypeOf(it) === Object.prototype)
+    && ll[0].id === "l1" && ll[0].title === "L" && ll[0].items[0].id === "i1" && ll[0].items[0].order === 1 && ll[0].items[0].slides[0].title === "s" && ll[0].items[1].id === "i2", JSON.stringify(ll));
+
+  // Branding: one sanitizer on the three doors (import, storage reload, reducer).
+  const reducerSrc = fs.readFileSync(path.join(__dirname, "..", "src/parts", "part-reducer.jsx"), "utf8");
+  const m = /case "SET_BRANDING": \{([\s\S]*?)\n    \}/.exec(reducerSrc);
+  let setBranding = null;
+  // The real case body of the reducer, with the real helpers of the part.
+  // eslint-disable-next-line no-new-func
+  try { setBranding = Function("state", "a", "sanitizeBranding", "isPlainDeckObject", m[1]); } catch (_) { setBranding = null; }
+  if (!setBranding || typeof sanitizeBranding !== "function") fail("the SET_BRANDING reducer case and the shared branding sanitizer can be loaded");
+  else {
+    const DOORS = {
+      "import": (b) => validateAndSanitizeDeck({ lanes: [], branding: b }).branding,
+      "storage reload": (b) => resanitizeLoadedBranding(b),
+      "reducer": (b) => setBranding({ branding: { ...defaultBranding } }, { branding: b }, sanitizeBranding, isPlainDeckObject).branding,
+    };
+    const POS = ["top-left", "top-right", "bottom-left", "bottom-right"];
+    const brandingDefect = (b) => {
+      if (!plain(b)) return "not an object";
+      for (const k of Object.keys(b)) if (!(k in defaultBranding)) return "unknown key " + k;
+      if ("logoPosition" in b && !POS.includes(b.logoPosition)) return "logoPosition";
+      for (const k of ["footerLeft", "footerCenter", "footerRight", "footerBg", "footerColor", "accentColor"]) if (k in b && typeof b[k] !== "string") return k;
+      for (const k of ["enabled", "accentBar"]) if (k in b && typeof b[k] !== "boolean") return k;
+      if ("logo" in b && b.logo !== null && !(typeof b.logo === "string" && b.logo.startsWith("data:image/"))) return "logo";
+      const rng = { accentHeight: [0, 20], logoSize: [20, 120], footerSize: [6, 16], imgMaxWidth: [300, 960], imgQuality: [0.15, 0.85] };
+      for (const k in rng) if (k in b && !(typeof b[k] === "number" && b[k] >= rng[k][0] && b[k] <= rng[k][1])) return k;
+      return null;
+    };
+    for (const [door, f] of Object.entries(DOORS)) {
+      bad = null;
+      const inputs = HOSTILE.map((h) => h());
+      for (const k of Object.keys(defaultBranding).concat(["extra", "_private", "--x", "__proto__"])) for (const h of HOSTILE) inputs.push(JSON.parse(JSON.stringify({ [k]: h() === undefined ? null : h() }) || "{}"));
+      inputs.push({ logoPosition: 5, footerLeft: { a: 1 }, footerCenter: [1], footerRight: 7, accentColor: {}, logo: 5, enabled: "yes", accentBar: 0 });
+      inputs.push("text", 5, true, [1]);
+      inputs.forEach((x, i) => {
+        let out, threw = false;
+        try { out = f(x); } catch (_) { threw = true; }
+        if (threw) { if (!bad) bad = `#${i} threw`; return; }
+        if (door === "storage reload" && x == null && out == null) return; // an unset value stays unset
+        const d = brandingDefect(out);
+        if (d && !bad) bad = `#${i}: ${d}`;
+      });
+      check(`branding, ${door}: each field leaves with its real type, enum and range; no unknown key`, !bad, bad);
+      const z = f({ logoSize: 0, footerSize: 0, imgMaxWidth: -5, imgQuality: 0, accentHeight: 0 });
+      check(`branding, ${door}: a size of 0 or less gives the default, not the minimum; accent height 0 is kept`,
+        z.logoSize === 56 && z.footerSize === 9 && z.imgMaxWidth === 600 && z.imgQuality === 0.45 && z.accentHeight === 0, JSON.stringify(z));
+    }
+    // Each value that the branding panel controls can send is kept as is.
+    bad = null;
+    const sent = [];
+    for (let v = 0; v <= 8; v++) sent.push({ accentHeight: v });
+    for (let v = 20; v <= 120; v += 2) sent.push({ logoSize: v });
+    for (let v = 300; v <= 960; v += 20) sent.push({ imgMaxWidth: v });
+    for (let v = 15; v <= 85; v += 5) sent.push({ imgQuality: v / 100 });
+    for (const p of POS) sent.push({ logoPosition: p });
+    sent.push({ footerLeft: "" }, { footerRight: "" }, { footerCenter: "Text" }, { enabled: true }, { accentBar: false }, { accentColor: "#22c55e" }, { footerBg: "rgba(0,0,0,0.5)" });
+    for (const patch of sent) {
+      const k = Object.keys(patch)[0];
+      if (DOORS.reducer(patch)[k] !== patch[k] && !bad) bad = JSON.stringify(patch);
+      if (resanitizeLoadedBranding(patch)[k] !== patch[k] && !bad) bad = "reload " + JSON.stringify(patch);
+    }
+    check(`branding: ${sent.length} values that the panel controls can send are kept as is (reducer and storage reload)`, !bad, bad);
+    const merged = setBranding({ branding: { ...defaultBranding, footerLeft: "keep" } }, { branding: "text" }, sanitizeBranding, isPlainDeckObject).branding;
+    check("branding, reducer: a patch that is not an object changes nothing", merged.footerLeft === "keep" && brandingDefect(merged) === null);
+  }
 }
 
 // ━━━ 5. Valid decks keep their content ━━━

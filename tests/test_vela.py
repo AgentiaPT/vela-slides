@@ -291,13 +291,13 @@ def test_security():
         fail("sanitizeString NULL byte stripping", "required for parseInline link sentinel safety")
 
     # 6b. sanitizeString hardened against incomplete single-pass tag stripping:
-    #     strip /<[^>]*>/ to a fixpoint, then drop any residual tag-opening "<"
+    #     strip /<[^>]*>/ to a fixpoint, then drop each residual tag-opening run of "<"
     #     (CodeQL js/incomplete-multi-character-sanitization). Since v13.94 the
     #     fixpoint is one linear pass over the part up to the last ">" (the
     #     behaviour is pinned by tests/test_sanitizer_robustness.cjs against the
     #     previous loop); the loop form must not come back (quadratic time).
-    if 'out.lastIndexOf(">")' in all_jsx and 'while (out !== prev)' not in all_jsx and 'replace(/<(?=[a-zA-Z!/])/g' in all_jsx:
-        ok("sanitizeString loops tag strip to fixpoint + drops residual '<'")
+    if 'out.lastIndexOf(">")' in all_jsx and 'while (out !== prev)' not in all_jsx and 'return out.replace(/<+/g, (run, at, str) =>' in all_jsx:
+        ok("sanitizeString strips tags in one linear pass + drops each residual run of '<'")
     else:
         fail("sanitizeString incomplete-sanitization hardening",
              "must loop /<[^>]*>/ to a fixpoint and strip residual tag-opening '<'")
@@ -448,8 +448,11 @@ def test_security():
     # jsdom round-trip (9c), these source checks document & pin the mechanism.
     # (1) isSvgStyleSafe rejects non-url() functions fed a string literal
     #     (image-set/image/cross-fade/src string sources — the residual bypass).
-    if re.search(r"isSvgStyleSafe[\s\S]*?\[a-z\]\\\[\\w-\\\]\*\\s\*\\\(\\s\*\['\"\]", all_jsx) or \
-       re.search(r"isSvgStyleSafe[\s\S]*?some\(\(f\)\s*=>\s*f\.quoted\s*&&\s*f\.name\.toLowerCase\(\)\s*!==\s*\"url\"", all_jsx):
+    #     Checked on the code statement inside the function body (comment lines
+    #     are removed first), so leftover text in a comment cannot pass it.
+    _svg_fn = re.search(r"\nfunction isSvgStyleSafe\(css\) \{\n([\s\S]*?)\n\}\n", all_jsx)
+    _svg_code = "\n".join(l for l in (_svg_fn.group(1) if _svg_fn else "").split("\n") if not l.lstrip().startswith("//"))
+    if 'if (fnCalls.some((f) => f.quoted && f.name.toLowerCase() !== "url")) return false;' in _svg_code:
         ok("isSvgStyleSafe rejects string-source CSS functions (image-set/image/cross-fade/src)")
     else:
         fail("isSvgStyleSafe string-source function reject",
@@ -694,7 +697,8 @@ def test_security():
         fail("raw window.open of deck link", "deck-supplied links must go through openExternalLink")
     else:
         ok("no raw window.open() of deck-supplied links")
-    if 'if (c.link) c.link = sanitizeUrl(c.link)' in all_jsx:
+    # Since v13.94 one shared list-element sanitizer does this for each block type.
+    if 'if (k === "link" || k === "href") {\n      if (t === "string") c[k] = sanitizeUrl(v);' in all_jsx:
         ok("item-level link fields sanitized in sanitizeBlock")
     else:
         fail("item-level link sanitization", "icon-row/flow/etc. item links must be sanitizeUrl'd")
@@ -771,7 +775,9 @@ def test_css_color_exfil():
         fail("bgImage data:image-only", "bgImage must clamp to data:image/* like the image block")
 
     # (5) branding color scalars routed through the scrub (sanitizeString alone passes a short url()).
-    if 'scrubColorFields(importedBranding)' in imports:
+    #     Since v13.94 the shared branding sanitizer does this on each door.
+    _sb = re.search(r"\nfunction sanitizeBranding\(raw, fill\) \{\n([\s\S]*?)\n\}\n", imports)
+    if _sb and 'scrubColorFields(b);' in _sb.group(1) and 'sanitizeBranding(raw.branding, true)' in imports:
         ok("branding accentColor/footerBg/footerColor scrubbed")
     else:
         fail("branding color scrub", "footerBg/accentColor pass a short url() through sanitizeString")
@@ -786,10 +792,12 @@ def test_css_color_exfil():
     # scrubSubObject supersedes scrubColorFields here (v13.46): branding is a raw
     # spread that keeps arbitrary KEYS, so it needs the `_`/`--` namespace drops and
     # the paint/layout scrubbers too, not just colour-value scrubbing.
-    if "scrubSubObject(b)" in setb:
-        ok("SET_BRANDING scrubs the merged branding via the canonical sub-object scrubber")
+    # v13.94: the shared sanitizeBranding supersedes it on this door too (key
+    # allowlist, type / range clamps, color scrub, logo clamp).
+    if "sanitizeBranding({ ...state.branding" in setb:
+        ok("SET_BRANDING sanitizes the merged branding via the shared branding sanitizer")
     else:
-        fail("SET_BRANDING scrub", "branding dispatch must run scrubSubObject on the merged object")
+        fail("SET_BRANDING scrub", "branding dispatch must run sanitizeBranding on the merged object")
     # Each slide-mutating action must funnel its incoming slide(s) through sanitizeSlide
     # (covers style objects + bgImage data: clamp + image src + svg markup + color scrub).
     for action, end in [('case "SET_SLIDES"', 'case "ADD_SLIDE"'),
@@ -4035,11 +4043,6 @@ def test_slide_numeric_fields():
         fail("imageCols sink clamp missing in part-canvas.jsx")
 
 
-# ━━━ Gradient in a solid-color bg field (meridian CR02) ━━━━━━━━━━━
-# The app renders slide `bg` (and block bg / iconBg / headerBg) through
-# cssColor(), a fail-closed solid-color allowlist, so a gradient there is
-# dropped and the default color shows. validate.py must report it and point
-# the author to `bgGradient`.
 def test_validate_total_on_hostile_shapes():
     """validate.py reads an untrusted file: a value of the wrong JSON type must
     give an error line (or be skipped), never a traceback."""
@@ -4120,6 +4123,60 @@ def test_validate_total_on_hostile_shapes():
         else:
             fail("validate() raised on a wrong-type deck", "; ".join(failures[:6]) + f" ({len(failures)} total)")
 
+        # File content that the JSON reader refuses: each one is an error
+        # result (API) and exit code 1 with no traceback (CLI).
+        cli = [sys.executable, os.path.join(SCRIPTS, "validate.py")]
+        raw_cases = [
+            ("empty file", b""),
+            ("bytes that are not UTF-8", b'{"deckTitle": "\xff\xfe"}'),
+            ("byte order mark", b"\xef\xbb\xbf" + json.dumps(deck_of(good_slide())).encode("utf-8")),
+            ("integer with too many digits", ('{"deckTitle":"T","lanes":[],"n":' + "9" * 5000 + "}").encode("ascii")),
+            ("text that is not JSON", b"{not json"),
+        ]
+        bad = []
+        for label, data in raw_cases:
+            with open(p, "wb") as f:
+                f.write(data)
+            try:
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    errs = vmod.validate(p)[0]
+                if not errs:
+                    bad.append(f"{label}: no error")
+            except BaseException as e:  # noqa: BLE001 - the test is about ANY exception
+                bad.append(f"{label}: {type(e).__name__}")
+            r = subprocess.run(cli + [p], capture_output=True, text=True)
+            if r.returncode != 1 or "Traceback" in (r.stdout + r.stderr):
+                bad.append(f"{label}: CLI exit {r.returncode}")
+        try:
+            if not vmod.validate(os.path.join(tmpdir, "no-such-file.vela"))[0]:
+                bad.append("missing file: no error")
+        except BaseException as e:  # noqa: BLE001
+            bad.append(f"missing file: {type(e).__name__}")
+        if not bad:
+            ok(f"validate.py gives an error result for {len(raw_cases) + 1} files that cannot be read as JSON (API + CLI, no traceback)")
+        else:
+            fail("validate.py on a file that cannot be read as JSON", "; ".join(bad[:6]))
+
+        # The report is bounded: a large deck with an error in each slide ends
+        # fast, with a fixed number of lines and an error result.
+        many = {"deckTitle": "T", "lanes": [{"title": "L", "items": [{"title": "I", "slides": [
+            {"duration": "x", "blocks": [5, {"type": "nope"}], "L": 5} for _ in range(40000)]}]}]}
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(many, f)
+        t0 = time.time()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            errs = vmod.validate(p)[0]
+        dt = time.time() - t0
+        if len(errs) == vmod.MAX_REPORTED and errs[-1].startswith("Validation stopped") and dt < 10:
+            ok(f"validate.py stops at {vmod.MAX_REPORTED} report lines on a deck with an error in each of 40000 slides ({dt:.1f} s)")
+        else:
+            fail("validate.py report limit", f"{len(errs)} lines in {dt:.1f} s; last: {errs[-1][:80] if errs else ''}")
+        r = subprocess.run(cli + [p], capture_output=True, text=True)
+        if r.returncode == 1 and "Traceback" not in (r.stdout + r.stderr) and "Validation stopped" in r.stdout:
+            ok("CLI: the bounded report is an error result (exit 1), no traceback")
+        else:
+            fail("CLI: bounded report", (r.stdout + r.stderr)[-300:])
+
         # A wrong-type duration is an error, and the CLI prints no traceback.
         sl = good_slide(); sl["duration"] = "60"
         with open(p, "w", encoding="utf-8") as f:
@@ -4140,6 +4197,11 @@ def test_validate_total_on_hostile_shapes():
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+# ━━━ Gradient in a solid-color bg field (meridian CR02) ━━━━━━━━━━━
+# The app renders slide `bg` (and block bg / iconBg / headerBg) through
+# cssColor(), a fail-closed solid-color allowlist, so a gradient there is
+# dropped and the default color shows. validate.py must report it and point
+# the author to `bgGradient`.
 def test_bg_gradient_validation():
     print("\n── Gradient in solid-color bg fields (validate.py) ──")
     G = "linear-gradient(135deg, #0f172a 0%, #1e3a5f 100%)"
@@ -4721,7 +4783,7 @@ def test_block_primitives():
 
     # 8. Sanitization handles new types (comparison/matrix have nested items)
     if "comparison" in imports_src and "matrix" in imports_src:
-        if 'clean.type === "comparison"' in imports_src and 'clean.type === "matrix"' in imports_src:
+        if '["comparison", SUBITEM_SIDE_RULE], ["matrix", SUBITEM_SIDE_RULE]' in imports_src and 'points: SUBITEM_POINT_RULE' in imports_src:
             ok("Sanitization handles comparison/matrix nested items")
         else:
             fail("Sanitization for comparison/matrix")

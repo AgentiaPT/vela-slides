@@ -114,7 +114,9 @@ ${extractFn(importsSrc, "isSvgInlineStyleSafe")}
 ${extractFn(importsSrc, "sanitizeSvgMarkup")}
 // STUBS — browser-bound, off the static render path:
 function openExternalLink() {}
-function getIcon(name) { return name ? React.createElement("span", { className: "icon-stub", "data-icon": String(name) }) : null; }
+// The stub keeps the contract of the real getIcon / isEmoji (string methods on
+// the name): a truthy name that is not a string throws, as the real code does.
+function getIcon(name) { if (name && typeof name !== "string") throw new TypeError("icon name is not a string"); return name ? React.createElement("span", { className: "icon-stub", "data-icon": name }) : null; }
 function EditableIcon(props) { return props.children || null; }
 `;
 
@@ -300,6 +302,96 @@ renders("render <bullets> in presenting mode", BASE_BLOCKS.bullets, { presenting
   if (typeof cleaned === "string" && cleaned.indexOf("<script") === -1 && cleaned.indexOf("rect") !== -1
       && cleaned.indexOf("url(#g)") !== -1 && cleaned.indexOf("stroke:#888") !== -1) ok("svg sanitizer keeps benign shapes + paint refs, drops <script>");
   else bad("svg sanitizer did not behave as expected", JSON.stringify(cleaned).slice(0, 80));
+}
+
+// ── 5. Render totality: sanitize, then render — no throw ─────────────────────
+// The deck sanitizer is the only gate before the renderers, and some renderers
+// run outside an error boundary. So for each block type, a wrong-type value on
+// each allowlisted block key, on each list element and on each list-element
+// field must leave sanitizeBlock in a shape that the REAL renderer accepts.
+// Structural shapes only (wrong JSON types); no markup or URL content here.
+// VELA_IMPORTS_SRC points the sanitizer at another copy of the part (for
+// example the previous revision, to see this section fail without the fix).
+{
+  const sanSrc = process.env.VELA_IMPORTS_SRC ? fs.readFileSync(process.env.VELA_IMPORTS_SRC, "utf8") : importsSrc;
+  const a = sanSrc.indexOf("const uid = () => crypto.randomUUID"), b = sanSrc.indexOf("// ━━━ Vela Logo Icon");
+  let S = null;
+  try {
+    // eslint-disable-next-line no-new-func
+    S = Function("DOMParser", "var VELA_PRESENTATION_MODE = false; var dbg = function () {}; var crypto = globalThis.crypto;\n" +
+      sanSrc.slice(a, b) + "\n; return { sanitizeBlock, SAFE_BLOCK_KEYS };")(DOMParser);
+  } catch (e) { bad("sanitizer slice did not load", e.message); }
+  if (S) {
+    const SHAPES = {
+      number: () => 5, zero: () => 0, "true": () => true, "false": () => false, string: () => "x",
+      "empty string": () => "", "null": () => null,
+      object: () => ({ a: 1 }), "object with own toString": () => JSON.parse('{"toString":1}'), array: () => [1],
+      "string array": () => ["a"], "reserved name": () => "constructor",
+      "object with reserved key": () => JSON.parse('{"__proto__":{"text":"x"},"constructor":1}'),
+    };
+    const ITEM_KEYS = ["icon", "text", "label", "title", "value", "items", "status", "date", "sublabel", "drop", "color",
+      "highlight", "link", "href", "blocks", "style", "gate", "desc", "bg", "sub", "number", "size", "cols", "order", "direction", "align"];
+    const LISTS = ["items", "quadrants"];
+    const failures = new Map();
+    const seen = new Set();
+    // React prints one server-render warning for each render of a component
+    // with a layout effect; keep the report readable.
+    const realConsoleError = console.error;
+    console.error = () => {};
+    let cases = 0;
+    // Block keys render in the editor path; list cases render in the Present
+    // path (it adds the per-item link controls).
+    const tryCase = (where, kind, make, present = false) => {
+      cases++;
+      let clean, step = "sanitize";
+      try {
+        clean = S.sanitizeBlock(make());
+        if (!clean) return;
+        step = "serialize";
+        const key = JSON.stringify(clean);
+        // Many wrong-type inputs give the same sanitized block (the key is
+        // deleted): render each distinct result one time.
+        if (seen.has(key)) return;
+        seen.add(key);
+        step = "render";
+        render(clean, { presenting: present });
+      } catch (e) {
+        const k = `${where} (${step}): ${String(e && e.message).slice(0, 80)}`;
+        if (!failures.has(k)) failures.set(k, []);
+        failures.get(k).push(kind);
+      }
+    };
+    const itemOf = (blk, list) => { const it = blk[list][0]; return it && typeof it === "object" && !Array.isArray(it) ? it : (blk[list][0] = {}); };
+    for (const t of EXPECTED_TYPES) {
+      const base = () => JSON.parse(JSON.stringify(BASE_BLOCKS[t]));
+      for (const [kind, shape] of Object.entries(SHAPES)) {
+        for (const k of S.SAFE_BLOCK_KEYS) {
+          if (k !== "type") tryCase(`${t}.${k}`, kind, () => ({ ...base(), [k]: shape() }));
+        }
+        for (const list of LISTS) {
+          // The `quadrants` rule does not depend on the type and only the
+          // matrix renderer reads it: matrix + one other type are sufficient.
+          if (list === "quadrants" && t !== "matrix" && t !== "heading") continue;
+          // Each type gets the list (also a type that does not use it), filled
+          // from the fixture or with one plain element.
+          const withList = () => { const blk = base(); if (!Array.isArray(blk[list])) blk[list] = [{ text: "t", title: "t", label: "t" }]; return blk; };
+          tryCase(`${t}.${list}[]`, kind, () => { const blk = withList(); blk[list][0] = shape(); return blk; }, true);
+          tryCase(`${t}.${list}[] (all)`, kind, () => { const blk = withList(); blk[list] = blk[list].map(() => shape()); return blk; }, true);
+          for (const k of ITEM_KEYS) tryCase(`${t}.${list}[].${k}`, kind, () => { const blk = withList(); itemOf(blk, list)[k] = shape(); return blk; }, true);
+          tryCase(`${t}.${list}[].items[]`, kind, () => { const blk = withList(); itemOf(blk, list).items = [shape(), { text: "t", icon: shape(), link: shape() }]; return blk; }, true);
+        }
+        // Table cells and a table-only key on each other type.
+        tryCase(`${t}.rows[][]`, kind, () => ({ ...base(), headers: [shape()], rows: [[shape()], shape()] }));
+      }
+    }
+    console.error = realConsoleError;
+    if (failures.size === 0) ok("render totality");
+    else {
+      const first = Array.from(failures.entries()).slice(0, 25).map(([k, kinds]) => `\n      ${k}  {${Array.from(new Set(kinds)).join(", ")}}`).join("");
+      bad(`render totality: ${failures.size} distinct failures in ${cases} cases`, first);
+    }
+    console.log(`  render totality: ${cases} cases, ${seen.size} distinct sanitized blocks rendered, ${failures.size} distinct failures`);
+  }
 }
 
 console.log(`\n  ${pass} passed, ${fail} failed`);

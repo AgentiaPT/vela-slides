@@ -367,12 +367,9 @@ function innerReducer(state, a) {
     // happens to supply a data: URI. Clamp here too so that stays true no matter
     // who dispatches. (v13.46)
     case "SET_BRANDING": {
-      const b = { ...state.branding, ...a.branding };
-      scrubSubObject(b);
-      if ("logo" in b) {
-        const clamped = sanitizeImageDataUri(typeof b.logo === "string" ? b.logo : "");
-        if (clamped) b.logo = clamped; else delete b.logo;
-      }
+      // One shared sanitizer for import, storage reload and this door (v13.94):
+      // key allowlist, type / range / enum clamps, color scrub, logo clamp.
+      const b = sanitizeBranding({ ...state.branding, ...(isPlainDeckObject(a.branding) ? a.branding : {}) }, false);
       return { ...state, branding: b };
     }
     case "SET_GUIDELINES": return { ...state, guidelines: a.guidelines };
