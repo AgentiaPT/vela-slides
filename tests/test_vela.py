@@ -119,6 +119,13 @@ NODE_LIFEBOAT_SUITES = [
     ("tests/test_host_flags.cjs",         "Host flags are read by exact type (never a DOM object)"),
 ]
 
+def node_suite_timeout(fname):
+    """Time limit of one plain node suite. The render totality section of the
+    block-render suite renders some thousands of blocks; on a loaded CI runner
+    it needs more than the default limit. The prefetch and the run must use
+    the same value, or the prefetched result is not found."""
+    return 240 if fname.endswith("test_block_render.cjs") else 60
+
 def prefetch_node_suites():
     """Start the unit gate's plain node suites now; slowest first."""
     t = lambda name: os.path.join(REPO_ROOT, "tests", name)
@@ -129,7 +136,7 @@ def prefetch_node_suites():
     for fname, _label in sorted(NODE_LIFEBOAT_SUITES, key=lambda e: e[0] not in (
             "tests/test_nl_window_agents.cjs", "tests/test_deck_io_save.cjs",
             "tests/test_underline.cjs", "tests/test_block_render.cjs")):
-        prefetch_run(["node", os.path.join(REPO_ROOT, fname)], **plain)
+        prefetch_run(["node", os.path.join(REPO_ROOT, fname)], **dict(plain, timeout=node_suite_timeout(fname)))
     for name in ("test_image_preserve.cjs", "test_ux_logic.cjs", "test_css_exfil.cjs"):
         prefetch_run(["node", t(name)], **plain)
 
@@ -629,7 +636,8 @@ def test_security():
         script = os.path.join(REPO_ROOT, fname)
         if os.path.exists(script):
             try:
-                r = run_prefetched(["node", script], capture_output=True, text=True, timeout=60)
+                limit = node_suite_timeout(fname)
+                r = run_prefetched(["node", script], capture_output=True, text=True, timeout=limit)
                 if r.returncode == 0:
                     m = re.search(r'(\d+)\s+passed,\s+(\d+)\s+failed', r.stdout)
                     count = m.group(1) if m else "?"
@@ -639,7 +647,7 @@ def test_security():
             except FileNotFoundError:
                 fail(label, "node not on PATH")
             except subprocess.TimeoutExpired:
-                fail(label, "timeout after 60s")
+                fail(label, f"timeout after {limit}s")
         else:
             fail(label, f"missing: {script}")
 

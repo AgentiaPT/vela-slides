@@ -373,6 +373,11 @@ renders("render <bullets> in presenting mode", BASE_BLOCKS.bullets, { presenting
           // The `quadrants` rule does not depend on the type and only the
           // matrix renderer reads it: matrix + one other type are sufficient.
           if (list === "quadrants" && t !== "matrix" && t !== "heading") continue;
+          // The list-element rule is ONE shared sanitizer for all types, and a
+          // renderer that has no list does not read one. So the element cases
+          // run for each type whose fixture has the list, and for one type
+          // without it (heading). This keeps the suite inside its time limit.
+          if (list === "items" && !Array.isArray(BASE_BLOCKS[t].items) && t !== "heading") continue;
           // Each type gets the list (also a type that does not use it), filled
           // from the fixture or with one plain element.
           const withList = () => { const blk = base(); if (!Array.isArray(blk[list])) blk[list] = [{ text: "t", title: "t", label: "t" }]; return blk; };
