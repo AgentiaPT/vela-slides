@@ -62,7 +62,7 @@ Pre-authored companion content that renders in the 🎓 student panel with **zer
 
 **Field reference:**
 - `text` *(required, string, ≤ 4000 chars, warn at 2000)* — markdown body, rendered via the same `parseInline` + `ChatMarkdown` pipeline used by live Vera chat. Supports `**bold**`, `*italic*`, `***both***`, `~~strike~~`, `++underline++`, `__underscores__`, `[label](https://…)` external links, and `[label](#term)` X-Ray glossary refs.
-- `diagram` *(optional, string, ≤ 8000 chars)* — one complete, well-formed inline SVG. Rendered under the text body via `sanitizeSvgMarkup` (DOMParser-based strip of `<script>`, event handlers, `javascript:/data:/vbscript:` URIs).
+- `diagram` *(optional, string, ≤ 8000 chars)* — one complete, well-formed inline SVG. Rendered under the text body via `sanitizeSvgMarkup` (the same sanitizer as the `svg` block: tag and attribute allowlists, block-link rule for links, size limits).
 - `questions` *(optional, array, max 6, each ≤ 160 chars)* — pre-authored follow-up questions. When the Claude API / MCP channel is reachable they render as clickable buttons that send the question into the live Vera Teacher flow; otherwise they render as static "Questions to ponder" bullets.
 - `glossary` *(optional, object, max 24 entries)* — `{ termKey: { definition: string ≤ 400 chars, url?: sanitized URL } }`. Keys are lowercased and `[^\w-]` stripped on load, so match is case-insensitive. The inline syntax `[label](#term)` looks up the entry and renders a Kindle-style popover with the definition + optional "Learn more" link. Unknown terms render as plain label text.
 
@@ -518,6 +518,9 @@ Inline SVG diagram — escape hatch for visuals that structured blocks can't exp
 - Use `{{accent}}`, `{{color}}`, `{{muted}}`, `{{bg}}` tokens for theme adaptation
 - Use `monospace` font-family for labels
 - Keep diagrams simple: 2-8 elements, clear visual hierarchy
+- Use only standard SVG elements and attributes, without custom namespace prefixes — the sanitizer drops anything not on its allowlist
+- Links (`<a href>`) must be `https:`, `http:`, `mailto:` or an in-SVG `#id` (same rule as block links); other link forms are dropped. External links open in a new tab
+- Keep markup at normal diagram size; a very large or unusually complex SVG is dropped whole
 - Prefer stroke-based outlines (`fill="none" stroke="{{accent}}"`) over filled shapes
 - Max `viewBox` height ~200-300px to avoid dominating the slide
 - Text sizes: 11-16px for labels, 8-10px for annotations
