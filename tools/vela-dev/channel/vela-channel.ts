@@ -56,9 +56,10 @@ const HOST = "127.0.0.1";
 // per run and printed once. Defends against other local users on a shared
 // machine, which a loopback bind alone does not.
 const TOKEN = process.env.VELA_CHANNEL_TOKEN || crypto.randomBytes(24).toString("base64url");
-const LOG_PATH = path.join(process.env.HOME || "/tmp", "projects/vela-slides/vela-channel.log");
 const CACHE_DIR = path.resolve(process.cwd(), ".channel-cache");
 if (!fs.existsSync(CACHE_DIR)) fs.mkdirSync(CACHE_DIR, { recursive: true });
+// The log stays in the gitignored cache dir: no path specific to one machine.
+const LOG_PATH = path.join(CACHE_DIR, "vela-channel.log");
 
 function log(msg: string) {
   const ts = new Date().toISOString();
