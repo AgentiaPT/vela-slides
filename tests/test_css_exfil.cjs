@@ -873,6 +873,8 @@ else bad("scrubSubObject missing scrubber/`_`-drop wiring");
           grab(/function sanitizeString\(val, maxLen = 500\)\s*\{[\s\S]*?\n\}/, "sanitizeString (branding)"),
           grab(/function sanitizeUrl\(url, allowedProtocols[\s\S]*?\n\}/, "sanitizeUrl (branding)"),
           grab(/const BRANDING_TEXT_LIMITS = .+;/, "BRANDING_TEXT_LIMITS (branding)"),
+          grab(/const BRANDING_TEXT_MAX = .+;/, "BRANDING_TEXT_MAX (branding)"),
+          grab(/const BRANDING_COLOR_KEYS = .+;/, "BRANDING_COLOR_KEYS (branding)"),
           grab(/const BRANDING_LOGO_POSITIONS = .+;/, "BRANDING_LOGO_POSITIONS (branding)"),
           grab(/function sanitizeBranding\(raw, fill\)\s*\{[\s\S]*?\n\}/, "sanitizeBranding (branding)"),
           grab(/function resanitizeLoadedBranding\(branding\)\s*\{[\s\S]*?\n\}/, "resanitizeLoadedBranding"),

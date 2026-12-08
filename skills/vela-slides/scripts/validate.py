@@ -147,9 +147,11 @@ def _is_number(v):
 
 
 # Report limit. The file is untrusted: a large hostile deck can give one error
-# (or warning) for each of its values. The validator stops at the limit, so the
-# run time and the output stay small. A stop is always an ERROR result (fail
-# closed): the part of the deck that was not read is not known to be valid.
+# (or warning) for each of its values. The validator stops at the ERROR limit,
+# so the run time and the output stay small. A stop is always an ERROR result
+# (fail closed): the part of the deck that was not read is not known to be
+# valid. WARNINGS never stop the validator and never change the result: the
+# first MAX_REPORTED are kept and one line gives the number of the others.
 MAX_REPORTED = 200
 
 
@@ -157,11 +159,22 @@ class _ReportLimit(Exception):
     pass
 
 
-class _BoundedReport(list):
+class _BoundedErrors(list):
     def append(self, item):
         if len(self) >= MAX_REPORTED:
             raise _ReportLimit()
         super().append(item)
+
+
+class _BoundedWarnings(list):
+    """Keeps the first MAX_REPORTED warnings and counts the others."""
+    hidden = 0
+
+    def append(self, item):
+        if len(self) >= MAX_REPORTED:
+            self.hidden += 1
+        else:
+            super().append(item)
 
 
 def validate(path):
@@ -172,14 +185,17 @@ def validate(path):
     validator with a traceback, because the file content is untrusted.
     """
     stats = {"slides": 0, "blocks": 0, "duration": 0, "block_types": {}}
-    errors = _BoundedReport()
-    warnings = _BoundedReport()
+    errors = _BoundedErrors()
+    warnings = _BoundedWarnings()
     try:
-        return _validate(path, errors, warnings, stats)
+        result = _validate(path, errors, warnings, stats)
     except _ReportLimit:
         del errors[MAX_REPORTED - 1:]
-        list.append(errors, f"Validation stopped: more than {MAX_REPORTED} errors or warnings — more are not shown")
-        return errors, warnings, stats
+        list.append(errors, f"Validation stopped: more than {MAX_REPORTED} errors — more are not shown")
+        result = errors, warnings, stats
+    if warnings.hidden:
+        list.append(warnings, f"{warnings.hidden} more warnings not shown")
+    return result
 
 
 def _validate(path, errors, warnings, stats):
@@ -442,7 +458,8 @@ if __name__ == "__main__":
     emit(f"   Block types: {', '.join(f'{k}({v})' for k,v in sorted(stats['block_types'].items(), key=lambda x: -x[1]))}")
 
     if warnings:
-        emit(f"\n⚠️  {len(warnings)} warnings:")
+        hidden = getattr(warnings, "hidden", 0)
+        emit(f"\n⚠️  {len(warnings) + hidden - (1 if hidden else 0)} warnings:")
         for w in warnings:
             emit(f"   • {w}")
 

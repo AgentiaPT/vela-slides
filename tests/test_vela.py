@@ -4177,6 +4177,46 @@ def test_validate_total_on_hostile_shapes():
         else:
             fail("CLI: bounded report", (r.stdout + r.stderr)[-300:])
 
+        # The stop is for ERRORS only. A valid deck with more warnings than
+        # the limit stays valid: exit 0, complete stats, a bounded warning list.
+        warn_deck = {"deckTitle": "T", "lanes": [{"title": "L", "items": [{"title": "I", "slides": [
+            {"bg": "#0f172a", "duration": 60, "blocks": [{"type": "heading", "text": "Hi"}]} for _ in range(300)]}]}]}
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(warn_deck, f)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            errs, warns, st = vmod.validate(p)
+        if (not errs and st["slides"] == 300 and st["blocks"] == 300 and st["duration"] == 300 * 60
+                and len(warns) == vmod.MAX_REPORTED + 1 and re.fullmatch(r"10[0-9] more warnings not shown", warns[-1])):
+            ok("validate.py: 300 warnings give a valid result, complete stats and a bounded warning list")
+        else:
+            fail("validate.py: 300 warnings", f"errors={errs[:2]} warnings={len(warns)} last={warns[-1][:60] if warns else ''} stats={st}")
+        r = subprocess.run(cli + [p], capture_output=True, text=True)
+        if r.returncode == 0 and re.search(r"30[0-9] warnings:", r.stdout) and re.search(r"10[0-9] more warnings not shown", r.stdout) and "300 slides" in r.stdout:
+            ok("CLI: a deck with 300 warnings is valid (exit 0)")
+        else:
+            fail("CLI: 300 warnings", f"exit {r.returncode}: " + (r.stdout + r.stderr)[-300:])
+        r = subprocess.run([sys.executable, os.path.join(os.path.dirname(cli[-1]), "vela.py"), "deck", "validate", p, "--json"], capture_output=True, text=True)
+        try:
+            vj = json.loads(r.stdout)
+        except ValueError:
+            vj = {}
+        if r.returncode == 0 and vj.get("success") is True and vj.get("valid") is True:
+            ok("vela.py deck validate --json: success for a deck with 300 warnings")
+        else:
+            fail("vela.py deck validate --json: 300 warnings", f"exit {r.returncode}: " + (r.stdout + r.stderr)[:300])
+        # 300 errors: an error result (exit 1) and a bounded report.
+        err_deck = {"deckTitle": "T", "lanes": [{"title": "L", "items": [{"title": "I", "slides": [
+            {"bg": "#0f172a", "color": "#fff", "duration": 60, "blocks": [{"type": "nope"}]} for _ in range(300)]}]}]}
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(err_deck, f)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            errs = vmod.validate(p)[0]
+        r = subprocess.run(cli + [p], capture_output=True, text=True)
+        if len(errs) == vmod.MAX_REPORTED and errs[-1].startswith("Validation stopped") and r.returncode == 1:
+            ok("validate.py: 300 errors give an error result (exit 1) and a bounded report")
+        else:
+            fail("validate.py: 300 errors", f"{len(errs)} lines, exit {r.returncode}")
+
         # A wrong-type duration is an error, and the CLI prints no traceback.
         sl = good_slide(); sl["duration"] = "60"
         with open(p, "w", encoding="utf-8") as f:

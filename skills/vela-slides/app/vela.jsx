@@ -166,7 +166,7 @@ const velaClipboardReadSlides = async () => {
 
 const VELA_VERSION = "13.94";
 const VELA_CHANGELOG = [
-  { v: "13.94", d: ["Security (hardening, low): deck sanitizers now run in linear time on malformed text and no longer stop on unexpected value types.", "Deck import: slide, block, list-item and branding fields are held to their real type, range and count.", "One shared rule for list items, and one for branding on import, reload and edit.", "Deck text filter: no markup opener can stay in the output.", "Deck validator: a file that cannot be read gives a normal error; the error report is bounded.", "Regression tests added."] },
+  { v: "13.94", d: ["Security (hardening, low): deck sanitizers now run in linear time on malformed text and no longer stop on unexpected value types.", "Deck import: slide, block, list-item and branding fields are held to their real type, range and count.", "One shared rule for list items, and one for branding on import, reload and edit.", "Deck text filter: no markup opener can stay in the output; a run of '<' directly before a letter is removed whole.", "Branding: a color is checked, never cut; footer text keeps the typed characters.", "Deck validator: a file that cannot be read gives a normal error; the error report is bounded; warnings never change the result.", "Regression tests added."] },
   { v: "13.93", d: ["Security (hardening, low): Desktop: the agent gatekeeper no longer writes its startup secret to the extension log.", "Regression tests added."] },
   { v: "13.92", d: ["Dev: headless UI test battery parks the pointer outside the page, so newer headless browsers send no hover events to Present.", "Dev: a layout test accepts the alignment names that newer Chromium reports."] },
   { v: "13.91", d: ["Security (hardening, low): host-published state flags are now read by exact type through one shared helper, so page content cannot stand in for a host signal.", "Deck SVG: element ids in the app's reserved name space are dropped; other ids and their references stay.", "Regression tests added."] },
@@ -1687,11 +1687,15 @@ const MAX_BLOCK_DEPTH = 4;
 // nested content that no branch cleans).
 const BLOCK_ARRAY_KEYS = new Set(["items", "quadrants", "headers", "rows"]);
 // Block text keys -> length limit. String or finite number in, sanitized text out.
+// A limit is never lower than the limit before v13.94: the editor writes these
+// values and the next reload sanitizes them again, so a lower limit would cut
+// user text. The first two rows had these limits before; the last two rows had
+// none and get a generous one.
 const BLOCK_TEXT_LIMITS = new Map([
   ["text", 2000], ["content", 2000], ["label", 200], ["caption", 500], ["author", 200], ["value", 100], ["title", 500],
   ["loopLabel", 200], ["alt", 500], ["centerLabel", 200], ["centerSub", 200], ["annotation", 500],
-  ["gateLabel", 200], ["dividerLabel", 200], ["leftLabel", 200], ["rightLabel", 200],
-  ["xLeft", 200], ["xRight", 200], ["yTop", 200], ["yBottom", 200],
+  ["gateLabel", 2000], ["dividerLabel", 2000], ["leftLabel", 2000], ["rightLabel", 2000],
+  ["xLeft", 2000], ["xRight", 2000], ["yTop", 2000], ["yBottom", 2000],
 ]);
 // Block keys that the renderers read with string methods, compare with fixed
 // keywords, or use as a key of a size table: a short string token. No enum copy
@@ -1711,39 +1715,46 @@ const BLOCK_STRING_KEYS = new Set(["link", "src", "markup"]);
 //   - `items`  : array only, recursive, at most MAX_BLOCK_DEPTH levels;
 //   - `style`  : sanitizeStyle;   `link` / `href` : sanitizeUrl (string only);
 //   - `icon`   : short string;    `blocks` : grid cells only (set by the caller);
-//   - text keys: string or finite number -> sanitizeString with the limit;
+//   - text keys (SUBITEM_TEXT_KEYS and the keys of the rule `limits`): string
+//                or finite number -> sanitizeString with the limit; a boolean
+//                is dropped;
 //   - other    : string (sanitizeString, capped), finite number, boolean, null.
 //                Objects and arrays are deleted.
 // Rules for the array (sanitizeSubItems), from the per-type `rule`:
 //   max      - count cap. Real decks use 2-12 elements (bullets up to about 20);
 //              the caps are the limits that the type branches had before, and
-//              SUBITEM_MAX_COUNT for a type that had no branch.
+//              SUBITEM_MAX_COUNT for a list that had no cap before.
 //   str      - a string element is kept as sanitized text with this limit
 //   fill     - a wrong-type element is replaced by this safe empty element
 //              (position matters: grid cells, quadrants, points); without
 //              `fill` it is dropped
 //   needText - an object element must have a non-empty string `text`
 //   only     - keep these keys only
-//   limits   - text limits that differ from SUBITEM_TEXT_LIMITS
+//   limits   - text limits of the type (the limits that its branch had
+//              before); a string with no limit here gets SUBITEM_MAX_STRING
 //   value    - "text": value -> text; "percent": number -> 0..100
-//   points   - rule for the nested `items`
+//   points   - rule for the nested `items` (default: SUBITEM_DEFAULT_RULE)
+// No cap or limit is lower than before v13.94 (a reload must not cut content
+// that the editor wrote): a key or list with no limit before gets a generous one.
 // The `_` / `--` key drops and the color / paint / layout scrub stay in
 // scrubSubObject, which sanitizeBlock runs on the result.
-const SUBITEM_MAX_COUNT = 50;
-const SUBITEM_MAX_STRING = 1000;
+const SUBITEM_MAX_COUNT = 200;
+const SUBITEM_MAX_STRING = 2000;
 const SUBITEM_ICON_MAX = 64;
-const SUBITEM_TEXT_LIMITS = { text: 1000, label: 200, title: 500, sublabel: 200, date: 50 };
+const SUBITEM_TEXT_KEYS = new Set(["text", "label", "title", "sublabel", "date"]);
+const SUBITEM_LIST_LIMITS = { text: 1000, label: 200, title: 500, sublabel: 200, date: 50 };
 const SUBITEM_POINT_RULE = { max: 10, str: 500, fill: () => "", needText: true, limits: { text: 500 } };
 const SUBITEM_SIDE_RULE = { max: 4, limits: { title: 200 }, points: SUBITEM_POINT_RULE };
-const SUBITEM_QUADRANT_RULE = { ...SUBITEM_SIDE_RULE, fill: () => ({}) };
-const SUBITEM_LIST_RULE = { max: 20 };
+const SUBITEM_LIST_RULE = { max: 20, limits: SUBITEM_LIST_LIMITS };
 const SUBITEM_DEFAULT_RULE = { max: SUBITEM_MAX_COUNT, str: SUBITEM_MAX_STRING };
+// `quadrants` had no rule before v13.94: generous cap, position kept.
+const SUBITEM_QUADRANT_RULE = { max: SUBITEM_MAX_COUNT, fill: () => ({}) };
 const SUBITEM_RULES = new Map([
-  ["bullets", { max: 50, str: 1000, fill: () => "", needText: true, only: ["text", "icon", "link"] }],
+  ["bullets", { max: 50, str: 1000, fill: () => "", needText: true, only: ["text", "icon", "link"], limits: { text: 1000 } }],
   ["grid", { max: 6, fill: () => ({}), blocks: true }],
-  ["icon-row", { max: 20, str: 500, limits: { text: 500 }, value: "text" }],
-  ["checklist", { max: 20, str: 1000 }],
-  ["progress", { max: 20, limits: { value: 20 }, value: "percent" }],
+  ["icon-row", { max: 20, str: 500, limits: { text: 500, label: 200, title: 500 }, value: "text" }],
+  ["checklist", { max: 20, str: 1000, limits: SUBITEM_LIST_LIMITS }],
+  ["progress", { max: 20, limits: { label: 200, value: 20 }, value: "percent" }],
   ["comparison", SUBITEM_SIDE_RULE], ["matrix", SUBITEM_SIDE_RULE],
   ...["flow", "steps", "timeline", "tag-group", "funnel", "cycle", "number-row"].map((t) => [t, SUBITEM_LIST_RULE]),
 ]);
@@ -1754,7 +1765,7 @@ function sanitizeSubItem(it, rule, depth) {
     const v = it[k];
     const t = typeof v;
     if (k === "items") {
-      if (Array.isArray(v) && depth < MAX_BLOCK_DEPTH) c.items = sanitizeSubItems(v, rule.points || SUBITEM_POINT_RULE, depth + 1);
+      if (Array.isArray(v) && depth < MAX_BLOCK_DEPTH) c.items = sanitizeSubItems(v, rule.points || SUBITEM_DEFAULT_RULE, depth + 1);
     } else if (k === "blocks") {
       if (rule.blocks) c.blocks = null; // placeholder (keeps the key position); the grid branch fills it
     } else if (k === "style") {
@@ -1765,14 +1776,18 @@ function sanitizeSubItem(it, rule, depth) {
     } else if (k === "icon") {
       if (t === "string" && v.length <= SUBITEM_ICON_MAX) c.icon = sanitizeString(v, SUBITEM_ICON_MAX);
     } else if (k === "value" && rule.value === "text") {
-      if (t === "string" || (t === "number" && Number.isFinite(v))) c.value = sanitizeString(deckText(v), 100);
+      // The number 0 stays a number (as before v13.94: the renderers read it as "not set").
+      if (t === "string" || (t === "number" && Number.isFinite(v))) c.value = v === 0 ? 0 : sanitizeString(deckText(v), 100);
     } else if (t === "string") {
-      c[k] = sanitizeString(v, (rule.limits && rule.limits[k]) || SUBITEM_TEXT_LIMITS[k] || SUBITEM_MAX_STRING);
+      c[k] = sanitizeString(v, (rule.limits && rule.limits[k]) || SUBITEM_MAX_STRING);
     } else if (t === "number") {
       if (!Number.isFinite(v)) continue;
-      if (k in SUBITEM_TEXT_LIMITS) c[k] = String(v);
+      if (SUBITEM_TEXT_KEYS.has(k)) c[k] = String(v);
       else c[k] = k === "value" && rule.value === "percent" ? Math.max(0, Math.min(v, 100)) : v;
-    } else if (t === "boolean" || v === null) {
+    } else if (t === "boolean") {
+      // A boolean is a flag (checked, done, highlight, ...), never a text.
+      if (!SUBITEM_TEXT_KEYS.has(k) && !(rule.limits && k in rule.limits)) c[k] = v;
+    } else if (v === null) {
       c[k] = v;
     }
   }
@@ -1832,7 +1847,8 @@ function sanitizeBlock(block, depth = 0) {
     else if (t === "number") keep = Number.isFinite(v) && !stringOnly;
     else keep = t === "boolean" && !isText && !stringOnly && !BLOCK_SIZE_TOKEN_KEYS.has(k);
     if (!keep) { delete clean[k]; continue; }
-    if (isText) clean[k] = sanitizeString(deckText(v), BLOCK_TEXT_LIMITS.get(k));
+    // `value: 0` stays the number 0 (as before v13.94: the renderers read it as "not set").
+    if (isText) clean[k] = k === "value" && v === 0 ? 0 : sanitizeString(deckText(v), BLOCK_TEXT_LIMITS.get(k));
     else if (t === "string" && (BLOCK_STRING_TOKEN_KEYS.has(k) || BLOCK_SIZE_TOKEN_KEYS.has(k))) {
       if (v.length > BLOCK_TOKEN_MAX || isReservedObjectKey(v)) delete clean[k];
       else clean[k] = sanitizeString(v, BLOCK_TOKEN_MAX);
@@ -2149,7 +2165,11 @@ const BRANDING_NUMERIC_BOUNDS = {
   accentHeight: [0, 20], logoSize: [20, 120], footerSize: [6, 16],
   imgMaxWidth: [300, 960], imgQuality: [0.15, 0.85],
 };
-const BRANDING_TEXT_LIMITS = { accentColor: 20, footerLeft: 100, footerCenter: 100, footerRight: 100, footerBg: 50, footerColor: 20 };
+// Footer text. Import keeps its limit; the reload and reducer doors had no
+// limit before v13.94 and get a generous one (BRANDING_TEXT_MAX).
+const BRANDING_TEXT_LIMITS = { footerLeft: 100, footerCenter: 100, footerRight: 100 };
+const BRANDING_TEXT_MAX = 2000;
+const BRANDING_COLOR_KEYS = new Set(["accentColor", "footerBg", "footerColor"]);
 const BRANDING_LOGO_POSITIONS = new Set(["top-left", "top-right", "bottom-left", "bottom-right"]);
 
 // ONE branding sanitizer for the three doors into `branding`: deck import
@@ -2158,8 +2178,13 @@ const BRANDING_LOGO_POSITIONS = new Set(["top-left", "top-right", "bottom-left",
 // the input carries, in the input order). Same field rules on each door:
 //   - only the keys of defaultBranding are kept (allowlist);
 //   - toggles -> boolean; numbers -> clampBrandingNumber; logoPosition -> enum;
-//   - text -> sanitizeString; the color scalars also go through
-//     scrubColorFields (they feed inline CSS);
+//   - colors -> cssColor (the gate of the render sink). A color is never cut:
+//     a cut value is a different, invalid color. A rejected color gets the
+//     default on import and is dropped on the other doors;
+//   - footer text -> import: sanitizeString (as before). Reload and reducer:
+//     string type, NUL strip and length limit only. The text that the user
+//     types in the branding panel must stay as typed ("a < b", "<Team>"); the
+//     sink is a React text node and the exporters encode;
 //   - logo -> inline data:image/* only (an <img src> fetch sink).
 // A persisted or dispatched branding object is never more trusted than a deck.
 function sanitizeBranding(raw, fill) {
@@ -2179,7 +2204,13 @@ function sanitizeBranding(raw, fill) {
     }
     // Import keeps its rule "an empty text field gets the default"; on the
     // other doors an empty string is a user edit (a cleared footer) and stays.
-    else b[k] = typeof v === "string" && (v || !fill) ? sanitizeString(v, BRANDING_TEXT_LIMITS[k]) : d;
+    else if (BRANDING_COLOR_KEYS.has(k)) {
+      const c = cssColor(v);
+      if (c) b[k] = c; else if (fill) b[k] = d;
+    }
+    else if (typeof v !== "string") b[k] = d;
+    else if (fill) b[k] = v ? sanitizeString(v, BRANDING_TEXT_LIMITS[k]) : d;
+    else b[k] = v.replace(/\u0000/g, "").slice(0, BRANDING_TEXT_MAX);
   }
   scrubColorFields(b);
   return b;

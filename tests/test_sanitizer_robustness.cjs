@@ -483,9 +483,36 @@ console.log("\n── Complete clamps: containers, list elements, branding, rese
     const out = sanitizeBlock({ type, items: many(), quadrants: many() });
     const n = (out.items || []).length, q = (out.quadrants || []).length;
     const inner = Math.max(0, ...(out.items || []).concat(out.quadrants || []).map((e) => (e && Array.isArray(e.items) ? e.items.length : 0)));
-    if ((n > 50 || q > 4 || inner > 10) && !bad) bad = `${type}: ${n} items, ${q} quadrants, ${inner} nested`;
+    if ((n > 200 || q > 200 || inner > 200) && !bad) bad = `${type}: ${n} items, ${q} quadrants, ${inner} nested`;
   }
-  check("list counts are capped on each block type (items <= 50, quadrants <= 4, nested items <= 10)", !bad, bad);
+  check("list counts are capped on each block type (items, quadrants and nested items <= 200)", !bad, bad);
+  // No cap or limit is lower than before v13.94: a reload must not cut content
+  // that the editor wrote. A list or key that had a limit keeps exactly that
+  // limit; one that had no limit gets a generous one.
+  {
+    const long = "x".repeat(1500);
+    const els = (n, o) => Array.from({ length: n }, () => ({ ...o }));
+    const flow = sanitizeBlock({ type: "flow", gateLabel: long, items: [{ label: "y".repeat(300), note: long, items: els(30, { text: long }) }] });
+    const cell = sanitizeBlock({ type: "grid", items: [{ title: long, label: long, blocks: [] }] }).items[0];
+    const prog = sanitizeBlock({ type: "progress", items: [{ label: "a", text: long, value: 5 }] }).items[0];
+    const head = sanitizeBlock({ type: "heading", text: "t", items: els(150, { label: long }) });
+    const mat = sanitizeBlock({ type: "matrix", quadrants: els(10, { title: long, items: Array.from({ length: 30 }, () => long) }) });
+    const cmp = sanitizeBlock({ type: "comparison", items: els(6, { title: "z".repeat(300), items: els(12, { text: "w".repeat(600) }) }) });
+    check("limits are not lower than before: a key or list with no limit before keeps 1,500 characters and 150 elements",
+      flow.gateLabel === long && flow.items[0].note === long && flow.items[0].items.length === 30 && flow.items[0].items[0].text === long
+      && cell.title === long && cell.label === long && prog.text === long && head.items.length === 150 && head.items[0].label === long
+      && mat.quadrants.length === 10 && mat.quadrants[9].title === long && mat.quadrants[0].items.length === 30 && mat.quadrants[0].items[0] === long);
+    check("limits that the type had before stay the same (flow label 200; comparison: 4 sides, title 200, 10 points of 500)",
+      flow.items[0].label.length === 200 && cmp.items.length === 4 && cmp.items[0].title.length === 200 && cmp.items[0].items.length === 10 && cmp.items[0].items[0].text.length === 500);
+  }
+  // A boolean on a list-element TEXT key is dropped; a boolean flag stays.
+  {
+    const e = sanitizeBlock({ type: "flow", items: [{ label: true, title: false, text: true, sublabel: true, date: false, checked: true, done: false, highlight: true, gate: true, bold: true, rounded: false }] }).items[0];
+    const pv = sanitizeBlock({ type: "progress", items: [{ label: true, value: false }] }).items[0];
+    check("list element: a boolean on a text key is dropped; boolean flags (checked, done, highlight, gate, bold, rounded) stay",
+      !["label", "title", "text", "sublabel", "date"].some((k) => k in e) && e.checked === true && e.done === false && e.highlight === true && e.gate === true && e.bold === true && e.rounded === false
+      && !("label" in pv) && !("value" in pv), JSON.stringify([e, pv]));
+  }
   const mq = sanitizeBlock({ type: "matrix", quadrants: [{ title: "<b>T</b>", link: "ftp://example.com/x", items: ["<i>p</i>", { text: "<u>q</u>", link: "ftp://example.com/y" }] }, null, "s", 5] });
   check("matrix quadrants: text is tag-stripped, links go through the URL gate, wrong-type quadrants become empty ones",
     mq.quadrants.length === 4 && mq.quadrants[0].title === "T" && mq.quadrants[0].link === "" && mq.quadrants[0].items[0] === "p"
@@ -503,7 +530,10 @@ console.log("\n── Complete clamps: containers, list elements, branding, rese
   // Block scalars: the type rule does not depend on truthiness.
   const b0 = sanitizeBlock({ type: "text", text: 0, title: false, label: "", link: 0, caption: true, value: 0 });
   check("block text keys: a number keeps its text, a boolean is deleted, an empty string stays; a link that is not a string is deleted",
-    b0.text === "0" && !("title" in b0) && b0.label === "" && !("link" in b0) && !("caption" in b0) && b0.value === "0", JSON.stringify(b0));
+    b0.text === "0" && !("title" in b0) && b0.label === "" && !("link" in b0) && !("caption" in b0), JSON.stringify(b0));
+  const ir = sanitizeBlock({ type: "icon-row", items: [{ title: "a", value: 0 }, { title: "b", value: 5 }] }).items;
+  check("`value`: the number 0 stays the number 0 (block and icon-row element); other numbers give their text",
+    b0.value === 0 && sanitizeBlock({ type: "metric", value: 42 }).value === "42" && ir[0].value === 0 && ir[1].value === "5", JSON.stringify([b0, ir]));
   const TOKENS = ["lang", "name", "icon", "gateIcon", "leftIcon", "rightIcon", "iconShape", "align", "fit", "direction", "connectorStyle", "loopStyle", "variant"];
   const SIZES = ["size", "weight", "titleSize", "textSize", "labelSize", "sublabelSize", "captionSize"];
   bad = null;
@@ -616,6 +646,38 @@ console.log("\n── Complete clamps: containers, list elements, branding, rese
       if (resanitizeLoadedBranding(patch)[k] !== patch[k] && !bad) bad = "reload " + JSON.stringify(patch);
     }
     check(`branding: ${sent.length} values that the panel controls can send are kept as is (reducer and storage reload)`, !bad, bad);
+    // A color is never cut (a cut color is an invalid color). Each valid color
+    // form is kept whole on each of the three doors.
+    const COLORS = ["#fff", "#3B82F6", "#3B82F6cc", "rgb(59,130,246)", "rgba(59, 130, 246, 0.9)", "hsl(217, 91%, 60%)", "hsla(217, 91%, 60%, 0.75)", "rebeccapurple"];
+    const ALL_DOORS = { ...DOORS, "storage reload": (b) => resanitizeLoadedBranding(b) };
+    bad = null;
+    for (const [door, f] of Object.entries(ALL_DOORS)) for (const k of ["accentColor", "footerBg", "footerColor"]) for (const c of COLORS) {
+      const got = f({ [k]: c })[k];
+      if (got !== c && !bad) bad = `${door} ${k}: ${c} -> ${got}`;
+    }
+    check(`branding colors: ${COLORS.length} valid color forms are kept whole on each door (never cut)`, !bad, bad);
+    bad = null;
+    for (const k of ["accentColor", "footerBg", "footerColor"]) for (const v of ["linear-gradient(90deg, #000, #fff)", "rgba(59, 130, 246, 0", "#12", "rgb(1,2,3);x"]) {
+      if (DOORS.import({ [k]: v })[k] !== defaultBranding[k] && !bad) bad = `import ${k}: ${v}`;
+      if (k in resanitizeLoadedBranding({ [k]: v }) && !bad) bad = `reload ${k}: ${v}`;
+      if (k in DOORS.reducer({ [k]: v }) && !bad) bad = `reducer ${k}: ${v}`;
+    }
+    check("branding colors: a value that the color gate rejects gives the default on import and is dropped on the other doors", !bad, bad);
+    // Footer text. Reducer and storage reload keep the typed characters (type
+    // check, NUL strip and length limit only); import keeps its rule.
+    const TYPED = ["a<b and <Team> x < y", "R&D <Team>", "a<<b", "<3 slides"];
+    bad = null;
+    for (const k of ["footerLeft", "footerCenter", "footerRight"]) for (const v of TYPED) {
+      if (DOORS.reducer({ [k]: v })[k] !== v && !bad) bad = `reducer ${k}: ${v} -> ${DOORS.reducer({ [k]: v })[k]}`;
+      if (resanitizeLoadedBranding({ [k]: v })[k] !== v && !bad) bad = `reload ${k}: ${v} -> ${resanitizeLoadedBranding({ [k]: v })[k]}`;
+    }
+    check("branding footer text, reducer and storage reload: the typed text stays as typed", !bad, bad);
+    check("branding footer text, reducer and storage reload: NUL is removed, the length is limited, a wrong type gives the default",
+      DOORS.reducer({ footerLeft: "a\u0000b" }).footerLeft === "ab" && resanitizeLoadedBranding({ footerLeft: "a\u0000b" }).footerLeft === "ab"
+      && DOORS.reducer({ footerLeft: "x".repeat(150) }).footerLeft.length === 150 && resanitizeLoadedBranding({ footerCenter: "x".repeat(5000) }).footerCenter.length === 2000
+      && DOORS.reducer({ footerLeft: 5 }).footerLeft === "" && resanitizeLoadedBranding({ footerRight: {} }).footerRight === "auto");
+    check("branding footer text, import: markup is removed and the limit is 100 (as before)",
+      DOORS.import({ footerLeft: "R&D <Team>" }).footerLeft === "R&D " && DOORS.import({ footerCenter: "x < y" }).footerCenter === "x < y" && DOORS.import({ footerLeft: "x".repeat(300) }).footerLeft.length === 100);
     const merged = setBranding({ branding: { ...defaultBranding, footerLeft: "keep" } }, { branding: "text" }, sanitizeBranding, isPlainDeckObject).branding;
     check("branding, reducer: a patch that is not an object changes nothing", merged.footerLeft === "keep" && brandingDefect(merged) === null);
   }
