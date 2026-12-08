@@ -342,7 +342,7 @@ add_lane add_item batch_add_items remove_item remove_lane rename_item rename_lan
 
 ## Navigability debt (WARN — candidates for banners or splits)
 
-- part-imports.jsx: 1148-line unbannered stretch after line 558
+- part-imports.jsx: 1181-line unbannered stretch after line 558
 - part-blocks.jsx: 828-line unbannered stretch after line 1422
 - part-canvas.jsx: 688-line unbannered stretch after line 153
 - part-canvas.jsx: 358-line unbannered stretch after line 856
@@ -351,12 +351,12 @@ add_lane add_item batch_add_items remove_item remove_lane rename_item rename_lan
 - part-slidepanel.jsx: 372-line unbannered stretch after line 568
 - part-slidepanel.jsx: 530-line unbannered stretch after line 1812
 - part-uitest.jsx: 617-line unbannered stretch after line 1255
-- part-uitest2.jsx: 528-line unbannered stretch after line 2
-- part-uitest2.jsx: 593-line unbannered stretch after line 1537
-- part-uitest2.jsx: 858-line unbannered stretch after line 2456
-- part-uitest2.jsx: 376-line unbannered stretch after line 4242
-- part-uitest2.jsx: 1160-line unbannered stretch after line 4618
-- part-uitest2.jsx: 1049-line unbannered stretch after line 7278
+- part-uitest2.jsx: 586-line unbannered stretch after line 2
+- part-uitest2.jsx: 593-line unbannered stretch after line 1595
+- part-uitest2.jsx: 858-line unbannered stretch after line 2514
+- part-uitest2.jsx: 376-line unbannered stretch after line 4300
+- part-uitest2.jsx: 1160-line unbannered stretch after line 4676
+- part-uitest2.jsx: 1049-line unbannered stretch after line 7336
 - part-demo.jsx: 407-line unbannered stretch after line 510
 - part-demo.jsx: 373-line unbannered stretch after line 917
 - part-pdf.jsx: 414-line unbannered stretch after line 582

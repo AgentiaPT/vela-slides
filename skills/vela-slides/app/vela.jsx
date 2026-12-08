@@ -1101,9 +1101,21 @@ function sanitizeSvgMarkup(raw) {
     //    counted from the raw string, is an upper limit of that product.
     //    Ordinary files have about ten declarations, or one per referencing
     //    element, and stay far below the limit.
-    const MAX_CHARS = 1000000, MAX_ELEMENTS = 50000, MAX_ATTRS = 64, MAX_NS_WORK = 1000000;
-    if (raw.length > MAX_CHARS) return "";
-    if ((raw.split("xmlns").length - 1) * (raw.split("<").length - 1) > MAX_NS_WORK) return "";
+    // PROPERTY: the output always passes these bounds as input, because the app
+    // sanitizes again on storage reload and on render, and content that passed
+    // once must not be lost later. The sanitizer can add text (escapes, the
+    // default declaration, the XLink declaration, the two link constants), so:
+    //  - the two text bounds (overTextBounds) are tested on the OUTPUT too,
+    //    before the output checks parse it, and an output above them is
+    //    rejected. No later step runs on text above MAX_CHARS;
+    //  - MAX_ATTRS does not count what the sanitizer itself can add to an
+    //    element: namespace declarations and the two link constants
+    //    (MAX_ATTRS_OWN of them at most);
+    //  - the wrapper element counts toward MAX_ELEMENTS when it is emitted.
+    const MAX_CHARS = 1000000, MAX_ELEMENTS = 50000, MAX_ATTRS = 64, MAX_ATTRS_OWN = 4, MAX_NS_WORK = 1000000;
+    const overTextBounds = (str) => str.length > MAX_CHARS
+      || (str.split("xmlns").length - 1) * (str.split("<").length - 1) > MAX_NS_WORK;
+    if (overTextBounds(raw)) return "";
 
     // (Nested, like the output checks below, so the sanitizer stays self-contained.)
     // The decision on ONE attribute of a deck SVG element, taken on its namespace
@@ -1165,9 +1177,9 @@ function sanitizeSvgMarkup(raw) {
     // string to XML consumers, which resolve namespaces. Re-parse the output as
     // XML and require every element and attribute to pass the SAME decision the
     // walk applied (svgAttrKind), with every XLink href a same-document
-    // reference under the standard prefix. Fails closed if serialization, or a
-    // future edit of the walk, lets a prefix alias or a foreign namespace
-    // through. (v13.95)
+    // reference under the standard prefix, and the XLink declaration on the
+    // root only. Fails closed if serialization, or a future edit of the walk,
+    // lets a prefix alias or a foreign namespace through. (v13.95)
     const xmlViewIsClean = (str) => {
       const d = new DOMParser().parseFromString(str, "image/svg+xml");
       if (d.querySelector("parsererror")) return false;
@@ -1178,6 +1190,7 @@ function sanitizeSvgMarkup(raw) {
           const kind = svgAttrKind(a, tag);
           if (!kind) return false;
           if (a.namespaceURI === XLINK_NS && (a.name !== "xlink:href" || !a.value.startsWith("#"))) return false;
+          if (a.name === "xmlns:xlink" && el !== d.documentElement) return false;
         }
       }
       return true;
@@ -1185,11 +1198,12 @@ function sanitizeSvgMarkup(raw) {
     const doc = new DOMParser().parseFromString(`<svg xmlns="http://www.w3.org/2000/svg">${raw}</svg>`, "image/svg+xml");
     const err = doc.querySelector("parsererror");
     if (err) return "";
-    // xmlns:xlink declarations seen, and whether any XLink attribute was kept:
-    // the declaration is dropped when nothing uses it.
+    // xmlns:xlink declarations seen, and whether any XLink attribute was kept.
+    // Every one of them is removed after the walk; the root of the output gets
+    // the one declaration when a reference stays.
     const xlinkDecls = [];
     let xlinkKept = false;
-    let elements = 0;
+    let elements = 0, kept = 0;
     const walk = (node) => {
       const children = Array.from(node.childNodes);
       for (const child of children) {
@@ -1222,7 +1236,14 @@ function sanitizeSvgMarkup(raw) {
           if (child.prefix) { child.remove(); continue; }
           // Work bound (see MAX_ATTRS): no diagram element needs this many
           // attributes. Drop the element before the attribute pass looks at it.
-          if (child.attributes.length > MAX_ATTRS) { child.remove(); continue; }
+          // The cheap test on the length comes first; the exact count then
+          // reads at most MAX_ATTRS + MAX_ATTRS_OWN attributes.
+          if (child.attributes.length > MAX_ATTRS + MAX_ATTRS_OWN) { child.remove(); continue; }
+          if (child.attributes.length > MAX_ATTRS) {
+            let counted = 0;
+            for (const a of child.attributes) if (a.namespaceURI !== XMLNS_NS && svgAttrKind(a, tag) !== "nav") counted++;
+            if (counted > MAX_ATTRS) { child.remove(); continue; }
+          }
           // <style> is not in SVG_ALLOWED_TAGS (removed at the allowlist check
           // above) — an inline stylesheet is document-global, not SVG-scoped, so
           // it is dropped outright rather than filtered. isSvgStyleSafe still runs
@@ -1337,38 +1358,48 @@ function sanitizeSvgMarkup(raw) {
             if (urlRefAttr && !cssOk(a.value)) { drop(); continue; }
           }
           if (xlinkRef) {
-            // Re-emit under the standard prefix, with the standard binding in
-            // scope (ancestors were visited first, so any binding still in
-            // scope is the standard one). No document-chosen alias reaches
-            // the output, whatever prefix a serializer would pick on its own.
-            // A declaration added here is put where a parse of the output
-            // lists it — with the declarations, before the other attributes,
-            // after the default one — so the attribute order of the output is
-            // the order a second pass reads, and pass 2 returns pass 1.
-            // (The rebuild handles at most MAX_ATTRS attributes.)
-            const alias = xlinkRef.name !== "xlink:href", v = xlinkRef.value;
-            if (alias) child.removeAttributeNode(xlinkRef);
-            if (child.lookupNamespaceURI("xlink") !== XLINK_NS) {
-              const rest = Array.from(child.attributes);
-              for (let i = rest.length - 1; i >= 0; i--) child.removeAttributeNode(rest[i]);
-              for (const r of rest) if (r.name === "xmlns") child.setAttributeNodeNS(r);
-              child.setAttributeNS(XMLNS_NS, "xmlns:xlink", XLINK_NS);
-              for (const r of rest) if (r.name !== "xmlns") child.setAttributeNodeNS(r);
+            // Re-emit under the standard prefix. No document-chosen alias
+            // reaches the output, whatever prefix a serializer would pick on
+            // its own. The binding is NOT declared here: one declaration per
+            // element makes the output larger than the input by a factor, and
+            // changes the attribute count that a second pass reads. The root
+            // of the output gets the one declaration after the walk.
+            if (xlinkRef.name !== "xlink:href") {
+              const v = xlinkRef.value;
+              child.removeAttributeNode(xlinkRef);
+              child.setAttributeNS(XLINK_NS, "xlink:href", v);
             }
-            if (alias) child.setAttributeNS(XLINK_NS, "xlink:href", v);
             xlinkKept = true;
           }
           // An external link opens in a new tab and gives the new page no handle
           // on this one. Without the constant target, a click replaces the app
           // page itself. These are our values, never the deck's (see "nav").
           if (external) { child.setAttribute("target", "_blank"); child.setAttribute("rel", "noopener noreferrer"); }
+          kept++;
           walk(child);
         }
       }
     };
     const root = doc.documentElement;
     walk(root);
-    if (!xlinkKept) for (const [el, decl] of xlinkDecls) el.removeAttributeNode(decl);
+    const top = Array.from(root.children);
+    const outEl = (top.length === 1 && (top[0].localName || "").toLowerCase() === "svg") ? top[0] : root;
+    // ONE canonical XLink binding: no declaration on any descendant (the walk
+    // kept only standard ones, so nothing between the root and a reference can
+    // bind the prefix to another namespace), and the standard declaration on
+    // the root of the output when a reference stays. It is put where a parse of
+    // the output lists it — with the declarations, before the other attributes,
+    // after the default one — so the attribute order of the output is the
+    // order a second pass reads, and pass 2 returns pass 1. (The rebuild
+    // handles one element, of at most MAX_ATTRS + MAX_ATTRS_OWN attributes.)
+    for (const [el, decl] of xlinkDecls) el.removeAttributeNode(decl);
+    if (xlinkKept) {
+      const rest = Array.from(outEl.attributes);
+      for (let i = rest.length - 1; i >= 0; i--) outEl.removeAttributeNode(rest[i]);
+      for (const r of rest) if (r.name === "xmlns") outEl.setAttributeNodeNS(r);
+      outEl.setAttributeNS(XMLNS_NS, "xmlns:xlink", XLINK_NS);
+      for (const r of rest) if (r.name !== "xmlns") outEl.setAttributeNodeNS(r);
+    }
     // The sanitized markup is injected via dangerouslySetInnerHTML into an HTML
     // <div>. If the returned string is not SVG-scoped at the top level, the HTML
     // parser runs in HTML insertion mode, where <image> is the spec alias for <img>
@@ -1378,10 +1409,12 @@ function sanitizeSvgMarkup(raw) {
     // else keeps our <svg> wrapper so the sink always parses it in SVG foreign-content
     // scope, neutralizing HTML-aliasing for the whole tag class. (v12.62)
     if (!root.innerHTML.trim()) return "";
-    const top = Array.from(root.children);
-    const out = (top.length === 1 && (top[0].localName || "").toLowerCase() === "svg")
-      ? top[0].outerHTML
-      : root.outerHTML;
+    // The emitted wrapper is an element that a second pass counts.
+    if (outEl === root && kept + 1 > MAX_ELEMENTS) return "";
+    const out = outEl === root ? root.outerHTML : top[0].outerHTML;
+    // Output-side work bound (see PROPERTY above): fail closed before the two
+    // output checks parse the string and before a caller encodes it.
+    if (overTextBounds(out)) return "";
     // Defense in depth: reject the whole payload if an HTML re-parse would expose
     // script/handlers the SVG parse hid (mutation-XSS backstop, v13.19), or if
     // the XML view of the output does not hold the attribute invariant (v13.95).
@@ -18138,6 +18171,64 @@ uiSuite("SVG Sanitizer (XSS)", [
     const ref = sanitizeSvgMarkup(`<svg xmlns="${S}" xmlns:x="${X}"><defs><path id="p" d="M0 0h9"/></defs><text><textPath x:href="#p">t</textPath></text></svg>`);
     const tp = new DOMParser().parseFromString(ref, "image/svg+xml").querySelector("textPath");
     return clean && !!tp && tp.getAttributeNS(X, "href") === "#p" && /xlink:href="#p"/.test(ref) && !/x:href/.test(ref);
+  }},
+  { name: "SVG XLink declaration: one, on the root; one canonical form; 3 passes agree", fn: async () => {
+    const X = "http://www.w3.org/1999/xlink", S = "http://www.w3.org/2000/svg", defs = '<defs><path id="p" d="M0 0h9"/></defs>';
+    const one = `<svg xmlns="${S}" xmlns:xlink="${X}">${defs}<text><textPath xlink:href="#p">t</textPath></text></svg>`;
+    const two = `<svg xmlns="${S}" xmlns:xlink="${X}">${defs}<text><textPath xlink:href="#p">t</textPath><textPath xlink:href="#p">u</textPath></text></svg>`;
+    const stable = (raw) => { const a = sanitizeSvgMarkup(raw), b = sanitizeSvgMarkup(a), c = sanitizeSvgMarkup(b); return a === b && b === c ? a : null; };
+    const forms = [
+      [one, one],
+      [`<svg xmlns:xlink="${X}">${defs}<text><textPath xlink:href="#p">t</textPath></text></svg>`, one],
+      [`<svg xmlns="${S}">${defs}<text xmlns:xlink="${X}"><textPath xlink:href="#p">t</textPath></text></svg>`, one],
+      [`<svg xmlns="${S}">${defs}<text><textPath xmlns:xlink="${X}" xlink:href="#p">t</textPath></text></svg>`, one],
+      [`<svg xmlns="${S}" xmlns:x="${X}">${defs}<text><textPath x:href="#p">t</textPath></text></svg>`, one],
+      [`<svg xmlns="${S}">${defs}<text xmlns:x="${X}"><textPath x:href="#p">t</textPath></text></svg>`, one],
+      [`<svg xmlns="${S}">${defs}<text><textPath xmlns:x="${X}" x:href="#p">t</textPath></text></svg>`, one],
+      [`<svg xmlns="${S}" xmlns:x="${X}">${defs}<text xmlns:y="${X}"><textPath x:href="#p">t</textPath><textPath y:href="#p">u</textPath></text></svg>`, two],
+      [`<svg xmlns="${S}">${defs}<text><textPath xmlns:xlink="${X}" xlink:href="#p">t</textPath><textPath xmlns:q="${X}" q:href="#p">u</textPath></text></svg>`, two],
+    ];
+    if (!forms.every(([raw, want]) => stable(raw) === want)) return false;
+    // A root with other attributes, a fragment (the wrapper is the root), and
+    // a prefix that an element between the root and the reference rebinds.
+    const others = [
+      `<svg viewBox="0 0 9 9" xmlns:x="${X}" width="9" xmlns="${S}">${defs}<g fill="#000" xmlns:y="${X}"><text><textPath startOffset="1" y:href="#p" fill="#111">t</textPath></text></g></svg>`,
+      `<g xmlns:x="${X}">${defs}<text><textPath x:href="#p">t</textPath></text></g><rect width="1" height="1"/>`,
+      `<svg xmlns="${S}" xmlns:xlink="${X}">${defs}<g xmlns:xlink="urn:other"><text><textPath xlink:href="#p">t</textPath></text></g><text><textPath xlink:href="#p">u</textPath></text></svg>`,
+    ];
+    return others.every((raw) => {
+      const out = stable(raw);
+      if (!out || /urn:other/.test(out) || (out.match(/xmlns:xlink=/g) || []).length !== 1) return false;
+      const d = new DOMParser().parseFromString(out, "image/svg+xml");
+      return d.documentElement.getAttribute("xmlns:xlink") === X &&
+             Array.from(d.querySelectorAll("*")).every((el) => Array.from(el.attributes).every((a) => a.name !== "xlink:href" || a.namespaceURI === X));
+    });
+  }},
+  { name: "SVG work bounds: the sanitizer accepts its own output at every bound edge (3 passes)", fn: async () => {
+    const X = "http://www.w3.org/1999/xlink", S = "http://www.w3.org/2000/svg";
+    const names = ["x", "y", "width", "height", "opacity", "fill-opacity", "stroke-opacity", "stroke-width", "fill-rule", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-dashoffset", "paint-order", "vector-effect", "display", "visibility", "shape-rendering", "image-rendering", "text-rendering", "color-rendering", "color-interpolation", "clip-rule", "mask-type", "cx", "cy", "r", "rx", "ry", "x1", "y1", "x2", "y2", "dx", "dy", "rotate", "method", "spacing", "side", "text-anchor", "dominant-baseline", "baseline-shift", "font-size", "font-stretch", "font-style", "font-variant", "font-weight", "letter-spacing", "word-spacing", "text-decoration", "direction", "unicode-bidi", "writing-mode", "mode", "slope", "intercept", "amplitude", "exponent", "transform", "fill", "stroke", "color", "stroke-dasharray", "points", "d", "offset"];
+    const attrs = (n) => names.slice(0, n).map((k) => `${k}="1"`).join(" ");
+    // [markup, element to look for, true = it must be kept]
+    const cases = [];
+    for (const n of [62, 63, 64, 65]) cases.push(
+      [`<svg xmlns="${S}"><image ${attrs(n)}/><rect/></svg>`, "<image", n <= 64],
+      [`<svg xmlns="${S}"><g xmlns:x="${X}"><image x:href="#f" ${attrs(n)}/></g><rect/></svg>`, "<image", n <= 63],
+      [`<svg xmlns="${S}"><image xmlns:x="${X}" x:href="#f" ${attrs(n)}/><rect/></svg>`, "<image", n <= 63],
+      [`<svg xmlns="${S}"><a href="https://example.com/" ${attrs(n)}><rect/></a><rect/></svg>`, "<a ", n <= 63],
+      [`<svg xmlns="${S}" xmlns:x="${X}" ${attrs(n)}><image x:href="#f"/></svg>`, "<image", n <= 64]);
+    const pad = (open, close, fill, len) => open + fill.repeat(Math.floor((len - open.length - close.length) / fill.length)) + close;
+    cases.push(
+      [pad(`<svg xmlns="${S}"><text>`, "</text></svg>", "a", 1000000), "<text", true],
+      [pad(`<svg xmlns="${S}"><text>`, "</text></svg>", "a>", 999990), "<text", false],
+      [pad("<text>", "</text><rect/>", "a", 1000000), "<text", false],
+      ["<g/>".repeat(49999), "<g", true],
+      ["<g/>".repeat(50000), "<g", false],
+      [`<text>${"xmlns ".repeat(1000)}</text>${"<g/>".repeat(998)}`, "<text", false],
+      [`<svg xmlns="${S}"><g xmlns:x="${X}">${"<image x:href='#f'/>".repeat(49000)}</g></svg>`, "<image", false]);
+    return cases.every(([raw, mark, keep]) => {
+      const a = sanitizeSvgMarkup(raw), b = sanitizeSvgMarkup(a), c = sanitizeSvgMarkup(b);
+      return a === b && b === c && a.length <= 1000000 && a.includes(mark) === keep;
+    });
   }},
 ]);
 

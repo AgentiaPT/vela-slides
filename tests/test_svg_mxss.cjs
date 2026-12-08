@@ -948,6 +948,127 @@ function report(label, problems) {
 {
 }
 
+// XLink declaration: ONE, on the root of the output, and one canonical output
+// for every spelling of the same reference. A declaration on each referencing
+// element made the output grow by a factor and changed the attribute count a
+// second pass reads.
+{
+  const X = NS.xlink, defs = '<defs><path id="p" d="M0 0h9"/></defs>', problems = [];
+  const one = `<svg xmlns="${NS.svg}" xmlns:xlink="${X}">${defs}<text><textPath xlink:href="#p">t</textPath></text></svg>`;
+  const two = `<svg xmlns="${NS.svg}" xmlns:xlink="${X}">${defs}<text><textPath xlink:href="#p">t</textPath><textPath xlink:href="#p">u</textPath></text></svg>`;
+  const rootOnly = (out) => allEls(parseXml(out)).every((el, i) => i === 0 || !el.hasAttribute("xmlns:xlink"));
+  const stable = (raw) => { const a = sanitizeSvgMarkup(raw), b = sanitizeSvgMarkup(a), c = sanitizeSvgMarkup(b); return a === b && b === c; };
+  const forms = [
+    ["standard prefix, declared on the root", `<svg xmlns="${NS.svg}" xmlns:xlink="${X}">${defs}<text><textPath xlink:href="#p">t</textPath></text></svg>`, one],
+    ["standard prefix, declared after the default one is missing", `<svg xmlns:xlink="${X}">${defs}<text><textPath xlink:href="#p">t</textPath></text></svg>`, one],
+    ["standard prefix, declared on an ancestor", `<svg xmlns="${NS.svg}">${defs}<text xmlns:xlink="${X}"><textPath xlink:href="#p">t</textPath></text></svg>`, one],
+    ["standard prefix, declared on the element", `<svg xmlns="${NS.svg}">${defs}<text><textPath xmlns:xlink="${X}" xlink:href="#p">t</textPath></text></svg>`, one],
+    ["alias, declared on the root", `<svg xmlns="${NS.svg}" xmlns:x="${X}">${defs}<text><textPath x:href="#p">t</textPath></text></svg>`, one],
+    ["alias, declared on an ancestor", `<svg xmlns="${NS.svg}">${defs}<text xmlns:x="${X}"><textPath x:href="#p">t</textPath></text></svg>`, one],
+    ["alias, declared on the element", `<svg xmlns="${NS.svg}">${defs}<text><textPath xmlns:x="${X}" x:href="#p">t</textPath></text></svg>`, one],
+    ["two different aliases", `<svg xmlns="${NS.svg}" xmlns:x="${X}">${defs}<text xmlns:y="${X}"><textPath x:href="#p">t</textPath><textPath y:href="#p">u</textPath></text></svg>`, two],
+    ["standard prefix and an alias", `<svg xmlns="${NS.svg}" xmlns:xlink="${X}">${defs}<text xmlns:y="${X}"><textPath xlink:href="#p">t</textPath><textPath y:href="#p">u</textPath></text></svg>`, two],
+    ["one declaration on each of two elements", `<svg xmlns="${NS.svg}">${defs}<text><textPath xmlns:xlink="${X}" xlink:href="#p">t</textPath><textPath xmlns:xlink="${X}" xlink:href="#p">u</textPath></text></svg>`, two],
+  ];
+  for (const [label, raw, want] of forms) {
+    const out = sanitizeSvgMarkup(raw);
+    if (out !== want) problems.push(`${label}: not the canonical form: ${out}`);
+    if (!stable(raw)) problems.push(`${label}: not stable over 3 passes`);
+    problems.push(...xmlViewProblems(out));
+  }
+  // No root <svg> from the deck: the wrapper is the root and carries the declaration.
+  const frag = sanitizeSvgMarkup(`<g xmlns:x="${X}">${defs}<text><textPath x:href="#p">t</textPath></text></g><rect width="1" height="1"/>`);
+  if ((frag.match(/xmlns:xlink=/g) || []).length !== 1 || !frag.startsWith(`<svg xmlns="${NS.svg}" xmlns:xlink="${X}">`) || !rootOnly(frag)) problems.push("fragment: declaration not on the wrapper only: " + frag);
+  // A nested <svg> never carries it.
+  const nested = sanitizeSvgMarkup(`<svg xmlns="${NS.svg}" width="9">${defs}<svg xmlns:xlink="${X}" width="5"><text><textPath xlink:href="#p">t</textPath></text></svg></svg>`);
+  if ((nested.match(/xmlns:xlink=/g) || []).length !== 1 || !rootOnly(nested) || !/xlink:href="#p"/.test(nested)) problems.push("nested svg: declaration not on the root only: " + nested);
+  if (!stable(`<svg xmlns="${NS.svg}" width="9">${defs}<svg xmlns:xlink="${X}" width="5"><text><textPath xlink:href="#p">t</textPath></text></svg></svg>`)) problems.push("nested svg: not stable");
+  // Nothing between the root and a reference can bind the prefix to another
+  // namespace: such a declaration is dropped, and so is the attribute that
+  // used it. Every xlink:href of the output resolves to the XLink namespace.
+  const rebind = [
+    `<svg xmlns="${NS.svg}" xmlns:xlink="${X}">${defs}<g xmlns:xlink="urn:other"><text><textPath xlink:href="#p" id="inner">t</textPath></text></g><text><textPath xlink:href="#p">u</textPath></text></svg>`,
+    `<svg xmlns="${NS.svg}" xmlns:xlink="urn:other">${defs}<g xlink:href="#p"><text><textPath xmlns:xlink="${X}" xlink:href="#p">t</textPath></text></g></svg>`,
+    `<svg xmlns="${NS.svg}" xmlns:x="${X}">${defs}<g xmlns:xlink="urn:other" xmlns:x="urn:other2"><text><textPath x:href="#p" xlink:href="#p">t</textPath></text><g xmlns:x="${X}"><text><textPath x:href="#p">u</textPath></text></g></g></svg>`,
+  ];
+  for (const raw of rebind) {
+    const out = sanitizeSvgMarkup(raw);
+    if (!out || /urn:other/.test(out) || !rootOnly(out) || (out.match(/xmlns:xlink=/g) || []).length !== 1) problems.push("rebind: " + out);
+    for (const el of allEls(parseXml(out))) for (const a of el.attributes) if (a.name === "xlink:href" && a.namespaceURI !== X) problems.push("rebind: xlink:href outside the XLink namespace: " + out);
+    if (!stable(raw)) problems.push("rebind: not stable: " + raw.slice(0, 80));
+    problems.push(...xmlViewProblems(out));
+  }
+  const inner = sanitizeSvgMarkup(rebind[0]);
+  if (/id="inner"[^>]*href|href[^>]*id="inner"/.test(inner)) problems.push("rebind: an attribute under the rebound prefix was kept: " + inner);
+  report("XLink declaration: once, on the root; one canonical form; no rebinding", problems);
+}
+
+// PROPERTY: the sanitizer accepts its own output at every bound edge. The app
+// sanitizes again on reload and on render, so an output that the next pass
+// rejects is content that disappears later.
+{
+  const problems = [], X = NS.xlink;
+  const names = ["x", "y", "width", "height", "opacity", "fill-opacity", "stroke-opacity", "stroke-width", "fill-rule", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-dashoffset", "paint-order", "vector-effect", "display", "visibility", "shape-rendering", "image-rendering", "text-rendering", "color-rendering", "color-interpolation", "clip-rule", "mask-type", "cx", "cy", "r", "rx", "ry", "x1", "y1", "x2", "y2", "dx", "dy", "rotate", "method", "spacing", "side", "text-anchor", "dominant-baseline", "baseline-shift", "font-size", "font-stretch", "font-style", "font-variant", "font-weight", "letter-spacing", "word-spacing", "text-decoration", "direction", "unicode-bidi", "writing-mode", "mode", "slope", "intercept", "amplitude", "exponent", "transform", "fill", "stroke", "color", "stroke-dasharray", "points", "d", "offset"];
+  const attrs = (n) => names.slice(0, n).map((k) => `${k}="1"`).join(" ");
+  const passes = (raw) => { const a = sanitizeSvgMarkup(raw), b = sanitizeSvgMarkup(a), c = sanitizeSvgMarkup(b); return [a, b, c]; };
+  const count = (out, tag) => { const el = out && parseXml(out).querySelector(tag); return el ? Array.from(el.attributes).filter((a) => a.namespaceURI !== NS.xmlns).length : -1; };
+  const check = (label, raw, tag, want) => {
+    const [a, b, c] = passes(raw);
+    if (a !== b || b !== c) problems.push(`${label}: pass 1 is not accepted unchanged by pass 2 / 3`);
+    if (count(a, tag) !== want) problems.push(`${label}: ${count(a, tag)} attributes on <${tag}>, want ${want}`);
+  };
+  // Attribute bound: 64 deck attributes are kept, 65 are not; what the
+  // sanitizer adds (declarations, the two link constants) does not count.
+  for (const n of [62, 63, 64, 65]) {
+    check(`image, ${n} attributes`, `<svg xmlns="${NS.svg}"><image ${attrs(n)}/><rect/></svg>`, "image", n <= 64 ? n : -1);
+    check(`image, ${n} attributes + aliased reference`, `<svg xmlns="${NS.svg}"><g xmlns:x="${X}"><image x:href="#f" ${attrs(n)}/></g><rect/></svg>`, "image", n + 1 <= 64 ? n + 1 : -1);
+    check(`image, ${n} attributes + alias declared on it`, `<svg xmlns="${NS.svg}"><image xmlns:x="${X}" x:href="#f" ${attrs(n)}/><rect/></svg>`, "image", n + 1 <= 64 ? n + 1 : -1);
+    check(`image, ${n} attributes + standard reference`, `<svg xmlns="${NS.svg}" xmlns:xlink="${X}"><image xlink:href="#f" ${attrs(n)}/><rect/></svg>`, "image", n + 1 <= 64 ? n + 1 : -1);
+    check(`a, ${n} attributes + external link`, `<svg xmlns="${NS.svg}"><a href="https://example.com/" ${attrs(n)}><rect/></a><rect/></svg>`, "a", n + 1 <= 64 ? n + 3 : -1);
+    check(`a, ${n} attributes + external link + deck target / rel`, `<svg xmlns="${NS.svg}"><a href="https://example.com/" target="_blank" rel="noopener noreferrer" ${attrs(n)}><rect/></a><rect/></svg>`, "a", n + 1 <= 64 ? n + 3 : -1);
+    check(`root svg, ${n} attributes + aliased reference inside`, `<svg xmlns="${NS.svg}" xmlns:x="${X}" ${attrs(n)}><image x:href="#f"/></svg>`, "image", n <= 64 ? 1 : -1);
+  }
+  // Many declarations cannot carry an element past the cheap length test.
+  if (/<image/.test(sanitizeSvgMarkup(`<svg xmlns="${NS.svg}"><image ${Array.from({ length: 40 }, (_, i) => `xmlns:p${i}="urn:u"`).join(" ")} ${attrs(40)}/><rect/></svg>`))) problems.push("an element with 80 attributes (40 declarations) must be dropped");
+  // Length bound: an output is never longer than the bound, so it is always
+  // accepted again. Text that grows when it is escaped is rejected in pass 1.
+  const pad = (open, close, fill, len) => open + fill.repeat(Math.floor((len - open.length - close.length) / fill.length)) + "a".repeat((len - open.length - close.length) % fill.length) + close;
+  const o = `<svg xmlns="${NS.svg}"><text>`, c = "</text></svg>";
+  const growth = [
+    ["plain text at the bound", pad(o, c, "a", 1000000), true],
+    ["text with > at the bound", pad(o, c, "a>", 1000000), false],
+    ["text with > just under the bound", pad(o, c, "a>", 999990), false],
+    ["quotes in an attribute value", pad(`<svg xmlns="${NS.svg}"><text font-family='`, `'>t</text></svg>`, 'a"', 999990), false],
+    ["external links (constants added)", pad(`<svg xmlns="${NS.svg}">`, "</svg>", '<a href="https://e.co/"><rect/></a>', 999990), false],
+    ["fragment at the bound (wrapper added)", pad("<text>", "</text><rect/>", "a", 1000000), false],
+  ];
+  for (const [label, raw, keep] of growth) {
+    const [a, b, d] = passes(raw);
+    if (raw.length > 1000000) problems.push(`${label}: test input above the bound`);
+    if (a !== b || b !== d) problems.push(`${label}: pass 1 (${a.length}) is not accepted unchanged by pass 2 (${b.length})`);
+    if (a.length > 1000000) problems.push(`${label}: output of ${a.length} characters`);
+    if (keep !== (a !== "")) problems.push(`${label}: ${keep ? "must be kept" : "must be rejected in pass 1"}`);
+  }
+  // (The element-bound edge — the emitted wrapper is an element of the next
+  // pass — is tested in the browser suite: jsdom needs about 40 s for one
+  // pass over 50,000 siblings.)
+  // Namespace bound: the wrapper adds a declaration and two tag starts.
+  {
+    const raw = `<text>${"xmlns ".repeat(1000)}</text>${"<g/>".repeat(998)}`;
+    const [a, b, d] = passes(raw);
+    if (a !== b || b !== d) problems.push("namespace bound edge: pass 1 is not accepted unchanged by pass 2");
+    if (!sanitizeSvgMarkup(`<text>${"xmlns ".repeat(900)}</text>${"<g/>".repeat(998)}`)) problems.push("namespace bound: markup under the edge must be kept");
+  }
+  // Output bound: references under an alias do not multiply the output.
+  {
+    const raw = `<svg xmlns="${NS.svg}"><g xmlns:x="${X}">${'<image x:href="#f"/>'.repeat(5000)}</g></svg>`;
+    const [a, b, d] = passes(raw);
+    if ((a.match(/xmlns:xlink=/g) || []).length !== 1 || (a.match(/xlink:href="#f"/g) || []).length !== 5000 || a.length > 1.5 * raw.length) problems.push(`5,000 aliased references: ${a.length} characters from ${raw.length}, ${(a.match(/xmlns:xlink=/g) || []).length} declarations`);
+    if (a !== b || b !== d) problems.push("5,000 aliased references: not stable");
+  }
+  report("own output passes every bound: attribute, length, namespace edges; output bound", problems);
+}
+
 // Attribute ALLOWLIST: an attribute nobody listed is dropped; the vocabulary
 // real diagrams use is kept verbatim (positive control — without it an
 // always-drop sanitizer would pass).
