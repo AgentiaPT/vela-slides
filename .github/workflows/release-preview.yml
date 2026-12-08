@@ -25,13 +25,11 @@ on:
         required: true
         type: string
 
+# Least privilege: read-only by default. Jobs that check out or run PR code
+# (prepare, build-skill, build-desktop) get only this. publish and comment-pr
+# never check out or run PR code; only they get write scopes, per job.
 permissions:
-  contents: write
-  pull-requests: write
-  # Required for actions/attest-build-provenance — produces SLSA attestations
-  # bound to the workflow run that built the artefacts.
-  id-token: write
-  attestations: write
+  contents: read
 
 jobs:
 
@@ -51,6 +49,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.pr_sha }}
+          persist-credentials: false
 
       - name: Verify SHA matches branch tip
         # SECURITY: pr_ref is a freeform branch name (attacker-controlled on
@@ -82,34 +81,50 @@ jobs:
 
       - name: Extract version
         id: version
+        # pr_number reaches the shell only through env, and must be digits.
+        # VERSION comes from PR code: accept only major.minor, so the tag
+        # name stays safe to use downstream.
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
         run: |
+          if ! [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
+            echo "::error::Invalid pr_number: digits only."
+            exit 1
+          fi
           VERSION=$(python3 -c "
           import re
           content = open('src/parts/part-imports.jsx').read()
-          m = re.search(r'const VELA_VERSION\s*=\s*\"([^\"]+)\"', content)
-          print(m.group(1) if m else 'unknown')
+          m = re.search(r'const VELA_VERSION\s*=\s*\"([0-9]+\.[0-9]+)\"', content)
+          print(m.group(1) if m else '')
           ")
-          TAG="v${VERSION}-rc.pr${{ inputs.pr_number }}"
+          if [ -z "$VERSION" ]; then
+            echo "::error::VELA_VERSION (major.minor) not found in src/parts/part-imports.jsx."
+            exit 1
+          fi
+          TAG="v${VERSION}-rc.pr${PR_NUMBER}"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "Version: $VERSION → Tag: $TAG"
 
       - name: Extract changelog
         id: changelog
+        # Same parser as release.yml (string and list entries). Notes for
+        # this version only; a preview falls back to a fixed line instead
+        # of failing.
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          NOTES=$(python3 -c "
-          import re
-          content = open('src/parts/part-imports.jsx').read()
-          m = re.search(r'const VELA_CHANGELOG\s*=\s*\[([^\]]+)\]', content, re.DOTALL)
-          if m:
-              entry = re.search(r'd:\s*\"([^\"]+)\"', m.group(1))
-              print(entry.group(1) if entry else 'Preview release')
-          else:
-              print('Preview release')
-          ")
-          echo "notes<<EOF" >> "$GITHUB_OUTPUT"
-          echo "$NOTES" >> "$GITHUB_OUTPUT"
-          echo "EOF" >> "$GITHUB_OUTPUT"
+          if ! python3 tools/vela-dev/scripts/release-notes.py --version "$VERSION" > notes.md; then
+            echo "Preview release" > notes.md
+          fi
+          # Random delimiter: changelog text from the PR can never end the
+          # output early or add other outputs.
+          DELIM="EOF_$(openssl rand -hex 16)"
+          {
+            echo "notes<<$DELIM"
+            cat notes.md
+            echo "$DELIM"
+          } >> "$GITHUB_OUTPUT"
 
   # ─────────────────────────────────────────────────────────────────────
   # build-skill — the primary artifact. Runs the full test suite, then
@@ -123,6 +138,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.pr_sha }}
+          persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -191,6 +207,12 @@ jobs:
       always() &&
       (needs.build-skill.result == 'success' || needs.build-desktop.result == 'success')
     runs-on: ubuntu-latest
+    # The only job that writes release content. It downloads the built
+    # artifacts and never checks out or runs PR code.
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     outputs:
       skill_ok: ${{ steps.flags.outputs.skill_ok }}
       desktop_ok: ${{ steps.flags.outputs.desktop_ok }}
@@ -251,6 +273,7 @@ jobs:
           PR_NUMBER: ${{ inputs.pr_number }}
           PR_REF: ${{ inputs.pr_ref }}
           PR_SHA: ${{ inputs.pr_sha }}
+          REPO: ${{ github.repository }}
         run: |
           # Write notes to a file so gh can consume it via --notes-file,
           # sidestepping shell quoting for changelog entries with special chars.
@@ -308,7 +331,7 @@ jobs:
             echo "All package files are listed in \`SHA256SUMS-${TAG}.txt\` and have a SLSA build-provenance attestation:"
             echo "\`\`\`bash"
             echo "sha256sum -c SHA256SUMS-${TAG}.txt"
-            echo "gh attestation verify <zip-or-jsx> --repo ${{ github.repository }}"
+            echo "gh attestation verify <zip-or-jsx> --repo ${REPO}"
             echo "\`\`\`"
             echo
             echo "---"
@@ -323,10 +346,15 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
           REPO: ${{ github.repository }}
         run: |
-          gh release delete "$TAG" --yes --repo "$REPO" 2>/dev/null || true
-          git ls-remote --exit-code --tags origin "refs/tags/$TAG" \
-            && git push --delete origin "refs/tags/$TAG" \
-            || true
+          # Preview tags only (v<major.minor>-rc.pr<N>): never touch a
+          # stable release tag.
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+-rc\.pr[0-9]+$ ]]; then
+            echo "::error::Refusing to delete non-preview tag $TAG."
+            exit 1
+          fi
+          gh release delete "$TAG" --yes --cleanup-tag --repo "$REPO" 2>/dev/null || true
+          # This job has no checkout, so delete a leftover tag through the API.
+          gh api -X DELETE "repos/$REPO/git/refs/tags/$TAG" 2>/dev/null || true
 
       - name: Create release
         env:
@@ -357,6 +385,9 @@ jobs:
     needs: [prepare, publish]
     if: always() && needs.publish.result == 'success'
     runs-on: ubuntu-latest
+    # Writes only the PR comment. No checkout, no PR code.
+    permissions:
+      pull-requests: write
     steps:
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
