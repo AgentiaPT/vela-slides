@@ -569,13 +569,19 @@ function sanitizeString(val, maxLen = 500) {
   // LINEAR TIME (v13.94): the strip runs only on the part up to the LAST '>'.
   // There each '<' has a '>' after it, so each match attempt succeeds and the
   // scan never restarts over a long unclosed run. No match can start after the
-  // last '>', so the tail is copied as is. One pass IS the fixpoint: after it,
-  // the head holds no '<' and the tail holds no '>', so no '<...>' pair is left.
-  // Do not put a "repeat until stable" loop back: its last pass scans the
-  // unclosed tail once for each '<' in it (quadratic on hostile input).
+  // last '>', so the tail is copied as is. The first pass removes every '<' of
+  // the head, so the "repeat until stable" loop ends after one more linear pass
+  // that finds no match; it stays so that the fixpoint is explicit in the code.
+  // The loop must run on the HEAD only: on the whole string its last pass scans
+  // the unclosed tail once for each '<' in it (quadratic on hostile input).
   let out = val.replace(/\u0000/g, "");
   const lastGt = out.lastIndexOf(">");
-  if (lastGt !== -1) out = out.slice(0, lastGt + 1).replace(/<[^>]*>/g, "") + out.slice(lastGt + 1);
+  if (lastGt !== -1) {
+    let head = out.slice(0, lastGt + 1);
+    let prev;
+    do { prev = head; head = head.replace(/<[^>]*>/g, ""); } while (head !== prev);
+    out = head + out.slice(lastGt + 1);
+  }
   // The opener strip takes the whole RUN: with one '<' only, the '<' before it
   // becomes the new opener. /<+/g has no condition after the run, so it does
   // not backtrack (linear); the callback reads one character.
