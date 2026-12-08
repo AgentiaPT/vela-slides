@@ -65,7 +65,7 @@ const ANCHORS = {
 };
 const uidIdx = lines.findIndex(ANCHORS.uid.test);
 const startIdx = lines.findIndex(ANCHORS.start.test);
-const endIdx = startIdx === -1 ? -1 : lines.findIndex((l, i) => i > startIdx && ANCHORS.end.test(l));
+const endIdx = lines.findIndex((l, i) => i > startIdx && ANCHORS.end.test(l));
 const missingAnchors = [[uidIdx, ANCHORS.uid], [startIdx, ANCHORS.start], [endIdx, ANCHORS.end]]
   .filter(([i]) => i === -1).map(([, a]) => a.label);
 if (missingAnchors.length) {
@@ -160,8 +160,9 @@ function smoke() {
   const fails = [];
   const check = (label, ok) => { console.log((ok ? "  ok    " : "  FAIL  ") + label); if (!ok) fails.push(label); };
   const firstBlock = (d) => (((((d.lanes || [])[0] || {}).items || [])[0] || {}).slides || [])[0]?.blocks?.[0];
-  check("deck: external image src is neutralized",
-    findLeaks(api.validateAndSanitizeDeck(deckOf({ type: "image", src: "https://attacker.invalid/x.png" }))).length === 0);
+  const img = firstBlock(api.validateAndSanitizeDeck(deckOf({ type: "image", src: "https://attacker.invalid/x.png" })));
+  check("deck: external image src is neutralized", !!img && img.type === "image" && img.src === "");
+  check("image data URI: external URL is neutralized", api.sanitizeImageDataUri("https://attacker.invalid/x.png") === "");
   check("deck: style url() is neutralized",
     findLeaks(api.validateAndSanitizeDeck(deckOf({ type: "text", text: "x", style: { backgroundColor: "url('https://attacker.invalid/?d=1')" } }))).length === 0);
   check("svg: external image href is neutralized",
@@ -170,11 +171,20 @@ function smoke() {
     !/script/i.test(api.sanitizeSvgMarkup("<script>alert(1)</script><circle r=\"1\"/>")));
   check("url: javascript: scheme is neutralized", !/javascript:/i.test(String(api.sanitizeUrl("javascript:alert(1)") || "")));
   check("cssColor: url() is neutralized", !/url\s*\(/i.test(String(api.cssColor("url(https://attacker.invalid/)") || "")));
+  // One negative check for each remaining exported gate, so that a stub of it fails.
+  check("string: markup is neutralized", api.sanitizeString("a<b>x</b>") === "ax");
+  check("cssGradient: url() is neutralized", api.cssGradient("url(https://attacker.invalid/)") === "");
+  check("cssUrl: external URL is neutralized", !/attacker/i.test(String(api.cssUrl("https://attacker.invalid/x.png"))));
+  check("style: non-allowlisted key is neutralized", JSON.stringify(api.sanitizeStyle({ color: "red", position: "fixed" })) === '{"color":"red"}');
+  check("svg style: external url() is neutralized", api.isSvgStyleSafe("fill:url(https://attacker.invalid/)") === false
+    && !/attacker/i.test(api.sanitizeSvgMarkup('<rect style="fill:url(https://attacker.invalid/)" width="1"/>')));
   // Positive controls: a slice that drops everything must not pass.
   const kept = firstBlock(api.validateAndSanitizeDeck(deckOf({ type: "text", text: "hello" })));
   check("deck: benign text block is kept", !!kept && kept.type === "text" && kept.text === "hello");
   check("svg: benign shape is kept", /<circle\b/i.test(api.sanitizeSvgMarkup('<circle r="1"/>')));
   check("cssColor: benign color is kept", api.cssColor("#ff0000") === "#ff0000");
+  check("cssGradient: benign gradient is kept", api.cssGradient("linear-gradient(#fff, #000)") === "linear-gradient(#fff, #000)");
+  check("svg style: benign style is kept", api.isSvgStyleSafe("fill:red") === true);
   console.log(fails.length ? "sanitizer-harness smoke: " + fails.length + " FAILED" : "sanitizer-harness smoke: all checks passed");
   return fails.length ? 1 : 0;
 }
@@ -185,7 +195,8 @@ if (require.main === module && process.argv.includes("--smoke")) {
 
   const t = (label, leaks) => console.log((leaks.length ? "  LEAK!!  " : "  blocked ") + label + (leaks.length ? " -> " + JSON.stringify(leaks) : ""));
   const D = deckOf;
-  t("image src https", findLeaks(api.validateAndSanitizeDeck(D({ type: "image", src: "https://attacker/x.png" }))));
+  const selfImg = api.validateAndSanitizeDeck(D({ type: "image", src: "https://attacker/x.png" })).lanes[0].items[0].slides[0].blocks[0];
+  t("image src https", selfImg && selfImg.src === "" ? [] : [{ kind: "image-src", value: selfImg && selfImg.src }]);
   t("style url()", findLeaks(api.validateAndSanitizeDeck(D({ type: "text", text: "x", style: { backgroundColor: "url('https://a/?d=1')" } }))));
   t("svg external image href", svgNetworkRefs(api.sanitizeSvgMarkup('<image href="https://attacker/b.png"/>')));
   console.log("sanitizer-harness self-test done @", new Date().toISOString());
