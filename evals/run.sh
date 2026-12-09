@@ -32,12 +32,16 @@ export VELA_PATH="python3 $REPO_ROOT/skills/vela-slides/scripts/vela.py"
 export VELA_OUTPUT_DIR="$OUTPUT_DIR"
 export STATUS_FILE="$OUTPUT_DIR/status.js"
 
+# Scratch dir for the ccusage npm cache. Override with VELA_EVAL_TMP.
+EVAL_TMP="${VELA_EVAL_TMP:-${TMPDIR:-/tmp}/vela-evals}"
+mkdir -p "$EVAL_TMP"
+
 # ccusage: use cached binary directly (avoids npm registry check + permission prompts)
-CCUSAGE_BIN=$(find /tmp/claude-1000/.npm-cache/_npx -name "ccusage" -path "*/node_modules/.bin/*" 2>/dev/null | head -1)
+CCUSAGE_BIN=$(find "$EVAL_TMP/.npm-cache/_npx" -name "ccusage" -path "*/node_modules/.bin/*" 2>/dev/null | head -1)
 if [ -z "$CCUSAGE_BIN" ]; then
     # First-time install: npx will cache it
-    npm_config_cache=/tmp/claude-1000/.npm-cache npx ccusage --version >/dev/null 2>&1 || true
-    CCUSAGE_BIN=$(find /tmp/claude-1000/.npm-cache/_npx -name "ccusage" -path "*/node_modules/.bin/*" 2>/dev/null | head -1)
+    npm_config_cache="$EVAL_TMP/.npm-cache" npx ccusage --version >/dev/null 2>&1 || true
+    CCUSAGE_BIN=$(find "$EVAL_TMP/.npm-cache/_npx" -name "ccusage" -path "*/node_modules/.bin/*" 2>/dev/null | head -1)
 fi
 
 mkdir -p "$OUTPUT_DIR"

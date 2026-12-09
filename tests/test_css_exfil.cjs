@@ -55,7 +55,7 @@ try {
   const lkey = grab(/const CSS_LAYOUT_KEY = .+;/, "CSS_LAYOUT_KEY");
   const lfn = grab(/function scrubLayoutFields\(obj\)\s*\{[\s\S]*?\n\}/, "scrubLayoutFields");
   const ckey = grab(/const CSS_COLOR_OK = .+;/, "CSS_COLOR_OK");
-  const cu = grab(/function cssUrl\(u\)\s*\{[\s\S]*?\n\}/, "cssUrl");
+  const cu = grab(/function deckText\(v\)\s*\{[\s\S]*?\n\}/, "deckText") + "\n" + grab(/function cssUrl\(u\)\s*\{[\s\S]*?\n\}/, "cssUrl");
   const cc = grab(/function cssColor\(c\)\s*\{[\s\S]*?\n\}/, "cssColor");
   // v13.26 (F-1/F-11/F-13 fix): the gradient encoder + the paint-key scrubber
   // (used for CSS_PAINT_KEY-matched sub-object keys via scrubSubObject).
@@ -790,7 +790,7 @@ else bad("scrubSubObject missing scrubber/`_`-drop wiring");
   else bad("storage-load path missing resanitizeLoadedLanes wiring", `only ${occurrences} call site(s)`);
   const IMPORTS2 = path.join(__dirname, "..", "src", "parts", "part-imports.jsx");
   const impsrc2 = fs.readFileSync(IMPORTS2, "utf8");
-  if (/function resanitizeLoadedLanes\(lanes\)/.test(impsrc2) && /item\.slides\.map\(sanitizeSlide\)/.test(impsrc2))
+  if (/function resanitizeLoadedLanes\(lanes\)/.test(impsrc2) && /it\.slides = it\.slides\.map\(sanitizeSlide\)/.test(impsrc2))
     ok("resanitizeLoadedLanes runs every persisted slide through sanitizeSlide");
   else bad("resanitizeLoadedLanes missing/not wired to sanitizeSlide");
 }
@@ -869,6 +869,19 @@ else bad("scrubSubObject missing scrubber/`_`-drop wiring");
           grab(/function sanitizeStyle\(style\)\s*\{[\s\S]*?\n\}/, "sanitizeStyle (branding)"),
           grab(/const MAX_SUBOBJECT_DEPTH = .+;/, "MAX_SUBOBJECT_DEPTH (branding)"),
           grab(/function scrubSubObject\(obj, depth = 0\)\s*\{[\s\S]*?\n\}/, "scrubSubObject (branding)"),
+          // v13.96: the reload path also clamps the numeric sizing fields.
+          grab(/const defaultBranding = \{[\s\S]*?\n\};/, "defaultBranding (branding)"),
+          grab(/function clampBrandingNumber\([\s\S]*?\n\}/, "clampBrandingNumber (branding)"),
+          grab(/const BRANDING_NUMERIC_BOUNDS = \{[\s\S]*?\n\};/, "BRANDING_NUMERIC_BOUNDS (branding)"),
+          // v13.96: the reload path runs the shared branding sanitizer.
+          grab(/const isPlainDeckObject = .+;/, "isPlainDeckObject (branding)"),
+          grab(/function sanitizeString\(val, maxLen = 500\)\s*\{[\s\S]*?\n\}/, "sanitizeString (branding)"),
+          grab(/function sanitizeUrl\(url, allowedProtocols[\s\S]*?\n\}/, "sanitizeUrl (branding)"),
+          grab(/const BRANDING_TEXT_LIMITS = .+;/, "BRANDING_TEXT_LIMITS (branding)"),
+          grab(/const BRANDING_TEXT_MAX = .+;/, "BRANDING_TEXT_MAX (branding)"),
+          grab(/const BRANDING_COLOR_KEYS = .+;/, "BRANDING_COLOR_KEYS (branding)"),
+          grab(/const BRANDING_LOGO_POSITIONS = .+;/, "BRANDING_LOGO_POSITIONS (branding)"),
+          grab(/function sanitizeBranding\(raw, fill\)\s*\{[\s\S]*?\n\}/, "sanitizeBranding (branding)"),
           grab(/function resanitizeLoadedBranding\(branding\)\s*\{[\s\S]*?\n\}/, "resanitizeLoadedBranding"),
           "module.exports = { resanitizeLoadedBranding, cssColor };"].join("\n"),
         ctx6, { filename: "part-imports-slice-branding.js" });
@@ -930,8 +943,9 @@ else bad("scrubSubObject missing scrubber/`_`-drop wiring");
         // would DECLARE a CSS custom property if branding were ever spread into a
         // style object, which is the store half of the indirection class.
         {
-          const keyed = resanitizeLoadedBranding({ enabled: true, "--p": "https:a.invalid/b", _priv: 1, footerText: "Acme" });
-          if (!("--p" in keyed) && !("_priv" in keyed) && keyed.footerText === "Acme" && keyed.enabled === true)
+          // v13.96: the reload path keeps the known branding keys only (allowlist).
+          const keyed = resanitizeLoadedBranding({ enabled: true, "--p": "https:a.invalid/b", _priv: 1, footerLeft: "Acme", other: "x" });
+          if (!("--p" in keyed) && !("_priv" in keyed) && !("other" in keyed) && keyed.footerLeft === "Acme" && keyed.enabled === true)
             ok("resanitizeLoadedBranding drops `--`/`_` key namespaces, keeps real branding fields");
           else bad("branding reload key-namespace drop", JSON.stringify(keyed));
         }

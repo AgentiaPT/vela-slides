@@ -13,9 +13,12 @@ Usage (two-step, bash pipes ccusage output):
 No subprocess calls — all external commands run in bash.
 """
 
-import json, sys, os
+import json, sys, os, tempfile
 
-SNAPSHOT_FILE = "/tmp/claude-1000/ccusage_snapshot.json"
+# Scratch dir shared with run.sh and snapshot.sh. Override with VELA_EVAL_TMP.
+EVAL_TMP = os.environ.get("VELA_EVAL_TMP") or os.path.join(tempfile.gettempdir(), "vela-evals")
+os.makedirs(EVAL_TMP, exist_ok=True)
+SNAPSHOT_FILE = os.path.join(EVAL_TMP, "ccusage_snapshot.json")
 
 def parse_subagent_usage(stdin_data):
     """Extract subagent session totals from ccusage JSON on stdin."""
