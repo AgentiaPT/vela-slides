@@ -9993,6 +9993,7 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [pinned, setPinned] = useState(false);
+  const [gridOff, setGridOff] = useState(false); // Canvas button: show the slide, not the result grid
   const panelRef = useRef(null);
   const searchRef = useRef(null);
   const closeTimer = useRef(null);
@@ -10144,6 +10145,7 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
       ...detourGroups.flatMap((g) => g.slides.map((s) => mk(g, s, true))),
     ];
   }, [q, grouped, detourGroups, lanes]);
+  useEffect(() => { setGridOff(false); }, [q]);
   const gridPickRef = useRef(null);
   gridPickRef.current = (i) => { const f = flat[i]; if (f) handleJump(f.g.id, f.s.slideIdx, f.detour); };
   const gridPick = useCallback((i) => gridPickRef.current(i), []);
@@ -10171,7 +10173,7 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
     <>
       {!open && <div onMouseEnter={() => { setPinned(false); setOpen(true); }} style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: 12, zIndex: 50, cursor: "default" }} />}
 
-      {open && !!q && gridRows.length > 0 && <div data-testid="present-search-grid-host" onMouseEnter={clearClose} onMouseLeave={scheduleClose}
+      {open && !!q && !gridOff && gridRows.length > 0 && <div data-testid="present-search-grid-host" onMouseEnter={clearClose} onMouseLeave={scheduleClose}
         style={{ position: "absolute", left: 280, right: 0, top: 0, bottom: 0, zIndex: 44, display: "flex" }}>
         <SearchGridView grid={gridPayload} lanes={lanes} branding={branding} testid="present-search-grid" />
       </div>}
@@ -10220,6 +10222,8 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
         </div>
         {q && <div data-testid="search-count" style={{ display: "flex", justifyContent: "space-between", padding: "0 14px 6px", fontFamily: FONT.mono, fontSize: 13, color: T.textDim }}>
           <span data-testid="search-count-pos">{flat.length ? nav.sel + 1 : 0} / {flat.length}</span>
+          {gridRows.length > 0 && <button data-testid="present-search-grid-toggle" aria-label={gridOff ? "Show result grid" : "Show canvas"} onMouseDown={(e) => e.preventDefault()} onClick={() => { setGridOff((v) => !v); searchRef.current?.focus(); }}
+            style={{ background: "none", border: `1px solid ${T.border}`, borderRadius: 4, color: T.accent, cursor: "pointer", fontFamily: FONT.mono, fontSize: 13, padding: "0 8px" }}>{gridOff ? "Grid" : "Canvas"}</button>}
           <span data-testid="search-count-total">{flat.length} {flat.length === 1 ? "slide" : "slides"}</span>
         </div>}
 
@@ -23478,6 +23482,11 @@ uiSuite("present-search-nav", [
       if (!cards()[0].querySelector("[data-testid='search-hit']")) throw new Error("no highlighted hit on a card");
       _key("ArrowDown"); await _wait(80);
       if (cards()[1].getAttribute("aria-selected") !== "true") throw new Error("ArrowDown did not select the second card");
+      _click(_$("[data-testid='present-search-grid-toggle']"));
+      await _waitFor(() => !_$("[data-testid='present-search-grid']"), 1500).catch(() => { throw new Error("Canvas button did not hide the grid"); });
+      _click(_$("[data-testid='present-search-grid-toggle']"));
+      await _waitFor(() => _$("[data-testid='present-search-grid']") && cards()[1].getAttribute("aria-selected") === "true", 1500).catch(() => { throw new Error("Grid button did not bring the grid back"); });
+      _psnInput().focus();
       _key("Enter");
       await _waitFor(() => !_$("[data-testid='present-search-grid']"), 1500).catch(() => { throw new Error("grid still shown after Enter"); });
       await _waitFor(() => { const s = _pdSel(); return s && s.itemId === p.s0.itemId && s.slideIdx === p.s0.slideIdx + 1; }, 1500)
