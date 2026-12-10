@@ -164,8 +164,9 @@ const velaClipboardReadSlides = async () => {
   return [];
 };
 
-const VELA_VERSION = "13.97";
+const VELA_VERSION = "13.98";
 const VELA_CHANGELOG = [
+  { v: "13.98", d: ["Editor search: matched slides show as a preview grid in place of the canvas (desktop).", "Enter or a click opens the slide; the Grid / Canvas button switches back."] },
   { v: "13.97", d: "Skill: the description now names the Playwright screenshot runbook for repo checkouts." },
   { v: "13.96", d: ["Security (hardening, low): deck sanitizers now run in linear time on malformed text and no longer stop on unexpected value types.", "Deck import: slide, block, list-item and branding fields are held to their real type, range and count.", "One shared rule for list items, and one for branding on import, reload and edit.", "Deck text filter: no markup opener can stay in the output; a run of '<' directly before a letter is removed whole.", "Branding: a color is checked, never cut; footer text keeps the typed characters.", "Deck validator: a file that cannot be read gives a normal error; the error report is bounded; warnings never change the result.", "Regression tests added."] },
   { v: "13.95", d: ["Security (hardening, low): Deck SVG: attributes are now judged by namespace and local name against an explicit allowlist, so alternative spellings and unknown attributes are dropped.", "Deck SVG: links follow the block-link rule (web and mail links, and links inside the same SVG); other link forms are dropped.", "Deck SVG: an external link opens in a new tab; link navigation attributes from the deck are not kept.", "Deck SVG: size and work limits keep the sanitizer time in proportion to the input; an SVG above the limits is dropped.", "Regression tests added."] },
@@ -14290,10 +14291,14 @@ function ConceptRow({ item, selected, laneId, dispatch, maxTime, globalMaxSlideD
 // rendered only as React text (HighlightText); no deck value reaches a style,
 // URL or attribute. Not rendered in Present: the list panel stays mounted under
 // the Present overlay, and the Present field is found by its placeholder.
-function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, focusReq, focusTick, onCollapse, onOpenResult, children }) {
+function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, focusReq, focusTick, onCollapse, onOpenResult, onGrid, children }) {
   const [query, setQuery] = useState("");
   const q = query.toLowerCase().trim();
   const rows = useMemo(() => searchDeck(lanes, q, { notes: true, sections: true }), [lanes, q]);
+  // Result grid (desktop): App shows it in place of the canvas. A new query shows
+  // it again; opening a result (or the Canvas button) shows the canvas.
+  const [gridOff, setGridOff] = useState(false);
+  useEffect(() => { setGridOff(false); }, [q]);
   const boxRef = useRef(null);
   const inputRef = useRef(null);
   const treeRef = useRef(null);
@@ -14304,12 +14309,19 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
     const r = rows[i];
     if (!r) return;
     opened.current = true;
+    setGridOff(true);
     onOpenResult(r);
   };
   const nav = useSearchNav(rows.length, q, {
     onOpen: open,
     onEscape: () => { if (query) setQuery(""); else inputRef.current?.blur(); },
   });
+  const gridOn = !!onGrid && !!q && !fullscreen && !isMobile && !gridOff && rows.length > 0;
+  const pickRef = useRef(null);
+  pickRef.current = (i) => { nav.setSel(i); open(i); inputRef.current?.focus(); };
+  const pick = useCallback((i) => pickRef.current(i), []);
+  useEffect(() => { if (onGrid) onGrid(gridOn ? { rows, sel: nav.sel, q, pick } : null); }, [gridOn, rows, nav.sel, q]);
+  useEffect(() => () => { if (onGrid) onGrid(null); }, []);
   // App asks for focus (Ctrl+E or "/"): on mount after the list opens, or on a tick.
   useEffect(() => {
     if (!focusReq?.current || !inputRef.current) return;
@@ -14396,6 +14408,8 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
         </div>
         {q && <div data-testid="editor-search-count" style={{ display: "flex", justifyContent: "space-between", padding: "6px 4px 0", fontFamily: FONT.mono, fontSize: 13, color: T.textDim }}>
           <span data-testid="editor-search-count-pos">{rows.length ? nav.sel + 1 : 0} / {rows.length}</span>
+          {!!onGrid && !isMobile && rows.length > 0 && <button data-testid="editor-search-grid-toggle" aria-label={gridOff ? "Show result grid" : "Show canvas"} onMouseDown={(e) => e.preventDefault()} onClick={() => { setGridOff((v) => !v); inputRef.current?.focus(); }}
+            style={{ background: "none", border: `1px solid ${T.border}`, borderRadius: 4, color: T.accent, cursor: "pointer", fontFamily: FONT.mono, fontSize: 13, padding: "0 8px" }}>{gridOff ? "Grid" : "Canvas"}</button>}
           <span data-testid="editor-search-count-total">{rows.length} {rows.length === 1 ? "slide" : "slides"}</span>
         </div>}
       </div>}
@@ -14420,6 +14434,61 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
         {!rows.length && <div data-testid="editor-search-no-matches" style={{ padding: "20px 16px", fontFamily: FONT.body, fontSize: 13, color: T.textDim, textAlign: "center" }}>No matches</div>}
       </div>}
     </>
+  );
+}
+
+// ━━━ Editor search result grid ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// Slide previews of the matched slides, shown by App in place of the canvas
+// while a query is active (desktop). Reuses GalleryThumb (real slide render, not
+// editable). Deck text is rendered only as React text (HighlightText); no deck
+// value reaches a style, URL or attribute. Capped: thumbnails are costly.
+const SEARCH_GRID_PAGE = 12;
+function SearchGridView({ grid, lanes, branding }) {
+  const { rows, sel, q, pick } = grid;
+  const [pages, setPages] = useState(1);
+  useEffect(() => { setPages(1); }, [q]);
+  const slidesOf = useMemo(() => {
+    const m = new Map();
+    for (const l of (Array.isArray(lanes) ? lanes : [])) for (const it of (Array.isArray(l?.items) ? l.items : [])) m.set(it.id, Array.isArray(it?.slides) ? it.slides : []);
+    return m;
+  }, [lanes]);
+  const shown = rows.slice(0, Math.max(pages * SEARCH_GRID_PAGE, sel + 1));
+  const selRef = useRef(null);
+  useEffect(() => { selRef.current?.scrollIntoView?.({ block: "nearest" }); }, [sel, q]);
+  return (
+    <div data-testid="editor-search-grid" role="listbox" aria-label="Search result slides" onMouseDown={(e) => e.preventDefault()}
+      style={{ flex: 1, minWidth: 0, overflowY: "auto", padding: 20, background: T.bg, display: "flex", flexDirection: "column", gap: 14 }}>
+      <div style={{ fontFamily: FONT.mono, fontSize: 14, color: T.textDim }}>
+        {rows.length} {rows.length === 1 ? "slide" : "slides"} · ↑ ↓ move · Enter opens · Esc clears
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(340px, 1fr))", gap: 20 }}>
+        {shown.map((r, i) => {
+          const slides = slidesOf.get(r.sectionId) || [];
+          const slide = slides[r.slideIdx];
+          if (!slide) return null;
+          const selected = i === sel;
+          return (
+            <div key={r.key} ref={selected ? selRef : null} data-testid="editor-search-card" role="option" aria-selected={selected} onClick={() => pick(i)}
+              style={{ borderRadius: 8, overflow: "hidden", cursor: "pointer", background: T.bgCard, border: `1px solid ${T.border}`, outline: selected ? `3px solid ${T.accent}` : "none", outlineOffset: 2 }}>
+              <div style={{ opacity: r.hiddenSlide ? 0.45 : 1 }}><GalleryThumb slide={slide} slideIdx={r.slideIdx} total={slides.length} branding={branding} /></div>
+              <div style={{ padding: "8px 10px", display: "flex", flexDirection: "column", gap: 2 }}>
+                <div style={{ fontFamily: FONT.display, fontSize: 16, color: T.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {r.hiddenSlide ? "Hidden · " : ""}<HighlightText text={r.title} q={q} />
+                </div>
+                <div style={{ fontFamily: FONT.mono, fontSize: 14, color: T.accent, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  <HighlightText text={r.sectionTitle} q={q} /> · {r.slideIdx + 1}
+                </div>
+                {r.snippet && <div style={{ fontFamily: FONT.body, fontSize: 14, color: T.textDim, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {r.kind === "notes" ? "Notes · " : ""}<HighlightText text={r.snippet} q={q} />
+                </div>}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      {shown.length < rows.length && <button data-testid="editor-search-grid-more" onClick={() => setPages((n) => n + 1)}
+        style={{ alignSelf: "center", background: "none", border: `1px solid ${T.border}`, borderRadius: 6, color: T.accent, cursor: "pointer", fontFamily: FONT.body, fontSize: 14, padding: "6px 16px" }}>Show {Math.min(SEARCH_GRID_PAGE, rows.length - shown.length)} more of {rows.length - shown.length}</button>}
+    </div>
   );
 }
 
@@ -23743,6 +23812,38 @@ const _esfOpen = async (q, want) => {
   _key("Enter");
   await _waitFor(() => _pdSame(_pdSel(), want), 1500).catch(() => { throw new Error(`Enter did not open ${q}`); });
 };
+// v13.98 editor search result grid: matched slides as previews in place of the canvas.
+const _esgGrid = () => _$("[data-testid='editor-search-grid']");
+const _esgCards = () => _$$("[data-testid='editor-search-card']");
+uiSuite("editor-search-grid", [
+  { name: "ESG1: a query shows a preview grid with one card per result; no deck value in a style", fn: async () => {
+    try {
+      await _esStart();
+      await _esType("the");
+      await _waitFor(() => _esgGrid(), 1500).catch(() => { throw new Error("no result grid"); });
+      const rows = _esRows().length;
+      if (!rows) throw new Error("no results for the test query");
+      if (_esgCards().length !== Math.min(rows, SEARCH_GRID_PAGE)) throw new Error(`cards ${_esgCards().length} vs rows ${rows}`);
+      if (!_esgCards()[0].querySelector("[data-testid='search-hit']")) throw new Error("no highlighted hit on a card");
+      if (parseFloat(getComputedStyle(_esgCards()[0].querySelector("div:last-child")).fontSize) < 13) throw new Error("card text under 13 px");
+    } finally { await _esEnd(); }
+  }},
+  { name: "ESG2: Enter opens the slide and shows the canvas; the Grid button brings the grid back; Esc clears", fn: async () => {
+    try {
+      await _esStart();
+      await _esType("the");
+      await _waitFor(() => _esgGrid(), 1500).catch(() => { throw new Error("no result grid"); });
+      _key("Enter");
+      await _waitFor(() => !_esgGrid(), 1500).catch(() => { throw new Error("grid still shown after Enter"); });
+      const t = _$("[data-testid='editor-search-grid-toggle']");
+      if (!t) throw new Error("no Grid button");
+      _click(t);
+      await _waitFor(() => _esgGrid(), 1500).catch(() => { throw new Error("Grid button did not show the grid"); });
+      _esPress("Escape");
+      await _waitFor(() => !_esgGrid(), 1500).catch(() => { throw new Error("grid still shown after Escape"); });
+    } finally { await _esEnd(); }
+  }},
+]);
 uiSuite("editor-search-flash", [
   { name: "ESF1: Enter on a block match outlines that block; the outline goes within 2.5 s; no undo step, no deck change", fn: async () => {
     let p = null;
@@ -35077,6 +35178,7 @@ export default function App() {
   // Editor search focus request (Ctrl+E or "/"): EditorSearch reads the ref when
   // it mounts (list opened) or when the tick changes (list already open).
   const searchFocusReq = useRef(false);
+  const [searchGrid, setSearchGrid] = useState(null); // editor search result grid payload (EditorSearch -> App)
   const [searchFocusTick, setSearchFocusTick] = useState(0);
 
   // Auto-switch tabs on select/deselect
@@ -35508,6 +35610,7 @@ export default function App() {
   const maxModuleTime = React.useMemo(() => { let m = 0; for (const l of state.lanes) for (const i of l.items) { const t = i.slides.reduce((a, s) => a + (s.duration || 0), 0); if (t > m) m = t; } return m || 1; }, [state.lanes]);
 
   // ━━━ Mobile helpers ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  const gridOn = !!searchGrid && !isMobile && !state.fullscreen; // editor search result grid replaces the canvas
   const showList = isMobile ? mobileTab === "list" : !(tocCollapsed && selectedConcept);
   const showSlides = !isMobile || mobileTab === "slides";
   const showChat = !isMobile ? state.chatOpen : mobileTab === "chat";
@@ -35737,7 +35840,7 @@ export default function App() {
               </div>
             </div>
           )}
-          {total > 0 && <EditorSearch lanes={state.lanes} selectedId={state.selectedId} slideIndex={state.slideIndex} fullscreen={state.fullscreen} isMobile={isMobile} focusReq={searchFocusReq} focusTick={searchFocusTick} onCollapse={() => setTocCollapsed(true)} onOpenResult={openSearchResult}>
+          {total > 0 && <EditorSearch lanes={state.lanes} selectedId={state.selectedId} slideIndex={state.slideIndex} fullscreen={state.fullscreen} isMobile={isMobile} focusReq={searchFocusReq} focusTick={searchFocusTick} onCollapse={() => setTocCollapsed(true)} onOpenResult={openSearchResult} onGrid={setSearchGrid}>
             <ModuleList lanes={state.lanes} selectedId={state.selectedId} slideIndex={state.slideIndex} selectedSlideIndices={state.selectedSlideIndices} collapsedSections={state.collapsedSections} dispatch={dispatch} maxModuleTime={maxModuleTime} guidelines={state.guidelines} reviewMode={state.reviewMode} deckEpoch={state._deckEpoch} />
           </EditorSearch>}
         </div>}
@@ -35774,7 +35877,8 @@ export default function App() {
         />}
 
         {/* Slides panel */}
-        {showSlides && selectedConcept && <SlidePanel state={state} concept={selectedConcept} slideIndex={state.slideIndex} fullscreen={state.fullscreen} dispatch={dispatch} lanes={state.lanes} branding={state.branding} guidelines={state.guidelines} isMobile={isMobile} fontScale={state.fontScale} actionsRef={slideActionsRef} onRibbonUpdate={forceRibbon} />}
+        {gridOn && <SearchGridView grid={searchGrid} lanes={state.lanes} branding={state.branding} />}
+        {showSlides && selectedConcept && <div style={{ display: gridOn ? "none" : "contents" }}><SlidePanel state={state} concept={selectedConcept} slideIndex={state.slideIndex} fullscreen={state.fullscreen} dispatch={dispatch} lanes={state.lanes} branding={state.branding} guidelines={state.guidelines} isMobile={isMobile} fontScale={state.fontScale} actionsRef={slideActionsRef} onRibbonUpdate={forceRibbon} /></div>}
         {showSlides && !selectedConcept && isMobile && (
           <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 8, padding: 20 }}>
             <span style={{ fontSize: 32, opacity: 0.15 }}>🎬</span>

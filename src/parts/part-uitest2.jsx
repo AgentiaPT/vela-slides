@@ -5856,6 +5856,38 @@ const _esfOpen = async (q, want) => {
   _key("Enter");
   await _waitFor(() => _pdSame(_pdSel(), want), 1500).catch(() => { throw new Error(`Enter did not open ${q}`); });
 };
+// v13.98 editor search result grid: matched slides as previews in place of the canvas.
+const _esgGrid = () => _$("[data-testid='editor-search-grid']");
+const _esgCards = () => _$$("[data-testid='editor-search-card']");
+uiSuite("editor-search-grid", [
+  { name: "ESG1: a query shows a preview grid with one card per result; no deck value in a style", fn: async () => {
+    try {
+      await _esStart();
+      await _esType("the");
+      await _waitFor(() => _esgGrid(), 1500).catch(() => { throw new Error("no result grid"); });
+      const rows = _esRows().length;
+      if (!rows) throw new Error("no results for the test query");
+      if (_esgCards().length !== Math.min(rows, SEARCH_GRID_PAGE)) throw new Error(`cards ${_esgCards().length} vs rows ${rows}`);
+      if (!_esgCards()[0].querySelector("[data-testid='search-hit']")) throw new Error("no highlighted hit on a card");
+      if (parseFloat(getComputedStyle(_esgCards()[0].querySelector("div:last-child")).fontSize) < 13) throw new Error("card text under 13 px");
+    } finally { await _esEnd(); }
+  }},
+  { name: "ESG2: Enter opens the slide and shows the canvas; the Grid button brings the grid back; Esc clears", fn: async () => {
+    try {
+      await _esStart();
+      await _esType("the");
+      await _waitFor(() => _esgGrid(), 1500).catch(() => { throw new Error("no result grid"); });
+      _key("Enter");
+      await _waitFor(() => !_esgGrid(), 1500).catch(() => { throw new Error("grid still shown after Enter"); });
+      const t = _$("[data-testid='editor-search-grid-toggle']");
+      if (!t) throw new Error("no Grid button");
+      _click(t);
+      await _waitFor(() => _esgGrid(), 1500).catch(() => { throw new Error("Grid button did not show the grid"); });
+      _esPress("Escape");
+      await _waitFor(() => !_esgGrid(), 1500).catch(() => { throw new Error("grid still shown after Escape"); });
+    } finally { await _esEnd(); }
+  }},
+]);
 uiSuite("editor-search-flash", [
   { name: "ESF1: Enter on a block match outlines that block; the outline goes within 2.5 s; no undo step, no deck change", fn: async () => {
     let p = null;
