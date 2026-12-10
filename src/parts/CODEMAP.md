@@ -40,7 +40,7 @@ that symbol in the named part for the line. No line numbers here — they rot.
 - Block Helpers: stg COL_TOOLBAR_PAD patchItemAt removeItemAt setItemLink itemLinkOf addItemAt moveItemAt _noPin reorderCtl itemReorder blankItemFor PLACEHOLDER_FIELDS cloneGridCell clonePoint newItemFor
 - Add-Item Affordance — "+ add" button shown only in edit mode: AddItem ItemText IconBubble
 - Link Badge — one placement rule for every link badge (CR17): linkBadgeTextEnd LinkBadge
-- Narrow (portrait) layout: SlideNarrowContext NARROW_SIZE_PX NARROW_SIZE_ORDER NARROW_LIGHT_TYPES NARROW_WIDE_TYPES narrowStr narrowPx narrowTextW narrowPadPx narrowTextLoad narrowTplCols narrowGap narrowGridCols NARROW_TABLE_MAX_COLS narrowTableCols narrowMaxWidth NARROW_VIEWS narrowBlockView ItemHoverContext itemChromeBtn reorderArrowBtn placeItemCluster ItemChrome
+- Narrow (portrait) layout: SlideNarrowContext ThumbNoZoomContext NARROW_SIZE_PX NARROW_SIZE_ORDER NARROW_LIGHT_TYPES NARROW_WIDE_TYPES narrowStr narrowPx narrowTextW narrowPadPx narrowTextLoad narrowTplCols narrowGap narrowGridCols NARROW_TABLE_MAX_COLS narrowTableCols narrowMaxWidth NARROW_VIEWS narrowBlockView ItemHoverContext itemChromeBtn reorderArrowBtn placeItemCluster ItemChrome
 - Icon Row Item (per-item link + delete): IconRowItem
 - Bullet Item (per-item link + delete): BulletItem
 - Grid Cell Block (with per-block link editing): GridCellBlock
@@ -346,7 +346,7 @@ add_lane add_item batch_add_items remove_item remove_lane rename_item rename_lan
 
 - part-imports.jsx: 1270-line unbannered stretch after line 561
 - part-imports.jsx: 386-line unbannered stretch after line 2189
-- part-blocks.jsx: 828-line unbannered stretch after line 1441
+- part-blocks.jsx: 828-line unbannered stretch after line 1450
 - part-canvas.jsx: 688-line unbannered stretch after line 153
 - part-canvas.jsx: 358-line unbannered stretch after line 856
 - part-slides.jsx: 774-line unbannered stretch after line 396
@@ -359,7 +359,7 @@ add_lane add_item batch_add_items remove_item remove_lane rename_item rename_lan
 - part-uitest2.jsx: 858-line unbannered stretch after line 2517
 - part-uitest2.jsx: 376-line unbannered stretch after line 4303
 - part-uitest2.jsx: 1207-line unbannered stretch after line 4679
-- part-uitest2.jsx: 1049-line unbannered stretch after line 7474
+- part-uitest2.jsx: 1049-line unbannered stretch after line 7475
 - part-demo.jsx: 407-line unbannered stretch after line 510
 - part-demo.jsx: 373-line unbannered stretch after line 917
 - part-pdf.jsx: 414-line unbannered stretch after line 582

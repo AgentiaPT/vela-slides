@@ -528,7 +528,7 @@ function EditPlaceholder({ svg }) {
 
 // CR26: inline edit for an SVG <text> label (cycle, funnel, flow loop). SVG text
 // cannot be contentEditable, so a click opens an HTML input in a <foreignObject>
-// over the text. The click stops here, so ZoomWrap does not zoom. Enter or blur
+// over the text. The click stops here (it opens the input). Enter or blur
 // commits through the same onSave -> onChange path as EditableText; Escape
 // cancels. Read-only (present/export) renders the plain <text>.
 function SvgEditText({ text, editable, onSave, suffix, ...textProps }) {
@@ -896,6 +896,8 @@ function LinkBadge({ fallback, style, label, gap = 4, children, ...rest }) {
 // same patch as an edit on a wide canvas.
 // Value: the column width in virtual px (0 = a normal, wide canvas).
 const SlideNarrowContext = React.createContext(0);
+// True inside a thumbnail (gallery tile, search card): no zoom badge there, a click opens the slide.
+const ThumbNoZoomContext = React.createContext(false);
 const NARROW_SIZE_PX = { xs: 13.6, sm: 15.2, md: 16.8, lg: 19.2, xl: 24, "2xl": 32, "3xl": 41.6, "4xl": 51.2 };
 const NARROW_SIZE_ORDER = ["xs", "sm", "md", "lg", "xl", "2xl", "3xl", "4xl"];
 const NARROW_LIGHT_TYPES = new Set(["heading", "text", "badge", "metric", "icon", "spacer", "divider"]);
@@ -1277,6 +1279,8 @@ const VELA_OPEN_CHROME = { modals: new Set(), zooms: new Set(), panels: new Set(
 function ZoomWrap({ children, enabled, link, fill }) {
   const [zoomed, setZoomed] = useState(false);
   const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const noZoom = React.useContext(ThumbNoZoomContext);
   const sourceRef = useRef(null);
 
   // The overlay is plain DOM on <body> (or on the fullscreen element, the only
@@ -1384,14 +1388,19 @@ function ZoomWrap({ children, enabled, link, fill }) {
   // clicks only while visible/hovered, so the invisible badge steals none.
   const hasLink = !!link;
   const triggerZoom = (e) => { e.stopPropagation(); setZoomed(true); };
+  // Shown on hover or keyboard focus, and always on a device without hover (touch).
+  const touch = typeof window !== "undefined" && !!window.matchMedia && window.matchMedia("(hover: none)").matches;
+  const shown = hovered || focused || touch;
 
   return <>
     <div ref={sourceRef} data-vela-zoomable="" style={{ position: "relative", cursor: hasLink ? "pointer" : undefined, ...(fill ? { display: "flex", flexDirection: "column", flex: 1, minHeight: 0, minWidth: 0, width: "100%" } : {}) }}
       onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}>
       {children}
-      <div data-zoom-badge="" onClick={triggerZoom} style={{ position: "absolute", top: 4, right: 4, padding: "2px 6px", borderRadius: 4, background: "rgba(15,23,42,0.7)", color: "#e2e8f0", fontSize: 10, fontFamily: "monospace", opacity: hovered ? 0.8 : 0, transition: "opacity 0.2s", pointerEvents: hovered ? "auto" : "none", cursor: "zoom-in", display: "flex", alignItems: "center", gap: 3 }}>
+      {!noZoom && <div data-zoom-badge="" role="button" tabIndex={0} aria-label="Zoom" onClick={triggerZoom} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); triggerZoom(e); } }}
+        style={{ position: "absolute", bottom: 4, right: 4, padding: "2px 6px", borderRadius: 4, background: "rgba(15,23,42,0.7)", color: "#e2e8f0", fontSize: 10, fontFamily: "monospace", opacity: shown ? 0.8 : 0, transition: "opacity 0.2s", pointerEvents: shown ? "auto" : "none", cursor: "zoom-in", display: "flex", alignItems: "center", gap: 3 }}>
         {getIcon("Maximize2", { size: 10, color: "#e2e8f0" })} zoom
-      </div>
+      </div>}
     </div>
   </>;
 }
