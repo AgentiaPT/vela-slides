@@ -5963,6 +5963,20 @@ uiSuite("editor-search-grid", [
       await _waitFor(() => !_esgGrid(), 1500).catch(() => { throw new Error("grid still shown after a card click"); });
     } finally { await _esEnd(); }
   }},
+  { name: "ESG6: arrowing past the first page adds a card; arrowing back up keeps it", fn: async () => {
+    try {
+      await _esStart();
+      await _esType("e");
+      await _waitFor(() => _esgGrid(), 1500).catch(() => { throw new Error("no result grid"); });
+      const total = _esRows().length;
+      if (total <= SEARCH_GRID_PAGE) return; // the demo deck gives fewer results: nothing to page
+      for (let i = 0; i < SEARCH_GRID_PAGE; i++) { _key("ArrowDown"); await _wait(40); }
+      const n = _esgCards().length;
+      if (n <= SEARCH_GRID_PAGE) throw new Error("no card added past the first page");
+      _key("ArrowUp"); await _wait(80);
+      if (_esgCards().length !== n) throw new Error("cards dropped after ArrowUp");
+    } finally { await _esEnd(); }
+  }},
   { name: "ESG3: slide keys do not act on the hidden canvas while the grid shows", fn: async () => {
     const mark = _esPast();
     try {

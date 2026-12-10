@@ -977,7 +977,11 @@ function SearchGridView({ grid, lanes, branding, testid = "editor-search-grid" }
     for (const l of (Array.isArray(lanes) ? lanes : [])) for (const it of (Array.isArray(l?.items) ? l.items : [])) m.set(it.id, Array.isArray(it?.slides) ? it.slides : []);
     return m;
   }, [lanes]);
-  const shown = rows.slice(0, Math.max(pages * SEARCH_GRID_PAGE, sel + 1));
+  // Cards stay once shown: arrowing back up does not drop them (the list would shrink and jump).
+  const reach = useRef({ q, max: 0 });
+  if (reach.current.q !== q) reach.current = { q, max: 0 };
+  reach.current.max = Math.max(reach.current.max, sel);
+  const shown = rows.slice(0, Math.max(pages * SEARCH_GRID_PAGE, reach.current.max + 1));
   const selRef = useRef(null);
   useEffect(() => { selRef.current?.scrollIntoView?.({ block: "nearest" }); }, [sel, q]);
   return (
