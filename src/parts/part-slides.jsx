@@ -869,7 +869,7 @@ function detourReturnTitle(lanes, ret) {
   return f.raw < 0 ? f.item.title : `${f.item.title} · ${detourReturnName(lanes, ret)}`;
 }
 
-function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dispatch, onDetour, branding }) {
+function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dispatch, onDetour, branding, gridKeyRef }) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [pinned, setPinned] = useState(false);
@@ -1026,6 +1026,17 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
     ];
   }, [q, grouped, detourGroups, lanes]);
   useEffect(() => { setGridOff(false); }, [q]);
+  const gridVisible = open && !!q && !gridOff && gridRows.length > 0;
+  // While the grid hides the slide, SlidePanel sends every key but Esc here (it focuses the field),
+  // so no slide key acts on the slide behind the grid.
+  useEffect(() => {
+    if (!gridKeyRef) return;
+    gridKeyRef.current = gridVisible ? () => searchRef.current?.focus() : null;
+    return () => { gridKeyRef.current = null; };
+  }, [gridVisible]);
+  // The grid can unmount under the mouse (Esc clears the query): then no mouseleave fires, so close as a leave does.
+  const hoverGridRef = useRef(false);
+  useEffect(() => { if (!gridVisible && hoverGridRef.current) { hoverGridRef.current = false; scheduleClose(); } }, [gridVisible]);
   const gridPickRef = useRef(null);
   gridPickRef.current = (i) => { const f = flat[i]; if (f) handleJump(f.g.id, f.s.slideIdx, f.detour); };
   const gridPick = useCallback((i) => gridPickRef.current(i), []);
@@ -1053,7 +1064,7 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
     <>
       {!open && <div onMouseEnter={() => { setPinned(false); setOpen(true); }} style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: 12, zIndex: 50, cursor: "default" }} />}
 
-      {open && !!q && !gridOff && gridRows.length > 0 && <div data-testid="present-search-grid-host" onMouseEnter={clearClose} onMouseLeave={scheduleClose}
+      {gridVisible && <div data-testid="present-search-grid-host" onMouseEnter={() => { hoverGridRef.current = true; clearClose(); }} onMouseLeave={() => { hoverGridRef.current = false; scheduleClose(); }}
         style={{ position: "absolute", left: 280, right: 0, top: 0, bottom: 0, zIndex: 44, display: "flex" }}>
         <SearchGridView grid={gridPayload} lanes={lanes} branding={branding} testid="present-search-grid" />
       </div>}

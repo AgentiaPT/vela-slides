@@ -5505,6 +5505,22 @@ uiSuite("present-search-nav", [
         .catch(() => { throw new Error("Enter did not open the selected card"); });
     } finally { await _exitFullscreen(); if (p) await _mrdUndoTo(p.past); }
   }},
+  { name: "PSN1K: slide keys do not act on the slide behind the Present grid", fn: async () => {
+    let p = null;
+    try {
+      p = await _psnPrepare();
+      await _pdEnterPresent();
+      await _psnOpen("zqxnav");
+      await _waitFor(() => _$("[data-testid='present-search-grid']"), 1500).catch(() => { throw new Error("no Present grid"); });
+      const s0 = _pdSel(), past0 = _hooks().getHistoryCounts().past;
+      _psnInput().blur();
+      _esPress("ArrowRight"); _esPress("Delete");
+      await _wait(250);
+      if (!_pdSame(_pdSel(), s0)) throw new Error("a slide key moved the hidden slide");
+      if (_hooks().getHistoryCounts().past !== past0) throw new Error("a slide key made an undo step");
+      if (document.activeElement !== _psnInput()) throw new Error("focus did not return to the search field");
+    } finally { await _exitFullscreen(); if (p) await _mrdUndoTo(p.past); }
+  }},
   { name: "PSN2: no matches; Enter does nothing; Esc clears, then closes; Present stays", fn: async () => {
     try {
       await _pdEnterPresent();

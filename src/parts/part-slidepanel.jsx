@@ -190,6 +190,7 @@ function AiEditBox({ testid, boxRef, prompt, image, running, onPrompt, onImage, 
 function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, branding, guidelines, isMobile, fontScale, actionsRef, onRibbonUpdate, canvasHidden }) {
   // The editor search result grid hides this panel (it stays mounted). A hidden canvas must not take slide keys.
   const canvasHiddenRef = useRef(false);
+  const presentGridKeyRef = useRef(null); // set by PresenterTOC while its result grid hides the slide
   canvasHiddenRef.current = !!canvasHidden;
   const deckEpochRef = useRef(state._deckEpoch);
   deckEpochRef.current = state._deckEpoch;
@@ -1167,6 +1168,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
   }, [enqueueImage, finishImageBatch, showNavToast]);
   useEffect(() => {
     const handler = (e) => {
+      if (presentGridKeyRef.current && e.key !== "Escape") { presentGridKeyRef.current(); return; }
       if (canvasHiddenRef.current && e.key !== "f" && e.key !== "F5") return; // Present keys stay, as the Present button does
       if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.isContentEditable) return;
       // An open zoom owns Esc and the step keys, also when focus is not on its
@@ -1982,7 +1984,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
             {p && <><span style={{ color: "#94a3b8" }}>{" · "}</span><span data-testid="present-clock-left" style={{ color: SESSION_PACE_COLORS[tk] }}>{rest}</span></>}
           </div>;
         })()}
-        {!isMobile && <PresenterTOC slides={presSlides} slideIndex={slideIndex} onJump={(i) => dispatch({ type: "SET_SLIDE_INDEX", index: i })} lanes={lanes} currentConceptId={concept.id} dispatch={dispatch} branding={branding} onDetour={onDetour} />}
+        {!isMobile && <PresenterTOC slides={presSlides} slideIndex={slideIndex} onJump={(i) => dispatch({ type: "SET_SLIDE_INDEX", index: i })} lanes={lanes} currentConceptId={concept.id} dispatch={dispatch} branding={branding} gridKeyRef={presentGridKeyRef} onDetour={onDetour} />}
                 {fontScale !== 1 && <div style={{ position: "absolute", top: 12, right: 16, fontFamily: FONT.mono, fontSize: 13, fontWeight: 700, color: T.accent, background: T.bgPanel + "e0", padding: "3px 10px", borderRadius: 4, border: `1px solid ${T.accent}40`, zIndex: 20, letterSpacing: "0.05em", pointerEvents: "none" }}>FONT {Math.round(fontScale * 100)}%</div>}
         {improving && <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, padding: "10px 20px", background: "rgba(0,0,0,0.82)", backdropFilter: "blur(6px)", display: "flex", alignItems: "center", gap: 12, zIndex: 20 }}>
           <div style={{ fontSize: 18, animation: "spin 1.5s linear infinite", display: "inline-block" }}>✨</div>

@@ -9989,7 +9989,7 @@ function detourReturnTitle(lanes, ret) {
   return f.raw < 0 ? f.item.title : `${f.item.title} · ${detourReturnName(lanes, ret)}`;
 }
 
-function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dispatch, onDetour, branding }) {
+function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dispatch, onDetour, branding, gridKeyRef }) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [pinned, setPinned] = useState(false);
@@ -10146,6 +10146,17 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
     ];
   }, [q, grouped, detourGroups, lanes]);
   useEffect(() => { setGridOff(false); }, [q]);
+  const gridVisible = open && !!q && !gridOff && gridRows.length > 0;
+  // While the grid hides the slide, SlidePanel sends every key but Esc here (it focuses the field),
+  // so no slide key acts on the slide behind the grid.
+  useEffect(() => {
+    if (!gridKeyRef) return;
+    gridKeyRef.current = gridVisible ? () => searchRef.current?.focus() : null;
+    return () => { gridKeyRef.current = null; };
+  }, [gridVisible]);
+  // The grid can unmount under the mouse (Esc clears the query): then no mouseleave fires, so close as a leave does.
+  const hoverGridRef = useRef(false);
+  useEffect(() => { if (!gridVisible && hoverGridRef.current) { hoverGridRef.current = false; scheduleClose(); } }, [gridVisible]);
   const gridPickRef = useRef(null);
   gridPickRef.current = (i) => { const f = flat[i]; if (f) handleJump(f.g.id, f.s.slideIdx, f.detour); };
   const gridPick = useCallback((i) => gridPickRef.current(i), []);
@@ -10173,7 +10184,7 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
     <>
       {!open && <div onMouseEnter={() => { setPinned(false); setOpen(true); }} style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: 12, zIndex: 50, cursor: "default" }} />}
 
-      {open && !!q && !gridOff && gridRows.length > 0 && <div data-testid="present-search-grid-host" onMouseEnter={clearClose} onMouseLeave={scheduleClose}
+      {gridVisible && <div data-testid="present-search-grid-host" onMouseEnter={() => { hoverGridRef.current = true; clearClose(); }} onMouseLeave={() => { hoverGridRef.current = false; scheduleClose(); }}
         style={{ position: "absolute", left: 280, right: 0, top: 0, bottom: 0, zIndex: 44, display: "flex" }}>
         <SearchGridView grid={gridPayload} lanes={lanes} branding={branding} testid="present-search-grid" />
       </div>}
@@ -11348,6 +11359,7 @@ function AiEditBox({ testid, boxRef, prompt, image, running, onPrompt, onImage, 
 function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, branding, guidelines, isMobile, fontScale, actionsRef, onRibbonUpdate, canvasHidden }) {
   // The editor search result grid hides this panel (it stays mounted). A hidden canvas must not take slide keys.
   const canvasHiddenRef = useRef(false);
+  const presentGridKeyRef = useRef(null); // set by PresenterTOC while its result grid hides the slide
   canvasHiddenRef.current = !!canvasHidden;
   const deckEpochRef = useRef(state._deckEpoch);
   deckEpochRef.current = state._deckEpoch;
@@ -12325,6 +12337,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
   }, [enqueueImage, finishImageBatch, showNavToast]);
   useEffect(() => {
     const handler = (e) => {
+      if (presentGridKeyRef.current && e.key !== "Escape") { presentGridKeyRef.current(); return; }
       if (canvasHiddenRef.current && e.key !== "f" && e.key !== "F5") return; // Present keys stay, as the Present button does
       if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.isContentEditable) return;
       // An open zoom owns Esc and the step keys, also when focus is not on its
@@ -13140,7 +13153,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
             {p && <><span style={{ color: "#94a3b8" }}>{" · "}</span><span data-testid="present-clock-left" style={{ color: SESSION_PACE_COLORS[tk] }}>{rest}</span></>}
           </div>;
         })()}
-        {!isMobile && <PresenterTOC slides={presSlides} slideIndex={slideIndex} onJump={(i) => dispatch({ type: "SET_SLIDE_INDEX", index: i })} lanes={lanes} currentConceptId={concept.id} dispatch={dispatch} branding={branding} onDetour={onDetour} />}
+        {!isMobile && <PresenterTOC slides={presSlides} slideIndex={slideIndex} onJump={(i) => dispatch({ type: "SET_SLIDE_INDEX", index: i })} lanes={lanes} currentConceptId={concept.id} dispatch={dispatch} branding={branding} gridKeyRef={presentGridKeyRef} onDetour={onDetour} />}
                 {fontScale !== 1 && <div style={{ position: "absolute", top: 12, right: 16, fontFamily: FONT.mono, fontSize: 13, fontWeight: 700, color: T.accent, background: T.bgPanel + "e0", padding: "3px 10px", borderRadius: 4, border: `1px solid ${T.accent}40`, zIndex: 20, letterSpacing: "0.05em", pointerEvents: "none" }}>FONT {Math.round(fontScale * 100)}%</div>}
         {improving && <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, padding: "10px 20px", background: "rgba(0,0,0,0.82)", backdropFilter: "blur(6px)", display: "flex", alignItems: "center", gap: 12, zIndex: 20 }}>
           <div style={{ fontSize: 18, animation: "spin 1.5s linear infinite", display: "inline-block" }}>✨</div>
@@ -23491,6 +23504,22 @@ uiSuite("present-search-nav", [
       await _waitFor(() => !_$("[data-testid='present-search-grid']"), 1500).catch(() => { throw new Error("grid still shown after Enter"); });
       await _waitFor(() => { const s = _pdSel(); return s && s.itemId === p.s0.itemId && s.slideIdx === p.s0.slideIdx + 1; }, 1500)
         .catch(() => { throw new Error("Enter did not open the selected card"); });
+    } finally { await _exitFullscreen(); if (p) await _mrdUndoTo(p.past); }
+  }},
+  { name: "PSN1K: slide keys do not act on the slide behind the Present grid", fn: async () => {
+    let p = null;
+    try {
+      p = await _psnPrepare();
+      await _pdEnterPresent();
+      await _psnOpen("zqxnav");
+      await _waitFor(() => _$("[data-testid='present-search-grid']"), 1500).catch(() => { throw new Error("no Present grid"); });
+      const s0 = _pdSel(), past0 = _hooks().getHistoryCounts().past;
+      _psnInput().blur();
+      _esPress("ArrowRight"); _esPress("Delete");
+      await _wait(250);
+      if (!_pdSame(_pdSel(), s0)) throw new Error("a slide key moved the hidden slide");
+      if (_hooks().getHistoryCounts().past !== past0) throw new Error("a slide key made an undo step");
+      if (document.activeElement !== _psnInput()) throw new Error("focus did not return to the search field");
     } finally { await _exitFullscreen(); if (p) await _mrdUndoTo(p.past); }
   }},
   { name: "PSN2: no matches; Enter does nothing; Esc clears, then closes; Present stays", fn: async () => {
