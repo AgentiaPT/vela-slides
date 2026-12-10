@@ -166,7 +166,7 @@ const velaClipboardReadSlides = async () => {
 
 const VELA_VERSION = "13.98";
 const VELA_CHANGELOG = [
-  { v: "13.98", d: ["Editor search: matched slides show as a preview grid in place of the canvas (desktop).", "Enter or a click opens the slide; the Grid / Canvas button switches back.", "Present search shows the same preview grid."] },
+  { v: "13.98", d: ["Editor search: matched slides show as a preview grid in place of the canvas (desktop).", "Enter or a click opens the slide; the Grid / Canvas button switches back.", "Present search shows the same preview grid.", "Images and SVGs: a click no longer opens the zoom (it reaches the slide); use the zoom badge."] },
   { v: "13.97", d: "Skill: the description now names the Playwright screenshot runbook for repo checkouts." },
   { v: "13.96", d: ["Security (hardening, low): deck sanitizers now run in linear time on malformed text and no longer stop on unexpected value types.", "Deck import: slide, block, list-item and branding fields are held to their real type, range and count.", "One shared rule for list items, and one for branding on import, reload and edit.", "Deck text filter: no markup opener can stay in the output; a run of '<' directly before a letter is removed whole.", "Branding: a color is checked, never cut; footer text keeps the typed characters.", "Deck validator: a file that cannot be read gives a normal error; the error report is bounded; warnings never change the result.", "Regression tests added."] },
   { v: "13.95", d: ["Security (hardening, low): Deck SVG: attributes are now judged by namespace and local name against an explicit allowlist, so alternative spellings and unknown attributes are dropped.", "Deck SVG: links follow the block-link rule (web and mail links, and links inside the same SVG); other link forms are dropped.", "Deck SVG: an external link opens in a new tab; link navigation attributes from the deck are not kept.", "Deck SVG: size and work limits keep the sanitizer time in proportion to the input; an SVG above the limits is dropped.", "Regression tests added."] },
@@ -5157,17 +5157,18 @@ function ZoomWrap({ children, enabled, link, fill }) {
 
   // When the block carries a link, the link takes precedence: a plain click
   // bubbles to the wrapper's openExternalLink handler instead of zooming. Zoom
-  // stays reachable via the explicit badge (clickable only while visible/hovered
-  // so the invisible badge never steals clicks aimed at the link).
+  // stays reachable via the explicit badge. Without a link a plain click does not
+  // zoom either: zoom opens only from the badge, so a click on a block still
+  // reaches the slide (opens it in a gallery or result grid). The badge takes
+  // clicks only while visible/hovered, so the invisible badge steals none.
   const hasLink = !!link;
   const triggerZoom = (e) => { e.stopPropagation(); setZoomed(true); };
 
   return <>
-    <div ref={sourceRef} data-vela-zoomable="" style={{ position: "relative", cursor: hasLink ? "pointer" : "zoom-in", ...(fill ? { display: "flex", flexDirection: "column", flex: 1, minHeight: 0, minWidth: 0, width: "100%" } : {}) }}
-      onClick={hasLink ? undefined : triggerZoom}
+    <div ref={sourceRef} data-vela-zoomable="" style={{ position: "relative", cursor: hasLink ? "pointer" : undefined, ...(fill ? { display: "flex", flexDirection: "column", flex: 1, minHeight: 0, minWidth: 0, width: "100%" } : {}) }}
       onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}>
       {children}
-      <div data-zoom-badge="" onClick={hasLink ? triggerZoom : undefined} style={{ position: "absolute", top: 4, right: 4, padding: "2px 6px", borderRadius: 4, background: "rgba(15,23,42,0.7)", color: "#e2e8f0", fontSize: 10, fontFamily: "monospace", opacity: hovered ? 0.8 : 0, transition: "opacity 0.2s", pointerEvents: (hasLink && hovered) ? "auto" : "none", cursor: "zoom-in", display: "flex", alignItems: "center", gap: 3 }}>
+      <div data-zoom-badge="" onClick={triggerZoom} style={{ position: "absolute", top: 4, right: 4, padding: "2px 6px", borderRadius: 4, background: "rgba(15,23,42,0.7)", color: "#e2e8f0", fontSize: 10, fontFamily: "monospace", opacity: hovered ? 0.8 : 0, transition: "opacity 0.2s", pointerEvents: hovered ? "auto" : "none", cursor: "zoom-in", display: "flex", alignItems: "center", gap: 3 }}>
         {getIcon("Maximize2", { size: 10, color: "#e2e8f0" })} zoom
       </div>
     </div>
@@ -18819,11 +18820,14 @@ uiSuite("Present Esc closes image zoom only", [
     document.activeElement?.blur(); await _wait(100);
     _key("f");
     await _waitFor(() => !_$("header"), 2000);
-    const zoomable = () => _$$("div").find((d) => d.style.cursor === "zoom-in" && d.getBoundingClientRect().width > 0);
+    const zoomable = () => _$$("[data-vela-zoomable]").find((d) => d.getBoundingClientRect().width > 0 && !d.closest("[data-vela-zoom]"));
+    const openZoom = (z) => _click(z.querySelector("[data-zoom-badge]"));
     for (let i = 0; i < 30 && !zoomable(); i++) { _key("ArrowRight"); await _wait(250); }
     const src = zoomable();
     if (!src) throw new Error("no zoomable block found in the demo deck");
-    _click(src);
+    _click(src); await _wait(250);
+    if (_$("[data-vela-zoom]")) throw new Error("a plain click on the block opened the zoom");
+    openZoom(src);
     const zoomed = () => document.body.textContent.includes("ESC or click to close");
     await _waitFor(zoomed, 2000);
     // The overlay must fill the window, not the scaled slide canvas.
@@ -18840,14 +18844,14 @@ uiSuite("Present Esc closes image zoom only", [
     if (_slidePos() !== before) throw new Error("ArrowRight in zoom changed the slide");
     if (isLast && zoomed()) throw new Error("ArrowRight in zoom on the last zoomable block did not close the zoom");
     if (!isLast && !zoomed()) throw new Error("ArrowRight in zoom did not step to the next zoomable block");
-    if (!zoomed()) { _click(src); await _waitFor(zoomed, 2000); }
+    if (!zoomed()) { openZoom(src); await _waitFor(zoomed, 2000); }
     _key("Escape");
     await _waitFor(() => !zoomed(), 2000);
     await _wait(200);
     if (_$("header")) throw new Error("Esc on the zoom overlay also exited Present mode");
     // Browser-fullscreen path: the browser eats Esc and only fires fullscreenchange.
     const fsExit = () => document.dispatchEvent(new Event("fullscreenchange"));
-    _click(zoomable());
+    openZoom(zoomable());
     await _waitFor(zoomed, 2000);
     fsExit();
     await _waitFor(() => !zoomed(), 2000).catch(() => { throw new Error("browser fullscreen exit did not close the zoom"); });
@@ -21996,7 +22000,7 @@ uiSuite("hunt1-fix-editor", [
       await _mrdFrame();
       for (const mode of ["editor", "present"]) {
         if (mode === "present") { document.activeElement?.blur?.(); _key("f"); await _waitFor(() => !_$("header"), 2000); }
-        const open = async () => { _click(await _waitFor(() => _hfeZoomables()[0], 2000)); await _waitFor(_hfeZoomed, 2000); document.activeElement?.blur?.(); await _mrdFrame(); };
+        const open = async () => { _click((await _waitFor(() => _hfeZoomables()[0], 2000)).querySelector("[data-zoom-badge]")); await _waitFor(_hfeZoomed, 2000); document.activeElement?.blur?.(); await _mrdFrame(); };
         await open();
         const pos = _slidePos();
         _key("ArrowRight"); await _wait(250);
@@ -22428,8 +22432,8 @@ uiSuite("wp5-story-off-unchanged", [
       await _wp5Step("ArrowRight", () => _wp5Key() !== here, "next slide");
       if (_wp5Layer()) throw new Error("story layer on a story-off slide");
       await _wp5Step("ArrowLeft", () => _wp5Key() === here, "back to the slide");
-      _click(_$$("[data-testid='image-grid-cell'] img")[0]);
-      await _waitFor(() => _$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("tile click did not open the gallery zoom"); });
+      _click(_$$("[data-testid='image-grid-cell']")[0].querySelector("[data-zoom-badge]"));
+      await _waitFor(() => _$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("the zoom badge on a tile did not open the gallery zoom"); });
       if (_$("[data-story-rail]") || _wp5Layer()) throw new Error("story rail shows on a story-off slide");
       _click(_$("[data-vela-zoom]"));
       await _waitFor(() => !_$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("gallery zoom did not close"); });

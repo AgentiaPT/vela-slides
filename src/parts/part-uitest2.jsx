@@ -816,11 +816,14 @@ uiSuite("Present Esc closes image zoom only", [
     document.activeElement?.blur(); await _wait(100);
     _key("f");
     await _waitFor(() => !_$("header"), 2000);
-    const zoomable = () => _$$("div").find((d) => d.style.cursor === "zoom-in" && d.getBoundingClientRect().width > 0);
+    const zoomable = () => _$$("[data-vela-zoomable]").find((d) => d.getBoundingClientRect().width > 0 && !d.closest("[data-vela-zoom]"));
+    const openZoom = (z) => _click(z.querySelector("[data-zoom-badge]"));
     for (let i = 0; i < 30 && !zoomable(); i++) { _key("ArrowRight"); await _wait(250); }
     const src = zoomable();
     if (!src) throw new Error("no zoomable block found in the demo deck");
-    _click(src);
+    _click(src); await _wait(250);
+    if (_$("[data-vela-zoom]")) throw new Error("a plain click on the block opened the zoom");
+    openZoom(src);
     const zoomed = () => document.body.textContent.includes("ESC or click to close");
     await _waitFor(zoomed, 2000);
     // The overlay must fill the window, not the scaled slide canvas.
@@ -837,14 +840,14 @@ uiSuite("Present Esc closes image zoom only", [
     if (_slidePos() !== before) throw new Error("ArrowRight in zoom changed the slide");
     if (isLast && zoomed()) throw new Error("ArrowRight in zoom on the last zoomable block did not close the zoom");
     if (!isLast && !zoomed()) throw new Error("ArrowRight in zoom did not step to the next zoomable block");
-    if (!zoomed()) { _click(src); await _waitFor(zoomed, 2000); }
+    if (!zoomed()) { openZoom(src); await _waitFor(zoomed, 2000); }
     _key("Escape");
     await _waitFor(() => !zoomed(), 2000);
     await _wait(200);
     if (_$("header")) throw new Error("Esc on the zoom overlay also exited Present mode");
     // Browser-fullscreen path: the browser eats Esc and only fires fullscreenchange.
     const fsExit = () => document.dispatchEvent(new Event("fullscreenchange"));
-    _click(zoomable());
+    openZoom(zoomable());
     await _waitFor(zoomed, 2000);
     fsExit();
     await _waitFor(() => !zoomed(), 2000).catch(() => { throw new Error("browser fullscreen exit did not close the zoom"); });
@@ -3993,7 +3996,7 @@ uiSuite("hunt1-fix-editor", [
       await _mrdFrame();
       for (const mode of ["editor", "present"]) {
         if (mode === "present") { document.activeElement?.blur?.(); _key("f"); await _waitFor(() => !_$("header"), 2000); }
-        const open = async () => { _click(await _waitFor(() => _hfeZoomables()[0], 2000)); await _waitFor(_hfeZoomed, 2000); document.activeElement?.blur?.(); await _mrdFrame(); };
+        const open = async () => { _click((await _waitFor(() => _hfeZoomables()[0], 2000)).querySelector("[data-zoom-badge]")); await _waitFor(_hfeZoomed, 2000); document.activeElement?.blur?.(); await _mrdFrame(); };
         await open();
         const pos = _slidePos();
         _key("ArrowRight"); await _wait(250);
@@ -4425,8 +4428,8 @@ uiSuite("wp5-story-off-unchanged", [
       await _wp5Step("ArrowRight", () => _wp5Key() !== here, "next slide");
       if (_wp5Layer()) throw new Error("story layer on a story-off slide");
       await _wp5Step("ArrowLeft", () => _wp5Key() === here, "back to the slide");
-      _click(_$$("[data-testid='image-grid-cell'] img")[0]);
-      await _waitFor(() => _$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("tile click did not open the gallery zoom"); });
+      _click(_$$("[data-testid='image-grid-cell']")[0].querySelector("[data-zoom-badge]"));
+      await _waitFor(() => _$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("the zoom badge on a tile did not open the gallery zoom"); });
       if (_$("[data-story-rail]") || _wp5Layer()) throw new Error("story rail shows on a story-off slide");
       _click(_$("[data-vela-zoom]"));
       await _waitFor(() => !_$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("gallery zoom did not close"); });
