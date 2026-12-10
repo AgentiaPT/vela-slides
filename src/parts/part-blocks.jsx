@@ -1290,13 +1290,31 @@ function ZoomWrap({ children, enabled, link, fill }) {
     const overlay = document.createElement("div");
     overlay.setAttribute("data-vela-zoom", "");
     overlay.tabIndex = 0;
-    overlay.style.cssText = "position:fixed;inset:0;z-index:999999;background:#060a14;cursor:zoom-out;outline:none";
+    const cs = getComputedStyle(el);
+    // The overlay background follows the slide: the clone keeps the slide's text and
+    // theme colors, which are unreadable on a fixed dark overlay when the slide is light.
+    // Only browser-computed color strings are used (never a raw deck value).
+    const isClear = (c) => !c || c === "transparent" || /^rgba\(.*,\s*0\)$/.test(c);
+    let overlayBg = "";
+    const slideRoot = el.closest("[data-vela-slide-content]");
+    for (let n = el; n && !overlayBg; n = n.parentElement) {
+      const c = getComputedStyle(n).backgroundColor;
+      if (!isClear(c)) overlayBg = c;
+      if (n === slideRoot) break;
+    }
+    if (!overlayBg) { // no flat slide color (gradient or image): pick by the text color's lightness
+      const m = (cs.color || "").match(/\d+(\.\d+)?/g) || [];
+      const lum = m.length >= 3 ? (0.299 * m[0] + 0.587 * m[1] + 0.114 * m[2]) : 255;
+      overlayBg = lum < 128 ? "#f8fafc" : "#060a14";
+    }
+    overlay.style.cssText = "position:fixed;inset:0;z-index:999999;cursor:zoom-out;outline:none";
+    overlay.style.background = overlayBg;
     const hint = document.createElement("div");
     hint.textContent = "ESC or click to close";
-    hint.style.cssText = "position:absolute;top:12px;right:16px;color:#64748b;font-size:11px;font-family:monospace;z-index:10";
+    hint.style.cssText = "position:absolute;top:12px;right:16px;font-size:11px;font-family:monospace;z-index:10;opacity:0.6";
+    hint.style.color = cs.color;
     const container = document.createElement("div");
     // Keep the inherited text color and font, which the clone loses outside the slide.
-    const cs = getComputedStyle(el);
     container.style.cssText = "position:absolute;top:40px;left:40px;right:40px;bottom:40px;cursor:default";
     container.style.color = cs.color;
     container.style.fontFamily = cs.fontFamily;

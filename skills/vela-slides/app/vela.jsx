@@ -166,7 +166,7 @@ const velaClipboardReadSlides = async () => {
 
 const VELA_VERSION = "13.98";
 const VELA_CHANGELOG = [
-  { v: "13.98", d: ["Editor search: matched slides show as a preview grid in place of the canvas (desktop).", "Enter or a click opens the slide; the Grid / Canvas button switches back.", "Present search shows the same preview grid.", "Images and SVGs: a click no longer opens the zoom (it reaches the slide); use the zoom badge."] },
+  { v: "13.98", d: ["Editor search: matched slides show as a preview grid in place of the canvas (desktop).", "Enter or a click opens the slide; the Grid / Canvas button switches back.", "Present search shows the same preview grid.", "Images and SVGs: a click no longer opens the zoom (it reaches the slide); use the zoom badge.", "Zoom: the overlay now takes the slide background, so SVG text on a light slide stays readable."] },
   { v: "13.97", d: "Skill: the description now names the Playwright screenshot runbook for repo checkouts." },
   { v: "13.96", d: ["Security (hardening, low): deck sanitizers now run in linear time on malformed text and no longer stop on unexpected value types.", "Deck import: slide, block, list-item and branding fields are held to their real type, range and count.", "One shared rule for list items, and one for branding on import, reload and edit.", "Deck text filter: no markup opener can stay in the output; a run of '<' directly before a letter is removed whole.", "Branding: a color is checked, never cut; footer text keeps the typed characters.", "Deck validator: a file that cannot be read gives a normal error; the error report is bounded; warnings never change the result.", "Regression tests added."] },
   { v: "13.95", d: ["Security (hardening, low): Deck SVG: attributes are now judged by namespace and local name against an explicit allowlist, so alternative spellings and unknown attributes are dropped.", "Deck SVG: links follow the block-link rule (web and mail links, and links inside the same SVG); other link forms are dropped.", "Deck SVG: an external link opens in a new tab; link navigation attributes from the deck are not kept.", "Deck SVG: size and work limits keep the sanitizer time in proportion to the input; an SVG above the limits is dropped.", "Regression tests added."] },
@@ -5087,13 +5087,31 @@ function ZoomWrap({ children, enabled, link, fill }) {
     const overlay = document.createElement("div");
     overlay.setAttribute("data-vela-zoom", "");
     overlay.tabIndex = 0;
-    overlay.style.cssText = "position:fixed;inset:0;z-index:999999;background:#060a14;cursor:zoom-out;outline:none";
+    const cs = getComputedStyle(el);
+    // The overlay background follows the slide: the clone keeps the slide's text and
+    // theme colors, which are unreadable on a fixed dark overlay when the slide is light.
+    // Only browser-computed color strings are used (never a raw deck value).
+    const isClear = (c) => !c || c === "transparent" || /^rgba\(.*,\s*0\)$/.test(c);
+    let overlayBg = "";
+    const slideRoot = el.closest("[data-vela-slide-content]");
+    for (let n = el; n && !overlayBg; n = n.parentElement) {
+      const c = getComputedStyle(n).backgroundColor;
+      if (!isClear(c)) overlayBg = c;
+      if (n === slideRoot) break;
+    }
+    if (!overlayBg) { // no flat slide color (gradient or image): pick by the text color's lightness
+      const m = (cs.color || "").match(/\d+(\.\d+)?/g) || [];
+      const lum = m.length >= 3 ? (0.299 * m[0] + 0.587 * m[1] + 0.114 * m[2]) : 255;
+      overlayBg = lum < 128 ? "#f8fafc" : "#060a14";
+    }
+    overlay.style.cssText = "position:fixed;inset:0;z-index:999999;cursor:zoom-out;outline:none";
+    overlay.style.background = overlayBg;
     const hint = document.createElement("div");
     hint.textContent = "ESC or click to close";
-    hint.style.cssText = "position:absolute;top:12px;right:16px;color:#64748b;font-size:11px;font-family:monospace;z-index:10";
+    hint.style.cssText = "position:absolute;top:12px;right:16px;font-size:11px;font-family:monospace;z-index:10;opacity:0.6";
+    hint.style.color = cs.color;
     const container = document.createElement("div");
     // Keep the inherited text color and font, which the clone loses outside the slide.
-    const cs = getComputedStyle(el);
     container.style.cssText = "position:absolute;top:40px;left:40px;right:40px;bottom:40px;cursor:default";
     container.style.color = cs.color;
     container.style.fontFamily = cs.fontFamily;
