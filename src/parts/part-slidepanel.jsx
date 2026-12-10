@@ -187,7 +187,10 @@ function AiEditBox({ testid, boxRef, prompt, image, running, onPrompt, onImage, 
   );
 }
 
-function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, branding, guidelines, isMobile, fontScale, actionsRef, onRibbonUpdate }) {
+function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, branding, guidelines, isMobile, fontScale, actionsRef, onRibbonUpdate, canvasHidden }) {
+  // The editor search result grid hides this panel (it stays mounted). A hidden canvas must not take slide keys.
+  const canvasHiddenRef = useRef(false);
+  canvasHiddenRef.current = !!canvasHidden;
   const deckEpochRef = useRef(state._deckEpoch);
   deckEpochRef.current = state._deckEpoch;
   const slides = concept.slides || [];
@@ -1164,6 +1167,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
   }, [enqueueImage, finishImageBatch, showNavToast]);
   useEffect(() => {
     const handler = (e) => {
+      if (canvasHiddenRef.current) return;
       if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.isContentEditable) return;
       // An open zoom owns Esc and the step keys, also when focus is not on its
       // overlay (for example after Tab). Esc closes only the zoom. A step key goes

@@ -5887,6 +5887,22 @@ uiSuite("editor-search-grid", [
       await _waitFor(() => !_esgGrid(), 1500).catch(() => { throw new Error("grid still shown after Escape"); });
     } finally { await _esEnd(); }
   }},
+  { name: "ESG3: slide keys do not act on the hidden canvas while the grid shows", fn: async () => {
+    const mark = _esPast();
+    try {
+      await _esStart();
+      await _esType("the");
+      await _waitFor(() => _esgGrid(), 1500).catch(() => { throw new Error("no result grid"); });
+      const slide0 = JSON.stringify(_hooks().getCurrentSlideForTest()), n0 = _esRows().length, past0 = _esPast();
+      document.activeElement?.blur?.();
+      _esPress("Delete"); _esPress("ArrowRight");
+      await _wait(250);
+      if (!_esgGrid()) throw new Error("grid closed");
+      if (_esPast() !== past0) throw new Error("a slide key made an undo step on the hidden canvas");
+      if (JSON.stringify(_hooks().getCurrentSlideForTest()) !== slide0) throw new Error("a slide key moved or changed the hidden slide");
+      if (_esRows().length !== n0) throw new Error("result count changed");
+    } finally { await _esEnd(mark); }
+  }},
 ]);
 uiSuite("editor-search-flash", [
   { name: "ESF1: Enter on a block match outlines that block; the outline goes within 2.5 s; no undo step, no deck change", fn: async () => {

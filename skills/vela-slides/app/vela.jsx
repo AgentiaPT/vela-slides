@@ -11322,7 +11322,10 @@ function AiEditBox({ testid, boxRef, prompt, image, running, onPrompt, onImage, 
   );
 }
 
-function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, branding, guidelines, isMobile, fontScale, actionsRef, onRibbonUpdate }) {
+function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, branding, guidelines, isMobile, fontScale, actionsRef, onRibbonUpdate, canvasHidden }) {
+  // The editor search result grid hides this panel (it stays mounted). A hidden canvas must not take slide keys.
+  const canvasHiddenRef = useRef(false);
+  canvasHiddenRef.current = !!canvasHidden;
   const deckEpochRef = useRef(state._deckEpoch);
   deckEpochRef.current = state._deckEpoch;
   const slides = concept.slides || [];
@@ -12299,6 +12302,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
   }, [enqueueImage, finishImageBatch, showNavToast]);
   useEffect(() => {
     const handler = (e) => {
+      if (canvasHiddenRef.current) return;
       if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.isContentEditable) return;
       // An open zoom owns Esc and the step keys, also when focus is not on its
       // overlay (for example after Tab). Esc closes only the zoom. A step key goes
@@ -23842,6 +23846,22 @@ uiSuite("editor-search-grid", [
       _esPress("Escape");
       await _waitFor(() => !_esgGrid(), 1500).catch(() => { throw new Error("grid still shown after Escape"); });
     } finally { await _esEnd(); }
+  }},
+  { name: "ESG3: slide keys do not act on the hidden canvas while the grid shows", fn: async () => {
+    const mark = _esPast();
+    try {
+      await _esStart();
+      await _esType("the");
+      await _waitFor(() => _esgGrid(), 1500).catch(() => { throw new Error("no result grid"); });
+      const slide0 = JSON.stringify(_hooks().getCurrentSlideForTest()), n0 = _esRows().length, past0 = _esPast();
+      document.activeElement?.blur?.();
+      _esPress("Delete"); _esPress("ArrowRight");
+      await _wait(250);
+      if (!_esgGrid()) throw new Error("grid closed");
+      if (_esPast() !== past0) throw new Error("a slide key made an undo step on the hidden canvas");
+      if (JSON.stringify(_hooks().getCurrentSlideForTest()) !== slide0) throw new Error("a slide key moved or changed the hidden slide");
+      if (_esRows().length !== n0) throw new Error("result count changed");
+    } finally { await _esEnd(mark); }
   }},
 ]);
 uiSuite("editor-search-flash", [
@@ -35878,7 +35898,7 @@ export default function App() {
 
         {/* Slides panel */}
         {gridOn && <SearchGridView grid={searchGrid} lanes={state.lanes} branding={state.branding} />}
-        {showSlides && selectedConcept && <div style={{ display: gridOn ? "none" : "contents" }}><SlidePanel state={state} concept={selectedConcept} slideIndex={state.slideIndex} fullscreen={state.fullscreen} dispatch={dispatch} lanes={state.lanes} branding={state.branding} guidelines={state.guidelines} isMobile={isMobile} fontScale={state.fontScale} actionsRef={slideActionsRef} onRibbonUpdate={forceRibbon} /></div>}
+        {showSlides && selectedConcept && <div style={{ display: gridOn ? "none" : "contents" }}><SlidePanel state={state} concept={selectedConcept} slideIndex={state.slideIndex} fullscreen={state.fullscreen} dispatch={dispatch} lanes={state.lanes} branding={state.branding} guidelines={state.guidelines} isMobile={isMobile} fontScale={state.fontScale} actionsRef={slideActionsRef} onRibbonUpdate={forceRibbon} canvasHidden={gridOn} /></div>}
         {showSlides && !selectedConcept && isMobile && (
           <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 8, padding: 20 }}>
             <span style={{ fontSize: 32, opacity: 0.15 }}>🎬</span>
