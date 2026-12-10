@@ -5482,6 +5482,24 @@ uiSuite("present-search-nav", [
       if (_$("header")) throw new Error("Enter left Present");
     } finally { await _exitFullscreen(); if (p) await _mrdUndoTo(p.past); }
   }},
+  { name: "PSN1G: Present search shows the same preview grid; arrows select a card; Enter opens it", fn: async () => {
+    let p = null;
+    try {
+      p = await _psnPrepare();
+      await _pdEnterPresent();
+      await _psnOpen("zqxnav");
+      const cards = () => _$$("[data-testid='present-search-card']");
+      await _waitFor(() => _$("[data-testid='present-search-grid']") && cards().length === 2, 1500).catch(() => { throw new Error("expected 2 grid cards, got " + cards().length); });
+      if (cards()[0].getAttribute("aria-selected") !== "true") throw new Error("the first card is not selected");
+      if (!cards()[0].querySelector("[data-testid='search-hit']")) throw new Error("no highlighted hit on a card");
+      _key("ArrowDown"); await _wait(80);
+      if (cards()[1].getAttribute("aria-selected") !== "true") throw new Error("ArrowDown did not select the second card");
+      _key("Enter");
+      await _waitFor(() => !_$("[data-testid='present-search-grid']"), 1500).catch(() => { throw new Error("grid still shown after Enter"); });
+      await _waitFor(() => { const s = _pdSel(); return s && s.itemId === p.s0.itemId && s.slideIdx === p.s0.slideIdx + 1; }, 1500)
+        .catch(() => { throw new Error("Enter did not open the selected card"); });
+    } finally { await _exitFullscreen(); if (p) await _mrdUndoTo(p.past); }
+  }},
   { name: "PSN2: no matches; Enter does nothing; Esc clears, then closes; Present stays", fn: async () => {
     try {
       await _pdEnterPresent();
@@ -5513,7 +5531,7 @@ uiSuite("present-search-nav", [
       _key("ArrowDown"); await _wait(60);
       if (_psnSelIdx() !== 1) throw new Error("ArrowDown did not reach the detour row");
       _key("Enter");
-      await _waitFor(() => _pdOnSlide("PDBACKUP"), 1500).catch(() => { throw new Error("Enter on the detour row did not show the hidden slide"); });
+      await _waitFor(() => !_$("[data-testid='present-search-grid']") && _pdOnSlide("PDBACKUP"), 1500).catch(() => { throw new Error("Enter on the detour row did not show the hidden slide"); });
       if (_slideCounterEl()) throw new Error("the detour slide shows a slide number");
     } finally { await _exitFullscreen(); if (past != null) await _mrdUndoTo(past); }
   }},
@@ -5860,7 +5878,7 @@ const _esfOpen = async (q, want) => {
 const _esgGrid = () => _$("[data-testid='editor-search-grid']");
 const _esgCards = () => _$$("[data-testid='editor-search-card']");
 uiSuite("editor-search-grid", [
-  { name: "ESG1: a query shows a preview grid with one card per result; no deck value in a style", fn: async () => {
+  { name: "ESG1: a query shows a preview grid with one card per result, highlighted hits, readable text", fn: async () => {
     try {
       await _esStart();
       await _esType("the");
@@ -5885,6 +5903,19 @@ uiSuite("editor-search-grid", [
       await _waitFor(() => _esgGrid(), 1500).catch(() => { throw new Error("Grid button did not show the grid"); });
       _esPress("Escape");
       await _waitFor(() => !_esgGrid(), 1500).catch(() => { throw new Error("grid still shown after Escape"); });
+    } finally { await _esEnd(); }
+  }},
+  { name: "ESG4: a card click opens that slide and shows the canvas; the Gallery view hides the grid", fn: async () => {
+    try {
+      await _esStart();
+      await _esType("the");
+      await _waitFor(() => _esgGrid(), 1500).catch(() => { throw new Error("no result grid"); });
+      _click(_$("[data-testid='view-switch-gallery']"));
+      await _waitFor(() => !_esgGrid() && _$("[data-testid='gallery-close']"), 1500).catch(() => { throw new Error("grid still covers the gallery view"); });
+      _click(_$("[data-testid='gallery-close']"));
+      await _waitFor(() => _esgGrid(), 1500).catch(() => { throw new Error("grid did not return after the gallery"); });
+      _click(_esgCards()[1]);
+      await _waitFor(() => !_esgGrid(), 1500).catch(() => { throw new Error("grid still shown after a card click"); });
     } finally { await _esEnd(); }
   }},
   { name: "ESG3: slide keys do not act on the hidden canvas while the grid shows", fn: async () => {

@@ -823,6 +823,7 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
   // it again; opening a result (or the Canvas button) shows the canvas.
   const [gridOff, setGridOff] = useState(false);
   useEffect(() => { setGridOff(false); }, [q]);
+  useEffect(() => { if (fullscreen) setGridOff(true); }, [fullscreen]); // after Present, return to the canvas slide
   const boxRef = useRef(null);
   const inputRef = useRef(null);
   const treeRef = useRef(null);
@@ -963,11 +964,11 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
 
 // ━━━ Editor search result grid ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // Slide previews of the matched slides, shown by App in place of the canvas
-// while a query is active (desktop). Reuses GalleryThumb (real slide render, not
+// while a query is active (desktop). Present search (PresenterTOC) reuses it. Reuses GalleryThumb (real slide render, not
 // editable). Deck text is rendered only as React text (HighlightText); no deck
 // value reaches a style, URL or attribute. Capped: thumbnails are costly.
 const SEARCH_GRID_PAGE = 12;
-function SearchGridView({ grid, lanes, branding }) {
+function SearchGridView({ grid, lanes, branding, testid = "editor-search-grid" }) {
   const { rows, sel, q, pick } = grid;
   const [pages, setPages] = useState(1);
   useEffect(() => { setPages(1); }, [q]);
@@ -980,7 +981,7 @@ function SearchGridView({ grid, lanes, branding }) {
   const selRef = useRef(null);
   useEffect(() => { selRef.current?.scrollIntoView?.({ block: "nearest" }); }, [sel, q]);
   return (
-    <div data-testid="editor-search-grid" role="listbox" aria-label="Search result slides" onMouseDown={(e) => e.preventDefault()}
+    <div data-testid={testid} role="listbox" aria-label="Search result slides" onMouseDown={(e) => e.preventDefault()}
       style={{ flex: 1, minWidth: 0, overflowY: "auto", padding: 20, background: T.bg, display: "flex", flexDirection: "column", gap: 14 }}>
       <div style={{ fontFamily: FONT.mono, fontSize: 14, color: T.textDim }}>
         {rows.length} {rows.length === 1 ? "slide" : "slides"} · ↑ ↓ move · Enter opens · Esc clears
@@ -990,11 +991,21 @@ function SearchGridView({ grid, lanes, branding }) {
           const slides = slidesOf.get(r.sectionId) || [];
           const slide = slides[r.slideIdx];
           if (!slide) return null;
-          const selected = i === sel;
-          return (
-            <div key={r.key} ref={selected ? selRef : null} data-testid="editor-search-card" role="option" aria-selected={selected} onClick={() => pick(i)}
+          return <SearchGridCard key={r.key} r={r} i={i} slide={slide} total={slides.length} selected={i === sel} selRef={selRef} q={q} branding={branding} pick={pick} testid={testid.replace("-grid", "-card")} />;
+        })}
+      </div>
+      {shown.length < rows.length && <button data-testid={testid + "-more"} onClick={() => setPages((n) => n + 1)}
+        style={{ alignSelf: "center", background: "none", border: `1px solid ${T.border}`, borderRadius: 6, color: T.accent, cursor: "pointer", fontFamily: FONT.body, fontSize: 14, padding: "6px 16px" }}>Show {Math.min(SEARCH_GRID_PAGE, rows.length - shown.length)} more of {rows.length - shown.length}</button>}
+    </div>
+  );
+}
+// One card. Memoized: an arrow key changes only the two cards whose `selected` changes,
+// so the other thumbnails do not render again.
+const SearchGridCard = React.memo(function SearchGridCard({ r, i, slide, total, selected, selRef, q, branding, pick, testid }) {
+  return (
+            <div ref={selected ? selRef : null} data-testid={testid} role="option" aria-selected={selected} onClick={() => pick(i)}
               style={{ borderRadius: 8, overflow: "hidden", cursor: "pointer", background: T.bgCard, border: `1px solid ${T.border}`, outline: selected ? `3px solid ${T.accent}` : "none", outlineOffset: 2 }}>
-              <div style={{ opacity: r.hiddenSlide ? 0.45 : 1 }}><GalleryThumb slide={slide} slideIdx={r.slideIdx} total={slides.length} branding={branding} /></div>
+              <div style={{ opacity: r.hiddenSlide ? 0.45 : 1 }}><GalleryThumb slide={slide} slideIdx={r.slideIdx} total={total} branding={branding} /></div>
               <div style={{ padding: "8px 10px", display: "flex", flexDirection: "column", gap: 2 }}>
                 <div style={{ fontFamily: FONT.display, fontSize: 16, color: T.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                   {r.hiddenSlide ? "Hidden · " : ""}<HighlightText text={r.title} q={q} />
@@ -1002,19 +1013,13 @@ function SearchGridView({ grid, lanes, branding }) {
                 <div style={{ fontFamily: FONT.mono, fontSize: 14, color: T.accent, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                   <HighlightText text={r.sectionTitle} q={q} /> · {r.slideIdx + 1}
                 </div>
-                {r.snippet && <div style={{ fontFamily: FONT.body, fontSize: 14, color: T.textDim, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {r.snippet && r.kind !== "section" && <div style={{ fontFamily: FONT.body, fontSize: 14, color: T.textDim, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                   {r.kind === "notes" ? "Notes · " : ""}<HighlightText text={r.snippet} q={q} />
                 </div>}
               </div>
             </div>
-          );
-        })}
-      </div>
-      {shown.length < rows.length && <button data-testid="editor-search-grid-more" onClick={() => setPages((n) => n + 1)}
-        style={{ alignSelf: "center", background: "none", border: `1px solid ${T.border}`, borderRadius: 6, color: T.accent, cursor: "pointer", fontFamily: FONT.body, fontSize: 14, padding: "6px 16px" }}>Show {Math.min(SEARCH_GRID_PAGE, rows.length - shown.length)} more of {rows.length - shown.length}</button>}
-    </div>
   );
-}
+});
 
 // ━━━ Module List (flat — no lane headers) ━━━━━━━━━━━━━━━━━━━━━━━━━
 function ModuleList({ lanes, selectedId, slideIndex, selectedSlideIndices, collapsedSections, dispatch, maxModuleTime, guidelines, reviewMode, deckEpoch }) {

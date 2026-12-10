@@ -869,7 +869,7 @@ function detourReturnTitle(lanes, ret) {
   return f.raw < 0 ? f.item.title : `${f.item.title} · ${detourReturnName(lanes, ret)}`;
 }
 
-function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dispatch, onDetour }) {
+function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dispatch, onDetour, branding }) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [pinned, setPinned] = useState(false);
@@ -1014,6 +1014,20 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
     onEscape: () => { if (search) setSearch(""); else { setOpen(false); setPinned(false); } },
   });
   const selItem = flat[nav.sel];
+  // Result grid (same previews as the editor search): the same results, same order.
+  const gridRows = useMemo(() => {
+    if (!q) return [];
+    const slideAt = (id, i) => { for (const l of (lanes || [])) for (const it of (l.items || [])) if (it.id === id) return (it.slides || [])[i]; return null; };
+    const mk = (g, s, detour) => ({ key: g.id + ":" + s.slideIdx + (detour ? "d" : ""), sectionId: g.id, sectionTitle: g.title, slideIdx: s.slideIdx, title: s.title, snippet: s.snippet, kind: s.kind, hiddenSlide: !!slideAt(g.id, s.slideIdx)?.hidden });
+    return [
+      ...grouped.flatMap((g) => g.slides.filter((s) => s.visible).map((s) => mk(g, s, false))),
+      ...detourGroups.flatMap((g) => g.slides.map((s) => mk(g, s, true))),
+    ];
+  }, [q, grouped, detourGroups, lanes]);
+  const gridPickRef = useRef(null);
+  gridPickRef.current = (i) => { const f = flat[i]; if (f) handleJump(f.g.id, f.s.slideIdx, f.detour); };
+  const gridPick = useCallback((i) => gridPickRef.current(i), []);
+  const gridPayload = useMemo(() => ({ rows: gridRows, sel: nav.sel, q, pick: gridPick }), [gridRows, nav.sel, q, gridPick]);
 
   const renderRow = (group, s, detour) => {
     const { title, slideIdx, visible, snippet, hiddenBlock } = s;
@@ -1036,6 +1050,11 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
   return (
     <>
       {!open && <div onMouseEnter={() => { setPinned(false); setOpen(true); }} style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: 12, zIndex: 50, cursor: "default" }} />}
+
+      {open && !!q && gridRows.length > 0 && <div data-testid="present-search-grid-host" onMouseEnter={clearClose} onMouseLeave={scheduleClose}
+        style={{ position: "absolute", left: 280, right: 0, top: 0, bottom: 0, zIndex: 44, display: "flex" }}>
+        <SearchGridView grid={gridPayload} lanes={lanes} branding={branding} testid="present-search-grid" />
+      </div>}
 
       <div
         ref={panelRef}
