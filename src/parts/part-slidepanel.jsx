@@ -1167,7 +1167,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
   }, [enqueueImage, finishImageBatch, showNavToast]);
   useEffect(() => {
     const handler = (e) => {
-      if (canvasHiddenRef.current) return;
+      if (canvasHiddenRef.current && e.key !== "f" && e.key !== "F5") return; // Present keys stay, as the Present button does
       if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.isContentEditable) return;
       // An open zoom owns Esc and the step keys, also when focus is not on its
       // overlay (for example after Tab). Esc closes only the zoom. A step key goes

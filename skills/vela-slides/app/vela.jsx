@@ -12325,7 +12325,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
   }, [enqueueImage, finishImageBatch, showNavToast]);
   useEffect(() => {
     const handler = (e) => {
-      if (canvasHiddenRef.current) return;
+      if (canvasHiddenRef.current && e.key !== "f" && e.key !== "F5") return; // Present keys stay, as the Present button does
       if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.isContentEditable) return;
       // An open zoom owns Esc and the step keys, also when focus is not on its
       // overlay (for example after Tab). Esc closes only the zoom. A step key goes
@@ -23897,6 +23897,19 @@ uiSuite("editor-search-grid", [
       _esPress("Escape");
       await _waitFor(() => !_esgGrid(), 1500).catch(() => { throw new Error("grid still shown after Escape"); });
     } finally { await _esEnd(); }
+  }},
+  { name: "ESG5: F starts Present while the grid shows; the canvas is shown after Present", fn: async () => {
+    try {
+      await _esStart();
+      await _esType("the");
+      await _waitFor(() => _esgGrid(), 1500).catch(() => { throw new Error("no result grid"); });
+      document.activeElement?.blur?.();
+      _esPress("f");
+      await _waitFor(() => !_$("header"), 2000).catch(() => { throw new Error("F did not start Present"); });
+      await _exitFullscreen();
+      await _waitFor(() => _$("header"), 2000).catch(() => { throw new Error("Present did not end"); });
+      if (_esgGrid()) throw new Error("grid shown after Present instead of the presented slide");
+    } finally { await _exitFullscreen(); await _esEnd(); }
   }},
   { name: "ESG4: a card click opens that slide and shows the canvas; the Gallery view hides the grid", fn: async () => {
     try {

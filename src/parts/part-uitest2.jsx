@@ -5910,6 +5910,19 @@ uiSuite("editor-search-grid", [
       await _waitFor(() => !_esgGrid(), 1500).catch(() => { throw new Error("grid still shown after Escape"); });
     } finally { await _esEnd(); }
   }},
+  { name: "ESG5: F starts Present while the grid shows; the canvas is shown after Present", fn: async () => {
+    try {
+      await _esStart();
+      await _esType("the");
+      await _waitFor(() => _esgGrid(), 1500).catch(() => { throw new Error("no result grid"); });
+      document.activeElement?.blur?.();
+      _esPress("f");
+      await _waitFor(() => !_$("header"), 2000).catch(() => { throw new Error("F did not start Present"); });
+      await _exitFullscreen();
+      await _waitFor(() => _$("header"), 2000).catch(() => { throw new Error("Present did not end"); });
+      if (_esgGrid()) throw new Error("grid shown after Present instead of the presented slide");
+    } finally { await _exitFullscreen(); await _esEnd(); }
+  }},
   { name: "ESG4: a card click opens that slide and shows the canvas; the Gallery view hides the grid", fn: async () => {
     try {
       await _esStart();
