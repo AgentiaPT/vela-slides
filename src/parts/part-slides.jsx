@@ -1019,7 +1019,7 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
   const gridRows = useMemo(() => {
     if (!q) return [];
     const slideAt = (id, i) => { for (const l of (lanes || [])) for (const it of (l.items || [])) if (it.id === id) return (it.slides || [])[i]; return null; };
-    const mk = (g, s, detour) => ({ key: g.id + ":" + s.slideIdx + (detour ? "d" : ""), sectionId: g.id, sectionTitle: g.title, slideIdx: s.slideIdx, title: s.title, snippet: s.snippet, kind: s.kind, hiddenSlide: !!slideAt(g.id, s.slideIdx)?.hidden });
+    const mk = (g, s, detour) => ({ key: g.id + ":" + s.slideIdx + (detour ? "d" : ""), sectionId: g.id, sectionTitle: g.title, slideIdx: s.slideIdx, title: s.title, snippet: s.snippet, kind: s.kind, hiddenSlide: !!slideAt(g.id, s.slideIdx)?.hidden, detour });
     return [
       ...grouped.flatMap((g) => g.slides.filter((s) => s.visible).map((s) => mk(g, s, false))),
       ...detourGroups.flatMap((g) => g.slides.map((s) => mk(g, s, true))),
@@ -1073,6 +1073,7 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
         ref={panelRef}
         onMouseEnter={clearClose}
         onMouseLeave={scheduleClose}
+        onMouseDown={(e) => { if (q && e.target !== searchRef.current) e.preventDefault(); }} // keep focus in the field while a query shows results
         style={{
           position: "absolute", left: 0, top: 0, bottom: 0, width: 280, zIndex: 45,
           background: T.isDark ? "rgba(10, 15, 28, 0.92)" : "rgba(255,255,255,0.96)", backdropFilter: "blur(20px)",

@@ -5519,6 +5519,14 @@ uiSuite("present-search-nav", [
       if (!_pdSame(_pdSel(), s0)) throw new Error("a slide key moved the hidden slide");
       if (_hooks().getHistoryCounts().past !== past0) throw new Error("a slide key made an undo step");
       if (document.activeElement !== _psnInput()) throw new Error("focus did not return to the search field");
+      const g = _$("[data-testid='present-search-grid']");
+      for (let i = 0; i < 3; i++) g.dispatchEvent(new WheelEvent("wheel", { deltaY: 400, bubbles: true, cancelable: true }));
+      await _wait(300);
+      if (!_pdSame(_pdSel(), s0)) throw new Error("the wheel moved the hidden slide");
+      const tb = _$(".vela-fs-toolbar button");
+      if (!tb) throw new Error("no Present toolbar button");
+      const r = tb.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      if (!hit || !tb.closest(".vela-fs-toolbar").contains(hit)) throw new Error("the grid covers the Present toolbar");
     } finally { await _exitFullscreen(); if (p) await _mrdUndoTo(p.past); }
   }},
   { name: "PSN2: no matches; Enter does nothing; Esc clears, then closes; Present stays", fn: async () => {

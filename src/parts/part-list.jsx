@@ -1008,7 +1008,7 @@ const SearchGridCard = React.memo(function SearchGridCard({ r, i, slide, total, 
               <div style={{ opacity: r.hiddenSlide ? 0.45 : 1 }}><GalleryThumb slide={slide} slideIdx={r.slideIdx} total={total} branding={branding} /></div>
               <div style={{ padding: "8px 10px", display: "flex", flexDirection: "column", gap: 2 }}>
                 <div style={{ fontFamily: FONT.display, fontSize: 16, color: T.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                  {r.hiddenSlide ? "Hidden · " : ""}<HighlightText text={r.title} q={q} />
+                  {r.hiddenSlide ? "Hidden · " : r.detour ? "Collapsed · " : ""}<HighlightText text={r.title} q={q} />
                 </div>
                 <div style={{ fontFamily: FONT.mono, fontSize: 14, color: T.accent, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                   <HighlightText text={r.sectionTitle} q={q} /> · {r.slideIdx + 1}

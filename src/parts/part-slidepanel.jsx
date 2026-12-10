@@ -1516,6 +1516,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
       if (["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName)) return;
       // A modal over the slide (session dialog, any ModalBackdrop) owns the wheel.
       if (sessionDialogOpenRef.current || e.target.closest?.("[data-vela-modal]")) return;
+      if (presentGridKeyRef.current) return; // the Present result grid scrolls; the slide behind it stays
       if (!fullscreen && e.target.closest?.("[data-scroll-container]")) return;
       // Present: a scroll area of an overlay (Presenter View column, notes)
       // scrolls when it can; elsewhere the wheel changes slides.
@@ -1999,7 +2000,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
         {/* Present toolbar: one group, kept faint so it does not distract the
             audience. Pointing at any button shows the whole group. The group
             itself takes no clicks, so the slide under it stays clickable. */}
-        <div className={isMobile ? undefined : "vela-fs-toolbar"} style={{ position: "absolute", top: 0, right: 0, width: "100%", height: 0 }}>
+        <div className={isMobile ? undefined : "vela-fs-toolbar"} style={{ position: "absolute", top: 0, right: 0, width: "100%", height: 0, zIndex: 46 }}>
         {!isMobile && <div className="slide-nav-btn" onClick={() => dispatch({ type: "SET_FULLSCREEN", value: false })} style={{ position: "absolute", top: 16, right: 16, padding: 8 }}><Minimize2 size={18} color="#fff" /></div>}
         {!isMobile && <div data-testid="student-toggle" className="slide-nav-btn" onClick={() => dispatch({ type: "SET_VERA_MODE", mode: isStudent ? "editor" : "student" })} title={isStudent ? "Exit student mode" : "Student mode — Vera teaches"} style={{ position: "absolute", top: 16, right: 52, padding: 8, background: isStudent ? T.accent + "30" : undefined, borderRadius: 6 }}><span style={{ fontSize: 16, color: "#fff" }}>🎓</span></div>}
         {/* Gallery is reached through the view switch (fs-view-switch), so it has no separate icon here. */}

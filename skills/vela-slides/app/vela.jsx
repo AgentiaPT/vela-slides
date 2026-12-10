@@ -10139,7 +10139,7 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
   const gridRows = useMemo(() => {
     if (!q) return [];
     const slideAt = (id, i) => { for (const l of (lanes || [])) for (const it of (l.items || [])) if (it.id === id) return (it.slides || [])[i]; return null; };
-    const mk = (g, s, detour) => ({ key: g.id + ":" + s.slideIdx + (detour ? "d" : ""), sectionId: g.id, sectionTitle: g.title, slideIdx: s.slideIdx, title: s.title, snippet: s.snippet, kind: s.kind, hiddenSlide: !!slideAt(g.id, s.slideIdx)?.hidden });
+    const mk = (g, s, detour) => ({ key: g.id + ":" + s.slideIdx + (detour ? "d" : ""), sectionId: g.id, sectionTitle: g.title, slideIdx: s.slideIdx, title: s.title, snippet: s.snippet, kind: s.kind, hiddenSlide: !!slideAt(g.id, s.slideIdx)?.hidden, detour });
     return [
       ...grouped.flatMap((g) => g.slides.filter((s) => s.visible).map((s) => mk(g, s, false))),
       ...detourGroups.flatMap((g) => g.slides.map((s) => mk(g, s, true))),
@@ -10193,6 +10193,7 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
         ref={panelRef}
         onMouseEnter={clearClose}
         onMouseLeave={scheduleClose}
+        onMouseDown={(e) => { if (q && e.target !== searchRef.current) e.preventDefault(); }} // keep focus in the field while a query shows results
         style={{
           position: "absolute", left: 0, top: 0, bottom: 0, width: 280, zIndex: 45,
           background: T.isDark ? "rgba(10, 15, 28, 0.92)" : "rgba(255,255,255,0.96)", backdropFilter: "blur(20px)",
@@ -12685,6 +12686,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
       if (["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName)) return;
       // A modal over the slide (session dialog, any ModalBackdrop) owns the wheel.
       if (sessionDialogOpenRef.current || e.target.closest?.("[data-vela-modal]")) return;
+      if (presentGridKeyRef.current) return; // the Present result grid scrolls; the slide behind it stays
       if (!fullscreen && e.target.closest?.("[data-scroll-container]")) return;
       // Present: a scroll area of an overlay (Presenter View column, notes)
       // scrolls when it can; elsewhere the wheel changes slides.
@@ -13168,7 +13170,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
         {/* Present toolbar: one group, kept faint so it does not distract the
             audience. Pointing at any button shows the whole group. The group
             itself takes no clicks, so the slide under it stays clickable. */}
-        <div className={isMobile ? undefined : "vela-fs-toolbar"} style={{ position: "absolute", top: 0, right: 0, width: "100%", height: 0 }}>
+        <div className={isMobile ? undefined : "vela-fs-toolbar"} style={{ position: "absolute", top: 0, right: 0, width: "100%", height: 0, zIndex: 46 }}>
         {!isMobile && <div className="slide-nav-btn" onClick={() => dispatch({ type: "SET_FULLSCREEN", value: false })} style={{ position: "absolute", top: 16, right: 16, padding: 8 }}><Minimize2 size={18} color="#fff" /></div>}
         {!isMobile && <div data-testid="student-toggle" className="slide-nav-btn" onClick={() => dispatch({ type: "SET_VERA_MODE", mode: isStudent ? "editor" : "student" })} title={isStudent ? "Exit student mode" : "Student mode — Vera teaches"} style={{ position: "absolute", top: 16, right: 52, padding: 8, background: isStudent ? T.accent + "30" : undefined, borderRadius: 6 }}><span style={{ fontSize: 16, color: "#fff" }}>🎓</span></div>}
         {/* Gallery is reached through the view switch (fs-view-switch), so it has no separate icon here. */}
@@ -14524,7 +14526,7 @@ const SearchGridCard = React.memo(function SearchGridCard({ r, i, slide, total, 
               <div style={{ opacity: r.hiddenSlide ? 0.45 : 1 }}><GalleryThumb slide={slide} slideIdx={r.slideIdx} total={total} branding={branding} /></div>
               <div style={{ padding: "8px 10px", display: "flex", flexDirection: "column", gap: 2 }}>
                 <div style={{ fontFamily: FONT.display, fontSize: 16, color: T.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                  {r.hiddenSlide ? "Hidden · " : ""}<HighlightText text={r.title} q={q} />
+                  {r.hiddenSlide ? "Hidden · " : r.detour ? "Collapsed · " : ""}<HighlightText text={r.title} q={q} />
                 </div>
                 <div style={{ fontFamily: FONT.mono, fontSize: 14, color: T.accent, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                   <HighlightText text={r.sectionTitle} q={q} /> · {r.slideIdx + 1}
@@ -23520,6 +23522,14 @@ uiSuite("present-search-nav", [
       if (!_pdSame(_pdSel(), s0)) throw new Error("a slide key moved the hidden slide");
       if (_hooks().getHistoryCounts().past !== past0) throw new Error("a slide key made an undo step");
       if (document.activeElement !== _psnInput()) throw new Error("focus did not return to the search field");
+      const g = _$("[data-testid='present-search-grid']");
+      for (let i = 0; i < 3; i++) g.dispatchEvent(new WheelEvent("wheel", { deltaY: 400, bubbles: true, cancelable: true }));
+      await _wait(300);
+      if (!_pdSame(_pdSel(), s0)) throw new Error("the wheel moved the hidden slide");
+      const tb = _$(".vela-fs-toolbar button");
+      if (!tb) throw new Error("no Present toolbar button");
+      const r = tb.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      if (!hit || !tb.closest(".vela-fs-toolbar").contains(hit)) throw new Error("the grid covers the Present toolbar");
     } finally { await _exitFullscreen(); if (p) await _mrdUndoTo(p.past); }
   }},
   { name: "PSN2: no matches; Enter does nothing; Esc clears, then closes; Present stays", fn: async () => {
