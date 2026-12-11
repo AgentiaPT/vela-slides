@@ -5361,6 +5361,11 @@ uiSuite("search-engine", [
       { id: "z", title: "Z", order: 3, slides: [{ blocks: [_seH("Z0"), _seT("zqxg zqxg zqxg zqxg zqxg")] }] },
     ];
     _seEq(searchDeck([{ id: "l", items: two }], "zqxg", null).map((r) => r.key), ["x:1", "x:0", "y:1", "y:0", "z:0"], "grouped by section, equal sections in tree order");
+    const cm = [
+      { id: "far", title: "F", order: 0, slides: [{ blocks: [_seH("Mode and code"), _seT("Pick a mode. Code, code, code.")] }] },
+      { id: "md", title: "M", order: 1, slides: [{ blocks: [_seH("Other"), _seT("Try **Code**-mode today")] }] },
+    ];
+    _seEq(searchDeck([{ id: "l", items: cm }], "code mode", null).map((r) => r.sectionId), ["md", "far"], "exact phrase through markdown first; a stop mark breaks a phrase");
   }},
   { name: "SE10d: several words match a slide that holds every word in any field; quotes keep the exact phrase; rank phrase > one field > spread", fn: async () => {
     const spread = { blocks: [_seH("Skill library"), _seT("intro"), { type: "bullets", items: ["Agent runtime"] }] };

@@ -79,7 +79,7 @@ that symbol in the named part for the line. No line numbers here — they rot.
 - Virtual Slide: NARROW_FILL_RATIO VirtualSlide FullscreenSlide
 - Scope Selector (shared by improve + timing): ScopeSelector BrandingPanel
 - Cinema Tip — bookmarklet helper for browser fullscreen in artifacts: CINEMA_BOOKMARKLET CinemaTip
-- Presenter TOC — slide-out panel on left edge in fullscreen: getSlideSource getSlideTitle SEARCH_PROSE_KEYS PRESENT_SEARCH_SKIP SEARCH_SLIDE_KEYS SVG_SEARCH_MAX SVG_ENTITIES svgStripTags svgSearchText SEARCH_KEY_WEIGHT slideSearchTexts SEARCH_MAX_TERMS searchTerms searchPhrase searchHasAll _searchWordCh searchHitScore searchScore searchRenderIndex searchSnippet matchSlide matchPresentSlide searchDeck splitHighlight HighlightText useSearchNav SearchResultRow detourReturnFind detourReturnIndex detourReturnName detourReturnTitle PresenterTOC
+- Presenter TOC — slide-out panel on left edge in fullscreen: getSlideSource getSlideTitle SEARCH_PROSE_KEYS PRESENT_SEARCH_SKIP SEARCH_SLIDE_KEYS SVG_SEARCH_MAX SVG_ENTITIES svgStripTags svgSearchText SEARCH_KEY_WEIGHT slideSearchTexts SEARCH_MAX_TERMS searchTerms searchPhrase searchHasAll _searchWordCh searchHitScore _searchStop _searchNonWord searchNorm SEARCH_NEAR searchNear searchFieldTier searchIdf SEARCH_SAT_K searchScore searchRenderIndex searchSnippet matchSlide matchPresentSlide searchSectionScore searchDeck splitHighlight HighlightText useSearchNav SearchResultRow detourReturnFind detourReturnIndex detourReturnName detourReturnTitle PresenterTOC
 - Gallery Thumbnail — shimmer loading overlay until slide renders: GALLERY_SHIMMER_ID _ensureGalleryShimmer GalleryThumb
 - Comment Popover (review mode): CommentPopover
 - PresenterView — CR-08: single-screen speaker dashboard shown from: fmtElapsed PresenterSessionCard PresenterView GALLERY_MODULE_COLORS GalleryView
@@ -343,13 +343,13 @@ add_lane add_item batch_add_items remove_item remove_lane rename_item rename_lan
 
 ## Navigability debt (WARN — candidates for banners or splits)
 
-- part-imports.jsx: 1270-line unbannered stretch after line 560
-- part-imports.jsx: 386-line unbannered stretch after line 2188
+- part-imports.jsx: 1270-line unbannered stretch after line 561
+- part-imports.jsx: 386-line unbannered stretch after line 2189
 - part-blocks.jsx: 828-line unbannered stretch after line 1422
 - part-canvas.jsx: 688-line unbannered stretch after line 153
 - part-canvas.jsx: 358-line unbannered stretch after line 856
-- part-slides.jsx: 739-line unbannered stretch after line 396
-- part-slides.jsx: 368-line unbannered stretch after line 1202
+- part-slides.jsx: 836-line unbannered stretch after line 396
+- part-slides.jsx: 368-line unbannered stretch after line 1299
 - part-slidepanel.jsx: 372-line unbannered stretch after line 568
 - part-slidepanel.jsx: 530-line unbannered stretch after line 1812
 - part-uitest.jsx: 617-line unbannered stretch after line 1255
@@ -357,8 +357,8 @@ add_lane add_item batch_add_items remove_item remove_lane rename_item rename_lan
 - part-uitest2.jsx: 593-line unbannered stretch after line 1595
 - part-uitest2.jsx: 858-line unbannered stretch after line 2514
 - part-uitest2.jsx: 376-line unbannered stretch after line 4300
-- part-uitest2.jsx: 1160-line unbannered stretch after line 4676
-- part-uitest2.jsx: 1049-line unbannered stretch after line 7336
+- part-uitest2.jsx: 1165-line unbannered stretch after line 4676
+- part-uitest2.jsx: 1049-line unbannered stretch after line 7341
 - part-demo.jsx: 407-line unbannered stretch after line 510
 - part-demo.jsx: 373-line unbannered stretch after line 917
 - part-pdf.jsx: 414-line unbannered stretch after line 582
