@@ -1304,19 +1304,24 @@ function ZoomWrap({ children, enabled, link, fill }) {
     const rgbOf = (c) => { const m = /^rgba?\((\d+), (\d+), (\d+)(?:, ([\d.]+))?\)$/.exec(c || ""); return m ? [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : +m[4]] : null; };
     let overlayBg = "", overlayImg = "";
     const slideRoot = el.closest("[data-vela-slide-content]");
-    for (let n = el; n && !overlayBg; n = n.parentElement) {
+    const tint = []; // see-through layers (innermost first), blended onto the first opaque color below
+    let base = null; // [r, g, b] of that opaque color
+    for (let n = el; n && !base; n = n.parentElement) {
       const ns = getComputedStyle(n), v = rgbOf(ns.backgroundColor);
-      if (v && v[3] === 1) overlayBg = ns.backgroundColor;
-      else if (!overlayImg && ns.backgroundImage && ns.backgroundImage !== "none") overlayImg = ns.backgroundImage; // gradient or image slide (already sanitized when rendered)
-      if (n === slideRoot) break;
-    }
-    // The slide itself has no flat color and no image (no bg, or a see-through bg): the app canvas shows
-    // through it, so take the first opaque color above the slide (browser-computed, app-owned).
-    if (!overlayBg && !overlayImg) {
-      for (let n = slideRoot ? slideRoot.parentElement : null; n && !overlayBg; n = n.parentElement) {
-        const c = getComputedStyle(n).backgroundColor, v = rgbOf(c);
-        if (v && v[3] === 1) overlayBg = c;
+      if (v && v[3] === 1) base = v;
+      else {
+        if (v && v[3] > 0) tint.push(v);
+        if (!overlayImg && ns.backgroundImage && ns.backgroundImage !== "none") overlayImg = ns.backgroundImage; // gradient or image slide (already sanitized by the slide renderer)
       }
+      if (n === slideRoot && !base && overlayImg) break;
+    }
+    // Image slide: opaque dark base under the slide's own gradient/image, tint layers ignored.
+    // Otherwise blend the see-through layers (outermost first) onto the opaque color. Numbers only.
+    if (!base && !overlayImg) base = [6, 10, 20];
+    if (base && !overlayImg) {
+      let c = base.slice(0, 3);
+      for (let i = tint.length - 1; i >= 0; i--) { const t = tint[i]; c = c.map((x, k) => Math.round(t[k] * t[3] + x * (1 - t[3]))); }
+      overlayBg = "rgb(" + c.join(", ") + ")";
     }
     // Otherwise an opaque dark base under the slide's own gradient/image, so the overlay is never see-through.
     if (!overlayBg) overlayBg = "#060a14";
@@ -1369,7 +1374,7 @@ function ZoomWrap({ children, enabled, link, fill }) {
       const list = slide ? Array.from(slide.querySelectorAll("[data-vela-zoomable]")).filter((z) => z.getBoundingClientRect().width > 0) : [];
       const next = list[list.indexOf(el) + dir];
       close();
-      if (next && list.includes(el)) next.dispatchEvent(new Event("vela-zoom-open"));
+      if (next && list.includes(el)) next.dispatchEvent(new CustomEvent("vela-zoom-open", { detail: { key: keyOpenRef.current } }));
     });
     // SlidePanel asks an open zoom to close when the browser leaves fullscreen on Esc.
     window.addEventListener("vela-close-zoom", close);
@@ -1384,7 +1389,7 @@ function ZoomWrap({ children, enabled, link, fill }) {
   useEffect(() => {
     const el = sourceRef.current;
     if (!enabled || !el) return;
-    const open = () => setZoomed(true);
+    const open = (e) => { keyOpenRef.current = !!(e.detail && e.detail.key); setZoomed(true); };
     el.addEventListener("vela-zoom-open", open);
     return () => el.removeEventListener("vela-zoom-open", open);
   }, [enabled]);

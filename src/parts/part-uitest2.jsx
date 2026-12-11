@@ -5981,6 +5981,47 @@ uiSuite("zoom-overlay-bg", [
       await _waitFor(() => !_$("[data-vela-zoom]"), 2000);
     } finally { if (_$("[data-vela-zoom]")) { _key("Escape"); await _wait(200); } await _mrdUndoTo(past); await _selectFirstModule(); }
   }},
+  { name: "ZB5: a half-transparent dark slide tints the overlay darker than the canvas, still opaque", fn: async () => {
+    const past = _hooks().getHistoryCounts().past;
+    try {
+      await _exitFullscreen(); await _selectFirstModule();
+      _hooks().injectBlocks([{ type: "svg", markup: '<svg viewBox="0 0 100 40" xmlns="http://www.w3.org/2000/svg"><text x="5" y="25" fill="{{color}}">zqxzoom</text></svg>' }], { bg: "rgba(0,0,0,0.5)", bgGradient: "" });
+      await _wait(300);
+      const z = await _waitFor(() => _$("[data-vela-zoomable]"), 2000).catch(() => { throw new Error("no zoomable block"); });
+      const root = z.closest("[data-vela-slide-content]");
+      let canvas = null;
+      for (let n = root && root.parentElement; n && !canvas; n = n.parentElement) { const c = getComputedStyle(n).backgroundColor; if (/^rgb\(\d+, \d+, \d+\)$/.test(c)) canvas = c.match(/\d+/g).map(Number); }
+      _click(z.querySelector("[data-zoom-badge]"));
+      const ov = await _waitFor(() => _$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("the badge did not open the zoom"); });
+      const bg = getComputedStyle(ov).backgroundColor;
+      if (!/^rgb\(\d+, \d+, \d+\)$/.test(bg)) throw new Error("overlay background is not opaque: " + bg);
+      const m = bg.match(/\d+/g).map(Number);
+      if (canvas && m[0] + m[1] + m[2] >= canvas[0] + canvas[1] + canvas[2] && canvas[0] + canvas[1] + canvas[2] > 0) throw new Error("overlay " + bg + " lost the slide tint (canvas " + canvas.join(",") + ")");
+      _key("Escape");
+      await _waitFor(() => !_$("[data-vela-zoom]"), 2000);
+    } finally { if (_$("[data-vela-zoom]")) { _key("Escape"); await _wait(200); } await _mrdUndoTo(past); await _selectFirstModule(); }
+  }},
+  { name: "ZB6: after an arrow step between zooms, Esc returns focus to a badge (keyboard open)", fn: async () => {
+    const past = _hooks().getHistoryCounts().past;
+    try {
+      await _exitFullscreen(); await _selectFirstModule();
+      await _mrdInject([{ type: "image", src: _rfiSrc(320, 200, 0) }, { type: "image", src: _rfiSrc(200, 320, 1) }], { imageCols: undefined }, (v) => _tlLoaded(v) === 2 ? v : null);
+      await _mrdFrame();
+      await _wait(300);
+      const zs = await _waitFor(() => { const l = _$$("[data-vela-zoomable]").filter((z) => z.getBoundingClientRect().width > 0); return l.length >= 2 ? l : null; }, 2000).catch(() => { throw new Error("need two zoomable blocks"); });
+      const badge = zs[0].querySelector("[data-zoom-badge]");
+      badge.focus();
+      badge.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      const ov = await _waitFor(() => _$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("the badge did not open the zoom"); });
+      await _wait(100);
+      _key("ArrowRight");
+      await _wait(300);
+      if (!_$("[data-vela-zoom]")) throw new Error("the arrow key did not open the next zoom (zoomables " + zs.length + ", widths " + zs.map((z) => Math.round(z.getBoundingClientRect().width)).join("/") + ", active " + (document.activeElement && document.activeElement.tagName) + ")");
+      _key("Escape");
+      await _waitFor(() => !_$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("Esc did not close the zoom"); });
+      if (!document.activeElement || !document.activeElement.hasAttribute("data-zoom-badge")) throw new Error("focus did not return to a badge after an arrow step");
+    } finally { if (_$("[data-vela-zoom]")) { _key("Escape"); await _wait(200); } await _mrdUndoTo(past); await _selectFirstModule(); }
+  }},
 ]);
 
 // v13.98 editor search result grid: matched slides as previews in place of the canvas.
