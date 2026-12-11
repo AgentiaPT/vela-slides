@@ -5932,7 +5932,7 @@ uiSuite("zoom-overlay-bg", [
       const z = await _waitFor(() => _$("[data-vela-zoomable]"), 2000).catch(() => { throw new Error("no zoomable block"); });
       const badge = z.querySelector("[data-zoom-badge]");
       badge.focus();
-      _click(badge);
+      badge.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
       const ov = await _waitFor(() => _$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("the badge did not open the zoom"); });
       const cs = getComputedStyle(ov);
       if (!/^rgb\((\d+), (\d+), (\d+)\)$/.test(cs.backgroundColor)) throw new Error("overlay color is not opaque: " + cs.backgroundColor);
@@ -5941,6 +5941,27 @@ uiSuite("zoom-overlay-bg", [
       _key("Escape");
       await _waitFor(() => !_$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("Esc did not close the zoom"); });
       if (document.activeElement !== badge) throw new Error("focus did not return to the badge");
+    } finally { if (_$("[data-vela-zoom]")) { _key("Escape"); await _wait(200); } await _mrdUndoTo(past); await _selectFirstModule(); }
+  }},
+  { name: "ZB4: a slide with no color of its own gets the canvas color behind it; a mouse open leaves focus alone", fn: async () => {
+    const past = _hooks().getHistoryCounts().past;
+    try {
+      await _exitFullscreen(); await _selectFirstModule();
+      _hooks().injectBlocks([{ type: "svg", markup: '<svg viewBox="0 0 100 40" xmlns="http://www.w3.org/2000/svg"><text x="5" y="25" fill="{{color}}">zqxzoom</text></svg>' }], { bg: "", bgGradient: "" });
+      await _wait(300);
+      const z = await _waitFor(() => _$("[data-vela-zoomable]"), 2000).catch(() => { throw new Error("no zoomable block"); });
+      const root = z.closest("[data-vela-slide-content]");
+      let want = "";
+      for (let n = root && root.parentElement; n && !want; n = n.parentElement) { const c = getComputedStyle(n).backgroundColor; if (/^rgb\(\d+, \d+, \d+\)$/.test(c)) want = c; }
+      const badge = z.querySelector("[data-zoom-badge]");
+      document.activeElement?.blur?.();
+      _click(badge);
+      const ov = await _waitFor(() => _$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("the badge did not open the zoom"); });
+      const got = getComputedStyle(ov).backgroundColor;
+      if (want && got !== want) throw new Error("overlay " + got + ", canvas behind the slide " + want);
+      _key("Escape");
+      await _waitFor(() => !_$("[data-vela-zoom]"), 2000);
+      if (document.activeElement === badge) throw new Error("a mouse open put focus on the badge (Space would reopen the zoom)");
     } finally { if (_$("[data-vela-zoom]")) { _key("Escape"); await _wait(200); } await _mrdUndoTo(past); await _selectFirstModule(); }
   }},
   { name: "ZB2: a see-through slide background never gives a see-through overlay; the hint color is fixed", fn: async () => {
