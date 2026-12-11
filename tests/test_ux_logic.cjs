@@ -113,5 +113,21 @@ if (/case "TOGGLE_SLIDE_HIDDEN":/.test(reducer)) ok("reducer has TOGGLE_SLIDE_HI
 if (/case "INSERT_ITEM":/.test(reducer) && /afterId/.test(reducer)) ok("reducer has INSERT_ITEM with afterId"); else bad("reducer INSERT_ITEM missing");
 if (/case "DRAG_REORDER":/.test(reducer)) ok("reducer keeps DRAG_REORDER"); else bad("DRAG_REORDER missing");
 
+// editorSearchView — the editor search list follows a deferred query (dq) that
+// can lag the field (q). While it lags, the list is "pending": no "No matches",
+// no count, and Enter must open the CURRENT query's top result, not a stale row.
+{
+  let view = null;
+  try { view = eval("(" + fn(list, "editorSearchView") + ")"); } catch (e) { bad("editorSearchView exists", e.message); }
+  if (view) {
+    eq("view: in sync, no rows -> No matches", view("zz", "zz", 0), { pending: false, noMatches: true, staleRows: false });
+    eq("view: lagging query -> pending, no No matches", view("zqx", "zq", 0), { pending: true, noMatches: false, staleRows: true });
+    eq("view: first keystroke (dq empty) -> pending", view("z", "", 0), { pending: true, noMatches: false, staleRows: true });
+    eq("view: in sync with rows", view("zz", "zz", 3), { pending: false, noMatches: false, staleRows: false });
+    eq("view: empty query -> nothing", view("", "", 0), { pending: false, noMatches: false, staleRows: false });
+    eq("view: cleared field, old rows still deferred -> pending", view("", "zz", 2), { pending: true, noMatches: false, staleRows: true });
+  }
+}
+
 console.log(`\n  ${pass} passed, ${fail} failed`);
 process.exit(fail ? 2 : 0);

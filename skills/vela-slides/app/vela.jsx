@@ -9691,7 +9691,7 @@ function searchFoldRun(run) {
 // Fold once per text, across keystrokes: folded texts are cached by value (a
 // value cache is never stale), within a total size budget; cleared when full.
 // searchFoldText: the fold, no cache (slide text is folded once into the
-// per-slide cache, searchSlideTexts). searchFold: the same with a value cache,
+// per-slide cache, searchSlideData). searchFold: the same with a value cache,
 // for the short strings folded on every keystroke (slide titles, section
 // names, queries). A value cache is never stale. Its budget counts input +
 // output units (a fold can grow a string, U+FB2C -> 3 units); cleared when full.
@@ -9737,6 +9737,13 @@ function searchCharInfo(ch) {
   }
   return c;
 }
+function searchSigmaFold(text, o) {
+  let a = Math.max(0, o - 16), b = Math.min(text.length, o + 17);
+  if (a > 0 && (text.charCodeAt(a) & 0xfc00) === 0xdc00) a--; // no cut pair
+  if (b < text.length && (text.charCodeAt(b) & 0xfc00) === 0xdc00) b++;
+  const lowWin = text.slice(a, b).toLowerCase();
+  return lowWin.charAt(text.slice(a, o).toLowerCase().length) || "σ";
+}
 function searchFoldMap(text, minUnits = Infinity) {
   let f = "", prevLetter = false, o = 0;
   const map = [];
@@ -9748,8 +9755,13 @@ function searchFoldMap(text, minUnits = Infinity) {
     }
     const c = searchCharInfo(text.slice(o, o + n));
     if (!(prevLetter && c.dia)) {
-      for (let k = 0; k < c.g.length; k++) map.push(o);
-      f += c.g;
+      // Σ lower-cases by context (ς at a word end, else σ), as in the
+      // whole-text fold: lower-case a window around it and take the unit at
+      // the window-relative output index (prefix lower-case length, so a
+      // length-changing letter before it, such as "İ", is counted right).
+      const g = cp === 0x3a3 ? searchSigmaFold(text, o) : c.g;
+      for (let k = 0; k < g.length; k++) map.push(o);
+      f += g;
       prevLetter = c.letter;
     }
     o += n;
@@ -9874,24 +9886,44 @@ function searchFieldTier(low, terms, phraseNorm, norm) {
 // Per-slide search cache: the slideSearchTexts entries of a slide, each with
 // its fold (low) and, on first use, its phrase form (norm), plus the folded
 // notes. Keyed by the slide OBJECT in a WeakMap, so it is built once per slide
-// and dropped with it. Sound because no code path edits a slide object in
-// place: the reducer and the Vera engine always make new slide objects (the
+// and dropped with it. Sound because no production path edits a slide object
+// in place: the reducer and the Vera engine always make new slide objects (the
 // engine works on a deep copy). tests/test_reducer.cjs (every action type) and
 // tests/test_engine_tools.cjs (C4, every editing tool) fail if that changes.
+// The one exception is the dev-only test hook mutateBlocksInPlaceForTest
+// (part-app.jsx), which no search test uses.
 // A non-object slide is not cached.
-const _searchSlideCache = new WeakMap();
+// Memory: entries point at the slide's own strings (no copy) and add the
+// folded, collapsed and phrase forms, about 1-4x the slide text for text that
+// is searched. Old slide objects kept by undo history (MAX_HISTORY) keep their
+// entries while history holds them. _searchSlideCacheSize counts the UTF-16
+// units the cache adds; above the budget the cache starts again as a new
+// WeakMap (slides are prepared again on the next search: slower once, never
+// stale). The count only grows (GC is not observed), so a reset can come early.
+const SEARCH_SLIDE_CACHE_BUDGET = 96e6;
+let _searchSlideCacheBudget = SEARCH_SLIDE_CACHE_BUDGET;
+let _searchSlideCache = new WeakMap();
+let _searchSlideCacheSize = 0;
+function searchSlideCacheAdd(n) {
+  _searchSlideCacheSize += n;
+  if (_searchSlideCacheSize > _searchSlideCacheBudget) { _searchSlideCache = new WeakMap(); _searchSlideCacheSize = 0; }
+}
 function searchSlideData(slide) {
   let d = slide && typeof slide === "object" ? _searchSlideCache.get(slide) : undefined;
   if (d) return d;
   const texts = slideSearchTexts(slide);
-  for (const t of texts) t.low = searchFoldText(t.text);
+  let size = 0;
+  for (const t of texts) { t.low = searchFoldText(t.text); size += t.low.length; }
   const notes = typeof slide?.notes === "string" ? { text: slide.notes, low: searchFoldText(slide.notes), notes: true } : null;
+  if (notes) size += notes.low.length;
   d = { texts, notes, notesLow: notes ? notes.low : null };
-  if (slide && typeof slide === "object") _searchSlideCache.set(slide, d);
+  if (slide && typeof slide === "object") { searchSlideCacheAdd(size); _searchSlideCache.set(slide, d); }
   return d;
 }
-function searchSlideTexts(slide) { return searchSlideData(slide).texts; }
-function searchTextNorm(t) { return t.norm === undefined ? (t.norm = searchNormFolded(t.low)) : t.norm; }
+function searchTextNorm(t) {
+  if (t.norm === undefined) { t.norm = searchNormFolded(t.low); searchSlideCacheAdd(t.norm.length); }
+  return t.norm;
+}
 // Whitespace-collapsed text of an entry (and its fold, for ASCII text), made on
 // first use and kept on the entry: the snippet of a later keystroke runs no
 // regex over the field.
@@ -9899,6 +9931,7 @@ function searchTextFlat(t) {
   if (t.flat === undefined) {
     t.flat = t.text.replace(/\s+/g, " ");
     t.flatLow = _searchNonAscii.test(t.flat) ? null : t.flat.toLowerCase();
+    searchSlideCacheAdd(t.flat.length + (t.flatLow ? t.flatLow.length : 0));
   }
   return t;
 }
@@ -14563,6 +14596,14 @@ function ConceptRow({ item, selected, laneId, dispatch, maxTime, globalMaxSlideD
 // rendered only as React text (HighlightText); no deck value reaches a style,
 // URL or attribute. Not rendered in Present: the list panel stays mounted under
 // the Present overlay, and the Present field is found by its placeholder.
+// View state of the editor search list, which follows a deferred query dq
+// that can lag the field's query q. pending: the list still shows an older
+// query, so it shows no "No matches" and no count (no flash on a keystroke).
+// staleRows: the rows are not the field's query; Enter then searches q itself.
+function editorSearchView(q, dq, n) {
+  const pending = dq !== q;
+  return { pending, noMatches: !pending && !!q && n === 0, staleRows: pending };
+}
 function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, focusReq, focusTick, onCollapse, onOpenResult, children }) {
   const [query, setQuery] = useState("");
   const q = query.toLowerCase().trim();
@@ -14577,8 +14618,11 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
   const savedTop = useRef(0);   // tree scroll position when the query started
   const opened = useRef(false); // a result was opened during this query
   const scroller = () => boxRef.current?.parentElement || null;
+  const view = editorSearchView(q, dq, rows.length);
   const open = (i) => {
-    const r = rows[i];
+    // Enter typed before the list caught up: open the top result of the
+    // field's own query (a fresh search), never a row of an older query.
+    const r = view.staleRows ? searchDeck(lanes, q, { notes: true, sections: true })[0] : rows[i];
     if (!r) return;
     opened.current = true;
     onOpenResult(r);
@@ -14638,6 +14682,7 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
     // copy/paste, undo, arrows, f, e, n, g ...) may fire while the user types.
     e.stopPropagation();
     if (e.nativeEvent?.isComposing) return; // IME: Enter confirms the text
+    if (e.key === "Enter" && view.staleRows) { e.preventDefault(); if (q) open(0); return; }
     nav.onKey(e);
   };
   const clear = () => { setQuery(""); inputRef.current?.focus(); };
@@ -14672,8 +14717,10 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
             style={{ position: "absolute", right: 4, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", cursor: "pointer", color: T.textDim, fontSize: 13, lineHeight: 1, padding: "4px 6px" }}>✕</button>}
         </div>
         {q && <div data-testid="editor-search-count" style={{ display: "flex", justifyContent: "space-between", padding: "6px 4px 0", fontFamily: FONT.mono, fontSize: 13, color: T.textDim }}>
-          <span data-testid="editor-search-count-pos">{rows.length ? nav.sel + 1 : 0} / {rows.length}</span>
-          <span data-testid="editor-search-count-total">{rows.length} {rows.length === 1 ? "slide" : "slides"}</span>
+          {view.pending
+            ? <span data-testid="editor-search-count-pending">…</span>
+            : <><span data-testid="editor-search-count-pos">{rows.length ? nav.sel + 1 : 0} / {rows.length}</span>
+              <span data-testid="editor-search-count-total">{rows.length} {rows.length === 1 ? "slide" : "slides"}</span></>}
         </div>}
       </div>}
       <div ref={treeRef} style={{ display: show ? "none" : undefined }}>{children}</div>
@@ -14683,7 +14730,7 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
           prevSection = r.sectionId;
           const selected = i === nav.sel;
           return <React.Fragment key={r.key}>
-            {head && <div data-testid="editor-search-section" style={{ padding: "8px 16px 2px", fontFamily: FONT.mono, fontSize: 13, fontWeight: 700, letterSpacing: "0.04em", textTransform: "uppercase", color: r.sectionId === selectedId ? T.accent : T.textDim, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}><HighlightText text={r.sectionTitle} q={q} /></div>}
+            {head && <div data-testid="editor-search-section" style={{ padding: "8px 16px 2px", fontFamily: FONT.mono, fontSize: 13, fontWeight: 700, letterSpacing: "0.04em", textTransform: "uppercase", color: r.sectionId === selectedId ? T.accent : T.textDim, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}><HighlightText text={r.sectionTitle} q={dq} /></div>}
             <SearchResultRow
               rowRef={(el) => { if (selected) nav.selRef.current = el; }}
               testid="editor-search-row"
@@ -14694,7 +14741,7 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
             />
           </React.Fragment>;
         })}
-        {!rows.length && <div data-testid="editor-search-no-matches" style={{ padding: "20px 16px", fontFamily: FONT.body, fontSize: 13, color: T.textDim, textAlign: "center" }}>No matches</div>}
+        {view.noMatches && <div data-testid="editor-search-no-matches" style={{ padding: "20px 16px", fontFamily: FONT.body, fontSize: 13, color: T.textDim, textAlign: "center" }}>No matches</div>}
       </div>}
     </>
   );
@@ -24044,6 +24091,47 @@ const _esfOpen = async (q, want) => {
   _key("Enter");
   await _waitFor(() => _pdSame(_pdSel(), want), 1500).catch(() => { throw new Error(`Enter did not open ${q}`); });
 };
+// The editor result list follows a deferred query (React.useDeferredValue).
+// While it lags the field: no "No matches" / "0 / 0" flash, and an Enter
+// typed in the same tick opens the CURRENT query's top result.
+uiSuite("editor-search-deferred", [
+  { name: "ESD1: no 'No matches' or '0 / 0' flash on the first keystroke of a matching query", fn: async () => {
+    let obs = null;
+    try {
+      await _esStart();
+      const seen = [];
+      const check = () => {
+        if (_$("[data-testid='editor-search-no-matches']")) seen.push("no-matches");
+        const c = _esCount(); if (c && c.startsWith("0 / 0")) seen.push("count " + c);
+      };
+      obs = new MutationObserver(check);
+      obs.observe(document.body, { subtree: true, childList: true, characterData: true });
+      _type(_esInput(), "e"); check(); // one keystroke; "e" matches the demo deck
+      await _waitFor(() => _esRows().length > 0, 2000).catch(() => { throw new Error("no rows for 'e'"); });
+      await _wait(100);
+      if (seen.length) throw new Error("flashed while the list caught up: " + [...new Set(seen)].join(", "));
+    } finally { obs?.disconnect(); await _esEnd(null); }
+  }},
+  { name: "ESD2: Enter in the same tick as the last keystroke opens the current query's top result", fn: async () => {
+    let past = null;
+    try {
+      await _esStart();
+      past = _esPast();
+      _hooks().injectBlocks([_seH("zqxdq alpha")]); await _wait(150);
+      const s0 = _pdSel();
+      _key("ArrowRight"); await _wait(150);
+      _hooks().injectBlocks([_seH("zqxdqzz beta")]); await _wait(150);
+      const s1 = _pdSel();
+      _key("ArrowLeft"); await _wait(150);
+      _type(_esInput(), "zqxdq");
+      await _waitFor(() => _esRows().length === 2, 1500).catch(() => { throw new Error("no 2 rows for zqxdq"); });
+      if (!_pdSame(_pdSel(), s0)) throw new Error("setup: not on the first slide");
+      // Same tick: the deferred list still shows "zqxdq" (top row = slide 0).
+      _type(_esInput(), "zqxdqz"); _type(_esInput(), "zqxdqzz"); _key("Enter");
+      await _waitFor(() => _pdSame(_pdSel(), s1), 1500).catch(() => { throw new Error("Enter opened a stale row, not the zqxdqzz slide"); });
+    } finally { await _esEnd(past); }
+  }},
+]);
 uiSuite("editor-search-flash", [
   { name: "ESF1: Enter on a block match outlines that block; the outline goes within 2.5 s; no undo step, no deck change", fn: async () => {
     let p = null;
@@ -34979,8 +35067,12 @@ export default function App() {
       // Replace the current slide's blocks (Editor UX / alignment suites: place
       // a known centered heading and assert the editor path renders it centered).
       injectBlocks: (blocks, extra) => _patchCurrent({ blocks, ...(extra || {}) }),
-      // Keep the slide object identity while its block arrangement changes. This
-      // reproduces storage/live-update renders that must not reuse old image caps.
+      // Test-only: change the block arrangement while keeping the slide object
+      // identity, to prove render caches do not reuse old image caps. No
+      // production path edits a slide in place (the reducer and the Vera engine
+      // always make new slide objects; see searchSlideData in part-slides.jsx,
+      // whose per-slide search cache relies on this). This hook does not
+      // refresh that search cache, so do not search after using it.
       mutateBlocksInPlaceForTest: (blocks, extra) => {
         const s = _localSyncState.current;
         if (!s?.selectedId) return false;

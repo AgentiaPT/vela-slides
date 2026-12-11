@@ -5880,6 +5880,47 @@ const _esfOpen = async (q, want) => {
   _key("Enter");
   await _waitFor(() => _pdSame(_pdSel(), want), 1500).catch(() => { throw new Error(`Enter did not open ${q}`); });
 };
+// The editor result list follows a deferred query (React.useDeferredValue).
+// While it lags the field: no "No matches" / "0 / 0" flash, and an Enter
+// typed in the same tick opens the CURRENT query's top result.
+uiSuite("editor-search-deferred", [
+  { name: "ESD1: no 'No matches' or '0 / 0' flash on the first keystroke of a matching query", fn: async () => {
+    let obs = null;
+    try {
+      await _esStart();
+      const seen = [];
+      const check = () => {
+        if (_$("[data-testid='editor-search-no-matches']")) seen.push("no-matches");
+        const c = _esCount(); if (c && c.startsWith("0 / 0")) seen.push("count " + c);
+      };
+      obs = new MutationObserver(check);
+      obs.observe(document.body, { subtree: true, childList: true, characterData: true });
+      _type(_esInput(), "e"); check(); // one keystroke; "e" matches the demo deck
+      await _waitFor(() => _esRows().length > 0, 2000).catch(() => { throw new Error("no rows for 'e'"); });
+      await _wait(100);
+      if (seen.length) throw new Error("flashed while the list caught up: " + [...new Set(seen)].join(", "));
+    } finally { obs?.disconnect(); await _esEnd(null); }
+  }},
+  { name: "ESD2: Enter in the same tick as the last keystroke opens the current query's top result", fn: async () => {
+    let past = null;
+    try {
+      await _esStart();
+      past = _esPast();
+      _hooks().injectBlocks([_seH("zqxdq alpha")]); await _wait(150);
+      const s0 = _pdSel();
+      _key("ArrowRight"); await _wait(150);
+      _hooks().injectBlocks([_seH("zqxdqzz beta")]); await _wait(150);
+      const s1 = _pdSel();
+      _key("ArrowLeft"); await _wait(150);
+      _type(_esInput(), "zqxdq");
+      await _waitFor(() => _esRows().length === 2, 1500).catch(() => { throw new Error("no 2 rows for zqxdq"); });
+      if (!_pdSame(_pdSel(), s0)) throw new Error("setup: not on the first slide");
+      // Same tick: the deferred list still shows "zqxdq" (top row = slide 0).
+      _type(_esInput(), "zqxdqz"); _type(_esInput(), "zqxdqzz"); _key("Enter");
+      await _waitFor(() => _pdSame(_pdSel(), s1), 1500).catch(() => { throw new Error("Enter opened a stale row, not the zqxdqzz slide"); });
+    } finally { await _esEnd(past); }
+  }},
+]);
 uiSuite("editor-search-flash", [
   { name: "ESF1: Enter on a block match outlines that block; the outline goes within 2.5 s; no undo step, no deck change", fn: async () => {
     let p = null;

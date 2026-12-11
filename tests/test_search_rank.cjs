@@ -10,7 +10,7 @@ const a = src.indexOf("function getSlideSource(");
 const b = src.indexOf("// Highlighted text:");
 if (a < 0 || b < a) throw new Error("search engine region not found in part-slides.jsx");
 // eslint-disable-next-line no-new-func
-const E = new Function(src.slice(a, b) + "\nreturn { searchDeck, searchScore, searchTerms, searchNear, searchNorm, searchFieldTier, matchSlide, splitHighlight, searchFold: typeof searchFold === \"function\" ? searchFold : null, foldCacheSize: () => (typeof _searchFoldTextSize === \"number\" ? _searchFoldTextSize : null), clearFoldCache: () => { if (typeof _searchFoldTexts !== \"undefined\") { _searchFoldTexts.clear(); _searchFoldTextSize = 0; } }, slideCache: typeof _searchSlideCache !== \"undefined\" ? _searchSlideCache : null };")();
+const E = new Function(src.slice(a, b) + "\nreturn { searchDeck, searchScore, searchTerms, searchNear, searchNorm, searchFieldTier, matchSlide, splitHighlight, searchFold: typeof searchFold === \"function\" ? searchFold : null, foldCacheSize: () => (typeof _searchFoldTextSize === \"number\" ? _searchFoldTextSize : null), clearFoldCache: () => { if (typeof _searchFoldTexts !== \"undefined\") { _searchFoldTexts.clear(); _searchFoldTextSize = 0; } }, slideCache: () => (typeof _searchSlideCache !== \"undefined\" ? _searchSlideCache : null), slideCacheSize: () => (typeof _searchSlideCacheSize === \"number\" ? _searchSlideCacheSize : null), slideCacheBudget: (n) => { if (typeof SEARCH_SLIDE_CACHE_BUDGET === \"undefined\") return null; _searchSlideCacheBudget = n; return n; } };")();
 
 let pass = 0, fail = 0;
 const ok = (n) => { pass++; console.log("  ✅ " + n); };
@@ -104,6 +104,14 @@ console.log("Search relevance");
   eq("R15 Greek final sigma: hit in place", hl("ΟΔΟΣ code", "code"), "ΟΔΟΣ [code]");
   eq("R15 Greek: hit after a cancelling change", hl("ό\u0301ΟΣ code", "code"), "ό\u0301ΟΣ [code]");
   eq("R15 NFD Hangul: hit in place", hl("\u1100\u1161 code", "code"), "\u1100\u1161 [code]");
+  // Greek final sigma: the map gives Σ its context fold (ς at a word end), as
+  // the whole-text fold does, so a typed "οδος" highlights and snippets.
+  eq("R15 Greek final sigma: query with ς highlights", hl("ΟΔΟΣ x", "οδος"), "[ΟΔΟΣ] x");
+  eq("R15 Greek: mid-word Σ stays σ", hl("ΟΔΟΣΟΣ x", "οδοσος"), "[ΟΔΟΣΟΣ] x");
+  eq("R15 Greek: İ before Σ keeps the context", hl("İΣ οδος ΟΔΟΣ", "οδος"), "İΣ [οδος] [ΟΔΟΣ]");
+  eq("R15 Greek: row found and highlighted", hl("Η ΚΕΝΤΡΙΚΗ ΟΔΟΣ", "οδος"), "Η ΚΕΝΤΡΙΚΗ [ΟΔΟΣ]");
+  const gs = E.matchSlide({ blocks: [H("H"), T("x".repeat(120) + " Η ΚΕΝΤΡΙΚΗ ΟΔΟΣ " + "y".repeat(120))] }, 0, "οδος", null).snippet;
+  gs.includes("ΟΔΟΣ") ? ok("R15 Greek: snippet shows the hit") : bad("R15 Greek snippet", JSON.stringify(gs));
   eq("R15 lone surrogate query: no hit inside an emoji", hl("😀😁", "\uDE00"), "😀😁");
   eq("R15 emoji query: whole emoji", hl("x😀y", "😀"), "x[😀]y");
   eq("R15 part of a multi-unit fold is not a hit", hl("\ufb2c b", "\u05e9"), "\ufb2c b");
@@ -128,9 +136,21 @@ console.log("Search relevance");
   eq("R16 edited slide (new object) finds the new text", keys1(lanes2, "zqxnew"), ["a:0"]);
   eq("R16 edited slide drops the old text", keys1(lanes2, "zqxold"), []);
   eq("R16 the old object still answers for itself", keys1(lanes1, "zqxold"), ["a:0"]);
-  if (E.slideCache) {
-    E.slideCache.has(s1) && E.slideCache.has(s2) ? ok("R16 slides are cached by object (WeakMap)") : bad("R16 cache", "slide not cached");
+  const cache = E.slideCache();
+  if (cache) {
+    cache.has(s1) && cache.has(s2) ? ok("R16 slides are cached by object (WeakMap)") : bad("R16 cache", "slide not cached");
   } else bad("R16 cache", "no per-slide cache");
+  // Memory cap: the cache counts the units it adds; over the cap it starts a
+  // fresh WeakMap (slides are prepared again; never a stale entry).
+  if (E.slideCacheBudget(2000) === 2000) {
+    const big = (k) => ({ blocks: [H("Big " + k), T("\ufb2c".repeat(600) + " zqxbig" + k)] });
+    const bigLanes = deck(sec("b", 0, big(1), big(2), big(3), big(4)));
+    eq("R16 search under a tiny cap still finds everything", keys1(bigLanes, "zqxbig").length, 4);
+    const sz = E.slideCacheSize();
+    sz !== null && sz <= 2000 + 4000 ? ok("R16 cache size stays near the cap (" + sz + ")") : bad("R16 cache size", String(sz));
+    eq("R16 after a reset the edited text is still found", keys1(deck(sec("b", 0, { ...big(1), blocks: [H("x"), T("zqxafter")] })), "zqxafter"), ["b:0"]);
+    E.slideCacheBudget(96e6);
+  } else bad("R16 cache budget", "no budget");
 }
 function keys1(lanes, q) { return E.searchDeck(lanes, q, { notes: true, sections: false }).map((r) => r.key); }
 }

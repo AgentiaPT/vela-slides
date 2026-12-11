@@ -570,7 +570,7 @@ function searchFoldRun(run) {
 // Fold once per text, across keystrokes: folded texts are cached by value (a
 // value cache is never stale), within a total size budget; cleared when full.
 // searchFoldText: the fold, no cache (slide text is folded once into the
-// per-slide cache, searchSlideTexts). searchFold: the same with a value cache,
+// per-slide cache, searchSlideData). searchFold: the same with a value cache,
 // for the short strings folded on every keystroke (slide titles, section
 // names, queries). A value cache is never stale. Its budget counts input +
 // output units (a fold can grow a string, U+FB2C -> 3 units); cleared when full.
@@ -616,6 +616,13 @@ function searchCharInfo(ch) {
   }
   return c;
 }
+function searchSigmaFold(text, o) {
+  let a = Math.max(0, o - 16), b = Math.min(text.length, o + 17);
+  if (a > 0 && (text.charCodeAt(a) & 0xfc00) === 0xdc00) a--; // no cut pair
+  if (b < text.length && (text.charCodeAt(b) & 0xfc00) === 0xdc00) b++;
+  const lowWin = text.slice(a, b).toLowerCase();
+  return lowWin.charAt(text.slice(a, o).toLowerCase().length) || "σ";
+}
 function searchFoldMap(text, minUnits = Infinity) {
   let f = "", prevLetter = false, o = 0;
   const map = [];
@@ -627,8 +634,13 @@ function searchFoldMap(text, minUnits = Infinity) {
     }
     const c = searchCharInfo(text.slice(o, o + n));
     if (!(prevLetter && c.dia)) {
-      for (let k = 0; k < c.g.length; k++) map.push(o);
-      f += c.g;
+      // Σ lower-cases by context (ς at a word end, else σ), as in the
+      // whole-text fold: lower-case a window around it and take the unit at
+      // the window-relative output index (prefix lower-case length, so a
+      // length-changing letter before it, such as "İ", is counted right).
+      const g = cp === 0x3a3 ? searchSigmaFold(text, o) : c.g;
+      for (let k = 0; k < g.length; k++) map.push(o);
+      f += g;
       prevLetter = c.letter;
     }
     o += n;
@@ -753,24 +765,44 @@ function searchFieldTier(low, terms, phraseNorm, norm) {
 // Per-slide search cache: the slideSearchTexts entries of a slide, each with
 // its fold (low) and, on first use, its phrase form (norm), plus the folded
 // notes. Keyed by the slide OBJECT in a WeakMap, so it is built once per slide
-// and dropped with it. Sound because no code path edits a slide object in
-// place: the reducer and the Vera engine always make new slide objects (the
+// and dropped with it. Sound because no production path edits a slide object
+// in place: the reducer and the Vera engine always make new slide objects (the
 // engine works on a deep copy). tests/test_reducer.cjs (every action type) and
 // tests/test_engine_tools.cjs (C4, every editing tool) fail if that changes.
+// The one exception is the dev-only test hook mutateBlocksInPlaceForTest
+// (part-app.jsx), which no search test uses.
 // A non-object slide is not cached.
-const _searchSlideCache = new WeakMap();
+// Memory: entries point at the slide's own strings (no copy) and add the
+// folded, collapsed and phrase forms, about 1-4x the slide text for text that
+// is searched. Old slide objects kept by undo history (MAX_HISTORY) keep their
+// entries while history holds them. _searchSlideCacheSize counts the UTF-16
+// units the cache adds; above the budget the cache starts again as a new
+// WeakMap (slides are prepared again on the next search: slower once, never
+// stale). The count only grows (GC is not observed), so a reset can come early.
+const SEARCH_SLIDE_CACHE_BUDGET = 96e6;
+let _searchSlideCacheBudget = SEARCH_SLIDE_CACHE_BUDGET;
+let _searchSlideCache = new WeakMap();
+let _searchSlideCacheSize = 0;
+function searchSlideCacheAdd(n) {
+  _searchSlideCacheSize += n;
+  if (_searchSlideCacheSize > _searchSlideCacheBudget) { _searchSlideCache = new WeakMap(); _searchSlideCacheSize = 0; }
+}
 function searchSlideData(slide) {
   let d = slide && typeof slide === "object" ? _searchSlideCache.get(slide) : undefined;
   if (d) return d;
   const texts = slideSearchTexts(slide);
-  for (const t of texts) t.low = searchFoldText(t.text);
+  let size = 0;
+  for (const t of texts) { t.low = searchFoldText(t.text); size += t.low.length; }
   const notes = typeof slide?.notes === "string" ? { text: slide.notes, low: searchFoldText(slide.notes), notes: true } : null;
+  if (notes) size += notes.low.length;
   d = { texts, notes, notesLow: notes ? notes.low : null };
-  if (slide && typeof slide === "object") _searchSlideCache.set(slide, d);
+  if (slide && typeof slide === "object") { searchSlideCacheAdd(size); _searchSlideCache.set(slide, d); }
   return d;
 }
-function searchSlideTexts(slide) { return searchSlideData(slide).texts; }
-function searchTextNorm(t) { return t.norm === undefined ? (t.norm = searchNormFolded(t.low)) : t.norm; }
+function searchTextNorm(t) {
+  if (t.norm === undefined) { t.norm = searchNormFolded(t.low); searchSlideCacheAdd(t.norm.length); }
+  return t.norm;
+}
 // Whitespace-collapsed text of an entry (and its fold, for ASCII text), made on
 // first use and kept on the entry: the snippet of a later keystroke runs no
 // regex over the field.
@@ -778,6 +810,7 @@ function searchTextFlat(t) {
   if (t.flat === undefined) {
     t.flat = t.text.replace(/\s+/g, " ");
     t.flatLow = _searchNonAscii.test(t.flat) ? null : t.flat.toLowerCase();
+    searchSlideCacheAdd(t.flat.length + (t.flatLow ? t.flatLow.length : 0));
   }
   return t;
 }
