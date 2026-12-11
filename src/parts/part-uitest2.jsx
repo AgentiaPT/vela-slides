@@ -5920,6 +5920,27 @@ uiSuite("editor-search-deferred", [
       await _waitFor(() => _pdSame(_pdSel(), s1), 1500).catch(() => { throw new Error("Enter opened a stale row, not the zqxdqzz slide"); });
     } finally { await _esEnd(past); }
   }},
+  { name: "ESD3: a click on a row while the list is pending opens the clicked row", fn: async () => {
+    let past = null;
+    try {
+      await _esStart();
+      past = _esPast();
+      _hooks().injectBlocks([_seH("zqxdq alpha")]); await _wait(150);
+      const s0 = _pdSel();
+      _key("ArrowRight"); await _wait(150);
+      _hooks().injectBlocks([_seH("zqxdqzz beta")]); await _wait(150);
+      const s1 = _pdSel();
+      _type(_esInput(), "zqxdq");
+      await _waitFor(() => _esRows().length === 2, 1500).catch(() => { throw new Error("no 2 rows for zqxdq"); });
+      if (!_pdSame(_pdSel(), s1)) throw new Error("setup: not on the second slide");
+      const row0 = _esRows()[0];
+      if (!(row0.textContent || "").includes("alpha")) throw new Error("setup: first row is not the alpha slide");
+      // Same tick: the field says "zqxdqzz" (top result = beta) while the list
+      // still shows "zqxdq"; the user clicks the alpha row they see.
+      _type(_esInput(), "zqxdqzz"); row0.click();
+      await _waitFor(() => _pdSame(_pdSel(), s0), 1500).catch(() => { throw new Error("the click did not open the clicked (alpha) row"); });
+    } finally { await _esEnd(past); }
+  }},
 ]);
 uiSuite("editor-search-flash", [
   { name: "ESF1: Enter on a block match outlines that block; the outline goes within 2.5 s; no undo step, no deck change", fn: async () => {

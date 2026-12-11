@@ -9737,12 +9737,34 @@ function searchCharInfo(ch) {
   }
   return c;
 }
+// Σ at o: ς when a cased letter comes before it and none after it, skipping
+// case-ignorable characters (the Unicode Final_Sigma rule toLowerCase uses),
+// else σ. Scans at most 16 units each way with no allocation for ASCII and
+// Greek letters. Limit: more than 16 case-ignorable units next to a Σ can give
+// a different fold than the whole text; the hit is then not highlighted (the
+// map never misplaces a hit).
+const _searchSigmaIgnorable = /[\p{Mn}\p{Me}\p{Cf}\p{Lm}\p{Sk}'.:\u00b7\u2019\u2026]/u;
+const _searchCased = /[\p{Lu}\p{Ll}\p{Lt}]/u;
+// 1 cased, 0 case-ignorable, -1 other; i is a UTF-16 index (a pair half reads
+// the whole code point).
+function _sigmaCasedAt(text, i) {
+  const c = text.charCodeAt(i);
+  if (c < 0x80) return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ? 1 : c === 39 || c === 46 || c === 58 ? 0 : -1;
+  if ((c >= 0x391 && c <= 0x3a9) || (c >= 0x3ac && c <= 0x3ce)) return 1; // Greek letters
+  const lowHalf = (c & 0xfc00) === 0xdc00 && i > 0;
+  const ch = String.fromCodePoint(text.codePointAt(lowHalf ? i - 1 : i));
+  return _searchSigmaIgnorable.test(ch) ? 0 : _searchCased.test(ch) ? 1 : -1;
+}
 function searchSigmaFold(text, o) {
-  let a = Math.max(0, o - 16), b = Math.min(text.length, o + 17);
-  if (a > 0 && (text.charCodeAt(a) & 0xfc00) === 0xdc00) a--; // no cut pair
-  if (b < text.length && (text.charCodeAt(b) & 0xfc00) === 0xdc00) b++;
-  const lowWin = text.slice(a, b).toLowerCase();
-  return lowWin.charAt(text.slice(a, o).toLowerCase().length) || "σ";
+  let j = o - 1, r = -1;
+  for (let k = 0; j >= 0 && k < 16; j--, k++) { r = _sigmaCasedAt(text, j); if (r !== 0) break; }
+  if (r !== 1) return "σ";
+  for (let j2 = o + 1, k = 0; j2 < text.length && k < 16; j2++, k++) {
+    const f = _sigmaCasedAt(text, j2);
+    if (f === 1) return "σ";
+    if (f === -1) break;
+  }
+  return "ς";
 }
 function searchFoldMap(text, minUnits = Infinity) {
   let f = "", prevLetter = false, o = 0;
@@ -9901,12 +9923,20 @@ function searchFieldTier(low, terms, phraseNorm, norm) {
 // WeakMap (slides are prepared again on the next search: slower once, never
 // stale). The count only grows (GC is not observed), so a reset can come early.
 const SEARCH_SLIDE_CACHE_BUDGET = 96e6;
+// A reset within 5 s of the previous one doubles the budget, so a deck larger
+// than the budget does not reset on every keystroke.
 let _searchSlideCacheBudget = SEARCH_SLIDE_CACHE_BUDGET;
 let _searchSlideCache = new WeakMap();
 let _searchSlideCacheSize = 0;
+let _searchSlideCacheLastReset = -Infinity;
 function searchSlideCacheAdd(n) {
   _searchSlideCacheSize += n;
-  if (_searchSlideCacheSize > _searchSlideCacheBudget) { _searchSlideCache = new WeakMap(); _searchSlideCacheSize = 0; }
+  if (_searchSlideCacheSize > _searchSlideCacheBudget) {
+    const now = Date.now();
+    if (now - _searchSlideCacheLastReset < 5000) _searchSlideCacheBudget *= 2;
+    _searchSlideCacheLastReset = now;
+    _searchSlideCache = new WeakMap(); _searchSlideCacheSize = 0;
+  }
 }
 function searchSlideData(slide) {
   let d = slide && typeof slide === "object" ? _searchSlideCache.get(slide) : undefined;
@@ -14619,10 +14649,11 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
   const opened = useRef(false); // a result was opened during this query
   const scroller = () => boxRef.current?.parentElement || null;
   const view = editorSearchView(q, dq, rows.length);
-  const open = (i) => {
-    // Enter typed before the list caught up: open the top result of the
-    // field's own query (a fresh search), never a row of an older query.
-    const r = view.staleRows ? searchDeck(lanes, q, { notes: true, sections: true })[0] : rows[i];
+  // fresh: Enter typed before the list caught up opens the top result of the
+  // field's own query (a fresh search), never a row of an older query. A click
+  // opens the row the user clicked.
+  const open = (i, fresh) => {
+    const r = fresh ? searchDeck(lanes, q, { notes: true, sections: true })[0] : rows[i];
     if (!r) return;
     opened.current = true;
     onOpenResult(r);
@@ -14682,7 +14713,7 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
     // copy/paste, undo, arrows, f, e, n, g ...) may fire while the user types.
     e.stopPropagation();
     if (e.nativeEvent?.isComposing) return; // IME: Enter confirms the text
-    if (e.key === "Enter" && view.staleRows) { e.preventDefault(); if (q) open(0); return; }
+    if (e.key === "Enter" && view.staleRows) { e.preventDefault(); if (q) open(0, true); return; }
     nav.onKey(e);
   };
   const clear = () => { setQuery(""); inputRef.current?.focus(); };
@@ -24129,6 +24160,27 @@ uiSuite("editor-search-deferred", [
       // Same tick: the deferred list still shows "zqxdq" (top row = slide 0).
       _type(_esInput(), "zqxdqz"); _type(_esInput(), "zqxdqzz"); _key("Enter");
       await _waitFor(() => _pdSame(_pdSel(), s1), 1500).catch(() => { throw new Error("Enter opened a stale row, not the zqxdqzz slide"); });
+    } finally { await _esEnd(past); }
+  }},
+  { name: "ESD3: a click on a row while the list is pending opens the clicked row", fn: async () => {
+    let past = null;
+    try {
+      await _esStart();
+      past = _esPast();
+      _hooks().injectBlocks([_seH("zqxdq alpha")]); await _wait(150);
+      const s0 = _pdSel();
+      _key("ArrowRight"); await _wait(150);
+      _hooks().injectBlocks([_seH("zqxdqzz beta")]); await _wait(150);
+      const s1 = _pdSel();
+      _type(_esInput(), "zqxdq");
+      await _waitFor(() => _esRows().length === 2, 1500).catch(() => { throw new Error("no 2 rows for zqxdq"); });
+      if (!_pdSame(_pdSel(), s1)) throw new Error("setup: not on the second slide");
+      const row0 = _esRows()[0];
+      if (!(row0.textContent || "").includes("alpha")) throw new Error("setup: first row is not the alpha slide");
+      // Same tick: the field says "zqxdqzz" (top result = beta) while the list
+      // still shows "zqxdq"; the user clicks the alpha row they see.
+      _type(_esInput(), "zqxdqzz"); row0.click();
+      await _waitFor(() => _pdSame(_pdSel(), s0), 1500).catch(() => { throw new Error("the click did not open the clicked (alpha) row"); });
     } finally { await _esEnd(past); }
   }},
 ]);

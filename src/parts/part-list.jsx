@@ -838,10 +838,11 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
   const opened = useRef(false); // a result was opened during this query
   const scroller = () => boxRef.current?.parentElement || null;
   const view = editorSearchView(q, dq, rows.length);
-  const open = (i) => {
-    // Enter typed before the list caught up: open the top result of the
-    // field's own query (a fresh search), never a row of an older query.
-    const r = view.staleRows ? searchDeck(lanes, q, { notes: true, sections: true })[0] : rows[i];
+  // fresh: Enter typed before the list caught up opens the top result of the
+  // field's own query (a fresh search), never a row of an older query. A click
+  // opens the row the user clicked.
+  const open = (i, fresh) => {
+    const r = fresh ? searchDeck(lanes, q, { notes: true, sections: true })[0] : rows[i];
     if (!r) return;
     opened.current = true;
     onOpenResult(r);
@@ -901,7 +902,7 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
     // copy/paste, undo, arrows, f, e, n, g ...) may fire while the user types.
     e.stopPropagation();
     if (e.nativeEvent?.isComposing) return; // IME: Enter confirms the text
-    if (e.key === "Enter" && view.staleRows) { e.preventDefault(); if (q) open(0); return; }
+    if (e.key === "Enter" && view.staleRows) { e.preventDefault(); if (q) open(0, true); return; }
     nav.onKey(e);
   };
   const clear = () => { setQuery(""); inputRef.current?.focus(); };

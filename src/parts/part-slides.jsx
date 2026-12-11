@@ -616,12 +616,34 @@ function searchCharInfo(ch) {
   }
   return c;
 }
+// Σ at o: ς when a cased letter comes before it and none after it, skipping
+// case-ignorable characters (the Unicode Final_Sigma rule toLowerCase uses),
+// else σ. Scans at most 16 units each way with no allocation for ASCII and
+// Greek letters. Limit: more than 16 case-ignorable units next to a Σ can give
+// a different fold than the whole text; the hit is then not highlighted (the
+// map never misplaces a hit).
+const _searchSigmaIgnorable = /[\p{Mn}\p{Me}\p{Cf}\p{Lm}\p{Sk}'.:\u00b7\u2019\u2026]/u;
+const _searchCased = /[\p{Lu}\p{Ll}\p{Lt}]/u;
+// 1 cased, 0 case-ignorable, -1 other; i is a UTF-16 index (a pair half reads
+// the whole code point).
+function _sigmaCasedAt(text, i) {
+  const c = text.charCodeAt(i);
+  if (c < 0x80) return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ? 1 : c === 39 || c === 46 || c === 58 ? 0 : -1;
+  if ((c >= 0x391 && c <= 0x3a9) || (c >= 0x3ac && c <= 0x3ce)) return 1; // Greek letters
+  const lowHalf = (c & 0xfc00) === 0xdc00 && i > 0;
+  const ch = String.fromCodePoint(text.codePointAt(lowHalf ? i - 1 : i));
+  return _searchSigmaIgnorable.test(ch) ? 0 : _searchCased.test(ch) ? 1 : -1;
+}
 function searchSigmaFold(text, o) {
-  let a = Math.max(0, o - 16), b = Math.min(text.length, o + 17);
-  if (a > 0 && (text.charCodeAt(a) & 0xfc00) === 0xdc00) a--; // no cut pair
-  if (b < text.length && (text.charCodeAt(b) & 0xfc00) === 0xdc00) b++;
-  const lowWin = text.slice(a, b).toLowerCase();
-  return lowWin.charAt(text.slice(a, o).toLowerCase().length) || "σ";
+  let j = o - 1, r = -1;
+  for (let k = 0; j >= 0 && k < 16; j--, k++) { r = _sigmaCasedAt(text, j); if (r !== 0) break; }
+  if (r !== 1) return "σ";
+  for (let j2 = o + 1, k = 0; j2 < text.length && k < 16; j2++, k++) {
+    const f = _sigmaCasedAt(text, j2);
+    if (f === 1) return "σ";
+    if (f === -1) break;
+  }
+  return "ς";
 }
 function searchFoldMap(text, minUnits = Infinity) {
   let f = "", prevLetter = false, o = 0;
@@ -780,12 +802,20 @@ function searchFieldTier(low, terms, phraseNorm, norm) {
 // WeakMap (slides are prepared again on the next search: slower once, never
 // stale). The count only grows (GC is not observed), so a reset can come early.
 const SEARCH_SLIDE_CACHE_BUDGET = 96e6;
+// A reset within 5 s of the previous one doubles the budget, so a deck larger
+// than the budget does not reset on every keystroke.
 let _searchSlideCacheBudget = SEARCH_SLIDE_CACHE_BUDGET;
 let _searchSlideCache = new WeakMap();
 let _searchSlideCacheSize = 0;
+let _searchSlideCacheLastReset = -Infinity;
 function searchSlideCacheAdd(n) {
   _searchSlideCacheSize += n;
-  if (_searchSlideCacheSize > _searchSlideCacheBudget) { _searchSlideCache = new WeakMap(); _searchSlideCacheSize = 0; }
+  if (_searchSlideCacheSize > _searchSlideCacheBudget) {
+    const now = Date.now();
+    if (now - _searchSlideCacheLastReset < 5000) _searchSlideCacheBudget *= 2;
+    _searchSlideCacheLastReset = now;
+    _searchSlideCache = new WeakMap(); _searchSlideCacheSize = 0;
+  }
 }
 function searchSlideData(slide) {
   let d = slide && typeof slide === "object" ? _searchSlideCache.get(slide) : undefined;

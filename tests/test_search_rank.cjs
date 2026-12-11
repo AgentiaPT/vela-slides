@@ -10,7 +10,7 @@ const a = src.indexOf("function getSlideSource(");
 const b = src.indexOf("// Highlighted text:");
 if (a < 0 || b < a) throw new Error("search engine region not found in part-slides.jsx");
 // eslint-disable-next-line no-new-func
-const E = new Function(src.slice(a, b) + "\nreturn { searchDeck, searchScore, searchTerms, searchNear, searchNorm, searchFieldTier, matchSlide, splitHighlight, searchFold: typeof searchFold === \"function\" ? searchFold : null, foldCacheSize: () => (typeof _searchFoldTextSize === \"number\" ? _searchFoldTextSize : null), clearFoldCache: () => { if (typeof _searchFoldTexts !== \"undefined\") { _searchFoldTexts.clear(); _searchFoldTextSize = 0; } }, slideCache: () => (typeof _searchSlideCache !== \"undefined\" ? _searchSlideCache : null), slideCacheSize: () => (typeof _searchSlideCacheSize === \"number\" ? _searchSlideCacheSize : null), slideCacheBudget: (n) => { if (typeof SEARCH_SLIDE_CACHE_BUDGET === \"undefined\") return null; _searchSlideCacheBudget = n; return n; } };")();
+const E = new Function(src.slice(a, b) + "\nreturn { searchDeck, searchScore, searchTerms, searchNear, searchNorm, searchFieldTier, matchSlide, splitHighlight, searchFold: typeof searchFold === \"function\" ? searchFold : null, searchFoldMap, foldCacheSize: () => (typeof _searchFoldTextSize === \"number\" ? _searchFoldTextSize : null), clearFoldCache: () => { if (typeof _searchFoldTexts !== \"undefined\") { _searchFoldTexts.clear(); _searchFoldTextSize = 0; } }, slideCache: () => (typeof _searchSlideCache !== \"undefined\" ? _searchSlideCache : null), slideCacheSize: () => (typeof _searchSlideCacheSize === \"number\" ? _searchSlideCacheSize : null), slideCacheBudget: (n) => { if (typeof SEARCH_SLIDE_CACHE_BUDGET === \"undefined\") return null; if (n !== undefined) { _searchSlideCacheBudget = n; if (typeof _searchSlideCacheLastReset === \"number\") _searchSlideCacheLastReset = -Infinity; } return _searchSlideCacheBudget; } };")();
 
 let pass = 0, fail = 0;
 const ok = (n) => { pass++; console.log("  ✅ " + n); };
@@ -125,6 +125,35 @@ console.log("Search relevance");
     const f = E.searchFold(wide);
     eq("R15 fold cache budget counts input + output", E.foldCacheSize(), wide.length + f.length);
   } else bad("R15 fold cache budget", "cache size not exposed");
+// R17 — Σ context fold without a lower-case window per Σ (speed), matching the
+// whole-text fold (Final_Sigma: after a cased letter, skipping case-ignorable
+// characters, and not before one).
+{
+  const hl2 = (text, q) => E.splitHighlight(text, q).map((p) => (p.hit ? "[" + p.t + "]" : p.t)).join("");
+  eq("R17 ignorable between letter and Σ", hl2("ΟΔΟ'Σ x", "οδο'ς"), "[ΟΔΟ'Σ] x");
+  eq("R17 Σ alone stays σ", hl2("Σ x", "σ"), "[Σ] x");
+  eq("R17 Σ before a letter stays σ", hl2("ΣΑ", "σα"), "[ΣΑ]");
+  // Fuzz: the map's fold equals the whole-text fold on Greek with ignorables.
+  const al = ["Σ", "Α", "Ο", "σ", "ς", "'", ".", "\u0301", " ", "x", "1", "İ", "-"];
+  let seed = 7, bad1 = null;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (let n = 0; n < 20000 && !bad1; n++) {
+    let t = ""; const len = 1 + Math.floor(rnd() * 10);
+    for (let k = 0; k < len; k++) t += al[Math.floor(rnd() * al.length)];
+    const whole = E.searchFold(t), mapped = E.searchFoldMap(t).f;
+    if (whole !== mapped && whole.length === mapped.length && /[σς]/.test(whole)) bad1 = JSON.stringify(t) + " " + JSON.stringify(whole) + " vs " + JSON.stringify(mapped);
+  }
+  bad1 ? bad("R17 Σ fold fuzz", bad1) : ok("R17 Σ fold: map equals the whole-text fold (20k Greek strings)");
+  // Timing guard: a Σ-heavy deck is not much slower than an "é" control.
+  const mk = (ch) => deck(sec("g", 0, ...Array.from({ length: 400 }, (_, i) => ({ blocks: [H("H" + i), T(("ΟΔΟ" + ch + " ").repeat(800) + " zqxsig")] }))));
+  // The hit is at the end of each long field, so the snippet maps the whole
+  // Σ-heavy prefix on every keystroke (the slow path this guards).
+  const time = (lanes) => { const ts = []; for (let k = 0; k < 3; k++) { const t0 = Date.now(); E.searchDeck(lanes, "zqxsig", { notes: true, sections: true }); ts.push(Date.now() - t0); } return ts.sort((a, b) => a - b)[1]; };
+  const ctl = mk("é"), sig = mk("Σ");
+  E.searchDeck(ctl, "zqxsig", null); E.searchDeck(sig, "zqxsig", null); // warm
+  const tc = Math.max(time(ctl), 5), ts = time(sig);
+  ts <= tc * 2.5 ? ok(`R17 Σ-heavy deck within ~2x of the é control (${ts} ms vs ${tc} ms)`) : bad("R17 Σ-heavy deck too slow", `${ts} ms vs ${tc} ms`);
+}
 // R16 — per-slide cache: a new slide object (every reducer / engine edit makes
 // one) is searched fresh; the same object is not re-walked.
 {
@@ -149,6 +178,20 @@ console.log("Search relevance");
     const sz = E.slideCacheSize();
     sz !== null && sz <= 2000 + 4000 ? ok("R16 cache size stays near the cap (" + sz + ")") : bad("R16 cache size", String(sz));
     eq("R16 after a reset the edited text is still found", keys1(deck(sec("b", 0, { ...big(1), blocks: [H("x"), T("zqxafter")] })), "zqxafter"), ["b:0"]);
+    // A reset really starts a new map (a slide searched before is not in it).
+    const s1b = big(9), l1b = deck(sec("c", 0, s1b));
+    keys1(l1b, "zqxbig9");
+    const before = E.slideCache();
+    before.has(s1b) ? ok("R16 slide cached before the reset") : bad("R16 slide cached before the reset");
+    keys1(bigLanes, "zqxbig"); // over the tiny cap again: reset
+    const after = E.slideCache();
+    after !== before && !after.has(s1b) ? ok("R16 a reset swaps in a new cache") : bad("R16 reset", "same cache or slide still cached");
+    // Resets that follow each other within 5 s double the budget (no reset on
+    // every keystroke for a deck larger than the budget).
+    E.slideCacheBudget(2000);
+    keys1(bigLanes, "zqxbig"); keys1(deck(sec("d", 0, big(5), big(6), big(7), big(8))), "zqxbig");
+    keys1(deck(sec("e", 0, big(10), big(11), big(12), big(13))), "zqxbig");
+    E.slideCacheBudget() > 2000 ? ok("R16 quick repeated resets double the budget (" + E.slideCacheBudget() + ")") : bad("R16 budget growth", String(E.slideCacheBudget()));
     E.slideCacheBudget(96e6);
   } else bad("R16 cache budget", "no budget");
 }
