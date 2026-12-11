@@ -5906,6 +5906,25 @@ const _esfOpen = async (q, want) => {
   _key("Enter");
   await _waitFor(() => _pdSame(_pdSel(), want), 1500).catch(() => { throw new Error(`Enter did not open ${q}`); });
 };
+// v13.98 zoom overlay: takes the slide background, so a light slide's SVG text stays readable.
+uiSuite("zoom-overlay-bg", [
+  { name: "ZB1: the zoom overlay background follows a light slide; the badge opens it; Esc closes it", fn: async () => {
+    const past = _hooks().getHistoryCounts().past;
+    try {
+      await _exitFullscreen(); await _selectFirstModule();
+      _hooks().injectBlocks([{ type: "svg", markup: '<svg viewBox="0 0 100 40" xmlns="http://www.w3.org/2000/svg"><text x="5" y="25" fill="{{color}}">zqxzoom</text></svg>' }], { bg: "#f5f5f0", bgGradient: "" });
+      await _wait(300);
+      const z = await _waitFor(() => _$("[data-vela-zoomable]"), 2000).catch(() => { throw new Error("no zoomable block: " + document.querySelectorAll("[data-vela-zoomable]").length + " in DOM, svg text " + document.body.textContent.includes("zqxzoom")); });
+      _click(z.querySelector("[data-zoom-badge]"));
+      const ov = await _waitFor(() => _$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("the badge did not open the zoom"); });
+      const bg = getComputedStyle(ov).backgroundColor;
+      if (bg !== "rgb(245, 245, 240)") throw new Error("overlay background is " + bg + ", not the light slide color");
+      _key("Escape");
+      await _waitFor(() => !_$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("Esc did not close the zoom"); });
+    } finally { if (_$("[data-vela-zoom]")) { _key("Escape"); await _wait(200); } await _mrdUndoTo(past); await _selectFirstModule(); }
+  }},
+]);
+
 // v13.98 editor search result grid: matched slides as previews in place of the canvas.
 const _esgGrid = () => _$("[data-testid='editor-search-grid']");
 const _esgCards = () => _$$("[data-testid='editor-search-card']");
