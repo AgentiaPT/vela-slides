@@ -6004,12 +6004,14 @@ uiSuite("zoom-overlay-bg", [
   }},
   { name: "ZB7: an image on a see-through layer between the block and the slide never becomes the overlay image", fn: async () => {
     const past = _hooks().getHistoryCounts().past;
+    let strayEl = null, strayPrev = "";
     try {
       await _exitFullscreen(); await _selectFirstModule();
       _hooks().injectBlocks([{ type: "svg", markup: '<svg viewBox="0 0 100 40" xmlns="http://www.w3.org/2000/svg"><text x="5" y="25" fill="{{color}}">zqxzoom</text></svg>' }], { bg: "rgba(0,0,0,0.5)", bgGradient: "" });
       await _wait(300);
       const z = await _waitFor(() => _$("[data-vela-zoomable]"), 2000).catch(() => { throw new Error("no zoomable block"); });
-      z.parentElement.style.backgroundImage = "linear-gradient(red, red)";
+      strayEl = z.parentElement; strayPrev = strayEl.style.backgroundImage;
+      strayEl.style.backgroundImage = "linear-gradient(red, red)";
       _click(z.querySelector("[data-zoom-badge]"));
       const ov = await _waitFor(() => _$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("the badge did not open the zoom"); });
       const cs = getComputedStyle(ov);
@@ -6017,7 +6019,7 @@ uiSuite("zoom-overlay-bg", [
       if (cs.backgroundColor === "rgb(6, 10, 20)") throw new Error("overlay fell back to the default dark base");
       _key("Escape");
       await _waitFor(() => !_$("[data-vela-zoom]"), 2000);
-    } finally { if (_$("[data-vela-zoom]")) { _key("Escape"); await _wait(200); } await _mrdUndoTo(past); await _selectFirstModule(); }
+    } finally { if (strayEl) strayEl.style.backgroundImage = strayPrev; if (_$("[data-vela-zoom]")) { _key("Escape"); await _wait(200); } await _mrdUndoTo(past); await _selectFirstModule(); }
   }},
   { name: "ZB6: after an arrow step between zooms, Esc returns focus to a badge (keyboard open)", fn: async () => {
     const past = _hooks().getHistoryCounts().past;
