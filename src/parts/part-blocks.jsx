@@ -1298,25 +1298,28 @@ function ZoomWrap({ children, enabled, link, fill }) {
     // The overlay background follows the slide: the clone keeps the slide's text and
     // theme colors, which are unreadable on a fixed dark overlay when the slide is light.
     // Only browser-computed color strings are used (never a raw deck value).
-    const isClear = (c) => !c || c === "transparent" || /^rgba\(.*,\s*0\)$/.test(c);
+    // Fail closed: only an opaque rgb() color is used (a deck bg with a tiny alpha would
+    // make the overlay see-through and let deck content paint over the app chrome).
+    const rgbOf = (c) => { const m = /^rgba?\((\d+), (\d+), (\d+)(?:, ([\d.]+))?\)$/.exec(c || ""); return m ? [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : +m[4]] : null; };
+    const lumOf = (c) => { const v = rgbOf(c); return v ? 0.299 * v[0] + 0.587 * v[1] + 0.114 * v[2] : 0; };
     let overlayBg = "";
     const slideRoot = el.closest("[data-vela-slide-content]");
     for (let n = el; n && !overlayBg; n = n.parentElement) {
-      const c = getComputedStyle(n).backgroundColor;
-      if (!isClear(c)) overlayBg = c;
+      const c = getComputedStyle(n).backgroundColor, v = rgbOf(c);
+      if (v && v[3] === 1) overlayBg = c;
       if (n === slideRoot) break;
     }
-    if (!overlayBg) { // no flat slide color (gradient or image): pick by the text color's lightness
-      const m = (cs.color || "").match(/\d+(\.\d+)?/g) || [];
-      const lum = m.length >= 3 ? (0.299 * m[0] + 0.587 * m[1] + 0.114 * m[2]) : 255;
-      overlayBg = lum < 128 ? "#f8fafc" : "#060a14";
+    if (!overlayBg) { // no flat opaque slide color (gradient, image, translucent): pick by the text color's lightness
+      const v = rgbOf(cs.color);
+      overlayBg = v && v[3] > 0.5 && lumOf(cs.color) < 128 ? "#f8fafc" : "#060a14";
     }
     overlay.style.cssText = "position:fixed;inset:0;z-index:999999;cursor:zoom-out;outline:none";
     overlay.style.background = overlayBg;
     const hint = document.createElement("div");
     hint.textContent = "ESC or click to close";
-    hint.style.cssText = "position:absolute;top:12px;right:16px;font-size:11px;font-family:monospace;z-index:10;opacity:0.6";
-    hint.style.color = cs.color;
+    // Fixed hint color chosen by the background (never the deck's text color), so it is always readable.
+    const lightBg = overlayBg === "#f8fafc" || lumOf(overlayBg) >= 128;
+    hint.style.cssText = "position:absolute;top:12px;right:16px;font-size:11px;font-family:monospace;z-index:10;color:" + (lightBg ? "#475569" : "#94a3b8");
     const container = document.createElement("div");
     // Keep the inherited text color and font, which the clone loses outside the slide.
     container.style.cssText = "position:absolute;top:40px;left:40px;right:40px;bottom:40px;cursor:default";

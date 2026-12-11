@@ -1917,7 +1917,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
   // visible view, so Improve can run in the background across navigation.
   const measureHarness = measureSlide ? (
     <div aria-hidden style={{ position: "fixed", left: -99999, top: 0, width: VIRTUAL_W, pointerEvents: "none", opacity: 0, zIndex: -1 }}>
-      <VirtualSlide slide={measureSlide} index={0} total={1} innerRef={measureRef} branding={branding} />
+      <ThumbNoZoomContext.Provider value={true}><VirtualSlide slide={measureSlide} index={0} total={1} innerRef={measureRef} branding={branding} /></ThumbNoZoomContext.Provider>
     </div>
   ) : null;
 

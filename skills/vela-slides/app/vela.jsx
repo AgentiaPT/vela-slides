@@ -5095,25 +5095,28 @@ function ZoomWrap({ children, enabled, link, fill }) {
     // The overlay background follows the slide: the clone keeps the slide's text and
     // theme colors, which are unreadable on a fixed dark overlay when the slide is light.
     // Only browser-computed color strings are used (never a raw deck value).
-    const isClear = (c) => !c || c === "transparent" || /^rgba\(.*,\s*0\)$/.test(c);
+    // Fail closed: only an opaque rgb() color is used (a deck bg with a tiny alpha would
+    // make the overlay see-through and let deck content paint over the app chrome).
+    const rgbOf = (c) => { const m = /^rgba?\((\d+), (\d+), (\d+)(?:, ([\d.]+))?\)$/.exec(c || ""); return m ? [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : +m[4]] : null; };
+    const lumOf = (c) => { const v = rgbOf(c); return v ? 0.299 * v[0] + 0.587 * v[1] + 0.114 * v[2] : 0; };
     let overlayBg = "";
     const slideRoot = el.closest("[data-vela-slide-content]");
     for (let n = el; n && !overlayBg; n = n.parentElement) {
-      const c = getComputedStyle(n).backgroundColor;
-      if (!isClear(c)) overlayBg = c;
+      const c = getComputedStyle(n).backgroundColor, v = rgbOf(c);
+      if (v && v[3] === 1) overlayBg = c;
       if (n === slideRoot) break;
     }
-    if (!overlayBg) { // no flat slide color (gradient or image): pick by the text color's lightness
-      const m = (cs.color || "").match(/\d+(\.\d+)?/g) || [];
-      const lum = m.length >= 3 ? (0.299 * m[0] + 0.587 * m[1] + 0.114 * m[2]) : 255;
-      overlayBg = lum < 128 ? "#f8fafc" : "#060a14";
+    if (!overlayBg) { // no flat opaque slide color (gradient, image, translucent): pick by the text color's lightness
+      const v = rgbOf(cs.color);
+      overlayBg = v && v[3] > 0.5 && lumOf(cs.color) < 128 ? "#f8fafc" : "#060a14";
     }
     overlay.style.cssText = "position:fixed;inset:0;z-index:999999;cursor:zoom-out;outline:none";
     overlay.style.background = overlayBg;
     const hint = document.createElement("div");
     hint.textContent = "ESC or click to close";
-    hint.style.cssText = "position:absolute;top:12px;right:16px;font-size:11px;font-family:monospace;z-index:10;opacity:0.6";
-    hint.style.color = cs.color;
+    // Fixed hint color chosen by the background (never the deck's text color), so it is always readable.
+    const lightBg = overlayBg === "#f8fafc" || lumOf(overlayBg) >= 128;
+    hint.style.cssText = "position:absolute;top:12px;right:16px;font-size:11px;font-family:monospace;z-index:10;color:" + (lightBg ? "#475569" : "#94a3b8");
     const container = document.createElement("div");
     // Keep the inherited text color and font, which the clone loses outside the slide.
     container.style.cssText = "position:absolute;top:40px;left:40px;right:40px;bottom:40px;cursor:default";
@@ -13115,7 +13118,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
   // visible view, so Improve can run in the background across navigation.
   const measureHarness = measureSlide ? (
     <div aria-hidden style={{ position: "fixed", left: -99999, top: 0, width: VIRTUAL_W, pointerEvents: "none", opacity: 0, zIndex: -1 }}>
-      <VirtualSlide slide={measureSlide} index={0} total={1} innerRef={measureRef} branding={branding} />
+      <ThumbNoZoomContext.Provider value={true}><VirtualSlide slide={measureSlide} index={0} total={1} innerRef={measureRef} branding={branding} /></ThumbNoZoomContext.Provider>
     </div>
   ) : null;
 
@@ -23956,6 +23959,23 @@ uiSuite("zoom-overlay-bg", [
       if (bg !== "rgb(245, 245, 240)") throw new Error("overlay background is " + bg + ", not the light slide color");
       _key("Escape");
       await _waitFor(() => !_$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("Esc did not close the zoom"); });
+    } finally { if (_$("[data-vela-zoom]")) { _key("Escape"); await _wait(200); } await _mrdUndoTo(past); await _selectFirstModule(); }
+  }},
+  { name: "ZB2: a see-through slide background never gives a see-through overlay; the hint color is fixed", fn: async () => {
+    const past = _hooks().getHistoryCounts().past;
+    try {
+      await _exitFullscreen(); await _selectFirstModule();
+      _hooks().injectBlocks([{ type: "svg", markup: '<svg viewBox="0 0 100 40" xmlns="http://www.w3.org/2000/svg"><text x="5" y="25" fill="{{color}}">zqxzoom</text></svg>' }], { bg: "rgba(255,255,255,0.01)", bgGradient: "" });
+      await _wait(300);
+      const z = await _waitFor(() => _$("[data-vela-zoomable]"), 2000).catch(() => { throw new Error("no zoomable block"); });
+      _click(z.querySelector("[data-zoom-badge]"));
+      const ov = await _waitFor(() => _$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("the badge did not open the zoom"); });
+      const bg = getComputedStyle(ov).backgroundColor;
+      if (!/^rgb\(\d+, \d+, \d+\)$/.test(bg)) throw new Error("overlay background is not opaque: " + bg);
+      const hint = Array.from(ov.querySelectorAll("div")).find((d) => d.textContent === "ESC or click to close");
+      if (!hint || !/^rgb\(\d+, \d+, \d+\)$/.test(getComputedStyle(hint).color)) throw new Error("the hint color is not an opaque fixed color");
+      _key("Escape");
+      await _waitFor(() => !_$("[data-vela-zoom]"), 2000);
     } finally { if (_$("[data-vela-zoom]")) { _key("Escape"); await _wait(200); } await _mrdUndoTo(past); await _selectFirstModule(); }
   }},
 ]);
