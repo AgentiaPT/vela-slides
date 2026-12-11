@@ -5022,6 +5022,11 @@ uiSuite("wp5-image-drop", [
 // only the first frame, so the stored src must be the original GIF bytes.
 const _animGifUri = "data:image/gif;base64,R0lGODlhMAAwAIEAANweHgAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAKAAAACwAAAAAMAAwAAAITwABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh2qMSAAIfkEASgAAQAsAAAAADAAMACBHjzcAAAAAAAAAAAACE8AAQgcSLCgwYMIEypcyLChw4cQI0qcSLGixYsYM2rcyLGjx48gQ4ocSbKkyZMoU6pcybKly5cwY8qcSbOmzZs4c+rcybOnz59AgwodqjEgADs=";
 const _stillGifUri = "data:image/gif;base64,R0lGODdhMAAwAIEAANweHgAAAAAAAAAAACwAAAAAMAAwAEAITwABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh2qMSAAOw==";
+const _animWebpUri = "data:image/webp;base64,UklGRogAAABXRUJQVlA4WAoAAAACAAAALwAALwAAQU5JTQYAAAAAAAAAAABBTk1GKgAAAAAAAAAAAC8AAC8AAJABAAJWUDhMEQAAAC8vwAsAB1CPctej/4GI6H8AAEFOTUYqAAAAAAAAAAAALwAALwAAkAEAAFZQOEwRAAAALy/ACwAHUJ56lLv/gYjofwAA";
+const _animPngUri = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAIAAADYYG7QAAAACGFjVEwAAAACAAAAAPONk3AAAAAaZmNUTAAAAAAAAAAwAAAAMAAAAAAAAAAAAAIABQAAgfu6QgAAAEpJREFUeJztziEBACEAADEgCP1DEQb/5iQvtgSbZ+/xJ+t14EuoCBWhIlSEilARKkJFqAgVoSJUhIpQESpCRagIFaEiVISKUBEqF/E8AXjRfPW9AAAAGmZjVEwAAAABAAAAMAAAADAAAAAAAAAAAAACAAUAABqIUJYAAABQZmRBVAAAAAJ4nO3OMQHAIADAMEDIlOBfBWL27+nJjkRB5rPP+JN1O/AlVISKUBEqQkWoCBWhIlSEilARKkJFqAgVoSJUhIpQESpCRagIlRcfYAGWtJmGoQAAAABJRU5ErkJggg==";
+// Bytes of a data URI, optionally with a changed type label or patched bytes.
+const _animBytes = (uri) => { const bin = atob(uri.split(",")[1]); const u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i); return u8; };
+const _animPaste1 = async (u8, name, type) => { _h1Paste([new File([u8], name, { type })]); await _waitFor(() => _wp5ImgSrcs().length === 1, 10000).catch(() => { throw new Error(`${name} was not pasted`); }); return _wp5ImgSrcs()[0]; };
 const _animFile = async (uri, name) => { const bin = atob(uri.split(",")[1]); const u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i); return new File([u8], name, { type: "image/gif" }); };
 uiSuite("animated-image-keep", [
   { name: "paste an animated GIF: stored src is the original GIF, rendered img uses it", fn: async () => {
@@ -5042,6 +5047,52 @@ uiSuite("animated-image-keep", [
       if (_wp5ImgSrcs()[0] !== _animGifUri) throw new Error("dropped GIF lost its frames (src was re-encoded)");
     });
   }},
+  { name: "paste an animated WebP and an APNG (also labelled image/apng): original frames kept", fn: async () => {
+    await _wp5OnSlide("ANIM webp", 0, {}, async () => {
+      const src = await _animPaste1(_animBytes(_animWebpUri), "a.webp", "image/webp");
+      if (src !== _animWebpUri) throw new Error(`WebP was re-encoded (${String(src).slice(0, 30)})`);
+    });
+    await _wp5OnSlide("ANIM apng", 0, {}, async () => {
+      const src = await _animPaste1(_animBytes(_animPngUri), "a.png", "image/png");
+      if (src !== _animPngUri) throw new Error(`APNG was re-encoded (${String(src).slice(0, 30)})`);
+    });
+    await _wp5OnSlide("ANIM apng label", 0, {}, async () => {
+      const src = await _animPaste1(_animBytes(_animPngUri), "a.apng", "image/apng");
+      if (src !== _animPngUri) throw new Error(`image/apng was not kept as image/png (${String(src).slice(0, 30)})`);
+    });
+  }},
+  { name: "GIF bytes labelled image/png are not kept raw (type must match the bytes)", fn: async () => {
+    await _wp5OnSlide("ANIM mismatch", 0, {}, async () => {
+      const src = await _animPaste1(_animBytes(_animGifUri), "fake.png", "image/png");
+      if (src.split(",")[1] === _animGifUri.split(",")[1]) throw new Error("mislabelled GIF bytes were stored raw");
+      if (!SAFE_RASTER_DATA_IMAGE.test(src)) throw new Error("stored src is not a safe raster data URI");
+    });
+  }},
+  { name: "animated GIF over the frame-size cap: added as still, notice says so", fn: async () => {
+    await _wp5OnSlide("ANIM big canvas", 0, {}, async () => {
+      // Same frames, logical screen 2100×2100 (4.41 Mpx > ANIMATED_MAX_FRAME_PIXELS).
+      const u8 = _animBytes(_animGifUri); u8[6] = 2100 & 255; u8[7] = 2100 >> 8; u8[8] = 2100 & 255; u8[9] = 2100 >> 8;
+      const src = await _animPaste1(u8, "big.gif", "image/gif");
+      if (/^data:image\/gif/i.test(src)) throw new Error("over-cap GIF was kept raw");
+      const msg = await _waitFor(() => _wp5Toast(/too large to animate/), 5000).catch(() => { throw new Error("no 'too large to animate' notice"); });
+      if (msg !== "1 animated image too large to animate, added as still") throw new Error(`notice is ${JSON.stringify(msg)}`);
+    });
+  }},
+  { name: "deck over the animation budget: pasted GIF is stored still, notice says so", fn: async () => {
+    await _wp5OnSlide("ANIM budget", 0, {}, async () => {
+      // One filler image as large as the whole budget: any kept animation is over it.
+      const filler = "data:image/jpeg;base64," + "A".repeat(animatedDeckBudget());
+      await _mrdInject([{ type: "heading", text: "ANIM budget" }, { type: "image", src: filler }], { imageCols: undefined },
+        (vp) => vp?.textContent.includes("ANIM budget") && vp.querySelector("img") ? vp : null);
+      _h1Paste([await _animFile(_animGifUri, "a.gif")]);
+      await _waitFor(() => _wp5ImgSrcs().length === 2, 10000).catch(() => { throw new Error("GIF was not pasted"); });
+      const src = _wp5ImgSrcs()[1];
+      if (/^data:image\/gif/i.test(src)) throw new Error("GIF kept although the deck is over the animation budget");
+      if (!SAFE_RASTER_DATA_IMAGE.test(src)) throw new Error("stored src is not a safe raster data URI");
+      const msg = await _waitFor(() => _wp5Toast(/deck image limit/), 5000).catch(() => { throw new Error("no deck-limit notice"); });
+      if (msg !== "1 animated image added as still: deck image limit reached") throw new Error(`notice is ${JSON.stringify(msg)}`);
+    });
+  }},
   { name: "paste a still GIF: re-encoded as before (not stored raw)", fn: async () => {
     await _wp5OnSlide("ANIM still", 0, {}, async () => {
       _h1Paste([await _animFile(_stillGifUri, "s.gif")]);
@@ -5053,6 +5104,7 @@ uiSuite("animated-image-keep", [
   }},
 ]);
 
+// ── Slide toolbar auto-compact ───────────────────────────────────────────
 // Slide toolbar auto-compact: one row at any width; labels hide from the right.
 const _tbEl = () => _$("[data-testid='slide-toolbar']");
 const _tbButtons = () => Array.from(_tbEl()?.querySelectorAll("button") || []);

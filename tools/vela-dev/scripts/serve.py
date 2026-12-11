@@ -39,6 +39,10 @@ from urllib.parse import unquote, quote
 ALLOWED_HOSTS = {"localhost", "127.0.0.1", "[::1]", "0.0.0.0"}
 DECK_EXT = ".vela"  # Only files with this extension are listed/served/accepted
 MAX_THREADS = 20
+# Max deck save request body. Checked against Content-Length BEFORE the body is
+# read, so a larger request is refused without buffering it. The app's local-mode
+# deck budget (VELA_DECK_SAVE_MAX_BYTES in part-imports.jsx) must equal this.
+SAVE_MAX_BYTES = 20 * 1024 * 1024
 
 
 # ── Paths & imports ───────────────────────────────────────────────────
@@ -834,7 +838,7 @@ class VelaHTTPHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _read_save_payload(self, max_size=5_000_000):
+    def _read_save_payload(self, max_size=SAVE_MAX_BYTES):
         """Read and parse a deck save request body.
 
         Returns (deck_dict, error_sent):

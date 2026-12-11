@@ -42,6 +42,10 @@ from serve import (
     VelaLocalServer,
     ThreadedHTTPServer,
 )
+try:
+    from serve import SAVE_MAX_BYTES
+except ImportError:  # older serve.py: the size tests fail on the assertion below
+    SAVE_MAX_BYTES = 5_000_000
 import agent_backend
 
 
@@ -711,12 +715,77 @@ class TestSecurity(FolderServerTestBase):
     # -- Payload limits --
 
     def test_save_oversized_413(self):
-        huge = "x" * 6_000_000
+        huge = "x" * (SAVE_MAX_BYTES + 1)
         status, _, _ = fetch(self._port, "POST", "/save/sample.vela",
                              body=huge.encode(),
                              headers={"Content-Type": "application/json",
                                       "Content-Length": str(len(huge))})
         self.assertEqual(status, 413)
+
+    # -- Deck save size limit (SAVE_MAX_BYTES, 20 MiB) --
+
+    def _deck_save_body(self, total_len, name_title="Big deck"):
+        """A deck_save body of exactly total_len bytes (one padded text block)."""
+        deck = json.loads(json.dumps(SAMPLE_DECK))
+        deck["deckTitle"] = name_title
+        base = json.dumps({"type": "deck_save", "deck": deck}).encode()
+        deck["lanes"][0]["items"][0]["slides"][0]["blocks"].append({"type": "text", "text": ""})
+        empty = json.dumps({"type": "deck_save", "deck": deck}).encode()
+        pad = total_len - len(empty)
+        self.assertGreater(pad, 0)
+        deck["lanes"][0]["items"][0]["slides"][0]["blocks"][-1]["text"] = "x" * pad
+        body = json.dumps({"type": "deck_save", "deck": deck}).encode()
+        self.assertEqual(len(body), total_len)
+        self.assertGreater(len(body), len(base))
+        return body
+
+    def test_save_limit_is_20_mib(self):
+        self.assertEqual(SAVE_MAX_BYTES, 20 * 1024 * 1024)
+
+    def test_save_6mb_deck_saves(self):
+        """A 6 MB deck (over the old 5 MB cap) now saves to disk."""
+        self._write_temp_deck("six-mb.vela")
+        body = self._deck_save_body(6_000_000, "Six MB")
+        status, _, _ = fetch(self._port, "POST", "/save/six-mb.vela", body=body)
+        self.assertEqual(status, 200)
+        with open(os.path.join(self._tmpdir, "six-mb.vela"), "r", encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["deckTitle"], "Six MB")
+
+    def test_save_at_limit_ok_and_memory_bounded(self):
+        import tracemalloc
+        self._write_temp_deck("at-limit.vela")
+        body = self._deck_save_body(SAVE_MAX_BYTES, "At limit")
+        tracemalloc.start()
+        try:
+            status, _, _ = fetch(self._port, "POST", "/save/at-limit.vela", body=body)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(status, 200)
+        # Body bytes + parsed text + the written JSON: a small multiple of the cap.
+        self.assertLess(peak, 6 * SAVE_MAX_BYTES, f"peak {peak} bytes")
+
+    def test_save_over_limit_413(self):
+        body = self._deck_save_body(SAVE_MAX_BYTES + 1, "Over limit")
+        status, _, _ = fetch(self._port, "POST", "/save/sample.vela", body=body)
+        self.assertEqual(status, 413)
+
+    def test_save_over_limit_rejected_before_body_is_read(self):
+        """An over-limit Content-Length is refused from the header alone: the
+        server answers 413 without waiting for (or buffering) the body."""
+        import socket, tracemalloc
+        tracemalloc.start()
+        try:
+            s = socket.create_connection(("127.0.0.1", self._port), timeout=5)
+            s.sendall((f"POST /save/sample.vela HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                       f"Content-Type: application/json\r\nContent-Length: {50 * SAVE_MAX_BYTES}\r\n\r\n").encode())
+            first = s.recv(64)
+            s.close()
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertIn(b" 413 ", first)
+        self.assertLess(peak, 4 * 1024 * 1024, f"peak {peak} bytes")
 
     # -- Content-Length edge cases --
 

@@ -60,7 +60,7 @@ const eq = (n, got, want) => assert(n, JSON.stringify(got) === JSON.stringify(wa
 // ═══ constants ═══
 assert("constants", PASTE_MAX_IMAGES === 10 && IMAGE_DROP_MAX_FILES === 20 && IMAGE_DROP_MAX_BYTES === 25 * 1024 * 1024 && IMAGE_MAX_PIXELS === 40e6);
 assert("drop MIME set: no svg, has png/jpeg/gif/webp/avif/bmp",
-  !IMAGE_DROP_MIME.has("image/svg+xml") && ["png", "jpeg", "gif", "webp", "avif", "bmp"].every((t) => IMAGE_DROP_MIME.has("image/" + t)) && IMAGE_DROP_MIME.size === 6);
+  !IMAGE_DROP_MIME.has("image/svg+xml") && ["png", "apng", "jpeg", "gif", "webp", "avif", "bmp"].every((t) => IMAGE_DROP_MIME.has("image/" + t)) && IMAGE_DROP_MIME.size === 7);
 
 // ═══ storyImageList ═══
 {

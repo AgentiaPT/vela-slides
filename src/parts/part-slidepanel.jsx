@@ -941,13 +941,15 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
   // Strict re-encode: an image that cannot be decoded, or is over the pixel cap,
   // resolves null and is skipped (never stored as the original bytes).
   // An animated GIF / WebP / APNG keeps its frames (keepAnimation); one over the
-  // size or frame cap is stored still and counted in batch.stilled.
-  const compressImageStrict = (dataUrl, batch) => compressImage(dataUrl, IMG_SETTINGS.maxWidth, IMG_SETTINGS.quality,
-    { strict: true, keepAnimation: true, onStill: () => { if (batch) batch.stilled++; } });
+  // size or frame cap is stored still. `item` records what happened to this one
+  // image; the batch counts it only when the image is really added.
+  const compressImageStrict = (dataUrl, item) => { item.raw = dataUrl; return compressImage(dataUrl, IMG_SETTINGS.maxWidth, IMG_SETTINGS.quality,
+    { strict: true, keepAnimation: true, onStill: () => { item.still = true; }, onKeep: () => { item.kept = true; } }); };
   // One paste or one drop. Counts what happened to its images for one notice.
-  const newImageBatch = (kind) => ({ kind, epoch: deckEpochRef.current, here: 0, spill: 0, spillNum: 0, spilled: false, failed: 0, dropped: 0, rejected: 0, stilled: 0 });
-  // Queue one image (getData() resolves the re-encoded data URL, or null).
-  const enqueueImage = useCallback((getData, batch) => {
+  const newImageBatch = (kind) => ({ kind, epoch: deckEpochRef.current, here: 0, spill: 0, spillNum: 0, spilled: false, failed: 0, dropped: 0, rejected: 0, stilled: 0, overBudget: 0 });
+  // Queue one image (getData() resolves the image data URL, or null: a
+  // re-encode, or the original bytes of a kept animation; see item).
+  const enqueueImage = useCallback((getData, batch, item) => {
     // Capture the target now. The image work below is async: the user can
     // undo, delete or edit slides, or paste again, before it ends. Pastes
     // apply one at a time, in paste order (pasteQueueRef). Each one finds its
@@ -972,8 +974,19 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
       if (live()) pasteRecordSuccessor(from, before, modSlides(), src);
     };
     const apply = async () => {
-      const raw = await getData();
+      let raw = await getData();
       if (deckEpochRef.current !== epoch) return;
+      // Deck budget (animatedDeckBudget): a kept animation that would take the
+      // deck's embedded images past the budget is stored as a still image, so the
+      // deck stays under the hosts' save size cap. Checked here, in the paste
+      // queue, against the live deck, so earlier images of the burst count.
+      if (raw && item && item.kept && !animatedFitsDeck(lanesRef.current, raw.length)) {
+        raw = await compressImage(item.raw, IMG_SETTINGS.maxWidth, IMG_SETTINGS.quality, { strict: true });
+        item.kept = false; item.overBudget = true;
+        if (deckEpochRef.current !== epoch) return;
+      }
+      // Count a still fallback only for an image that is added (see added()).
+      const added = () => { if (item && item.still) batch.stilled++; if (item && item.overBudget) batch.overBudget++; };
       // The reducer keeps an image src only in this canonical form (the same
       // chain sanitizeBlock runs). Use that same value here: an empty result
       // (undecodable type, canvas too large, read error) must not add an empty
@@ -992,7 +1005,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
       if (empty && !pasteResolveTarget(target, modSlides())) {
         const before = modSlides();
         dispatch({ type: "ADD_SLIDE", id: moduleId, slide: { blocks: [{ type: "image", src: compressed }] } });
-        batch.here++;
+        batch.here++; added();
         await settle(target, before, compressed); return;
       }
       let cur = null, sizes = null;
@@ -1016,7 +1029,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
       if (curImgs >= PASTE_MAX_IMAGES) {
         dispatch({ type: "INSERT_SLIDES", id: moduleId, index: at + 1, slides: [{ blocks: [{ type: "image", src: compressed }], ...(cur.story === true ? { story: true } : {}) }] });
         if (onScreen()) dispatch({ type: "SET_SLIDE_INDEX", index: at + 1 });
-        batch.spill++; batch.spilled = true;
+        batch.spill++; batch.spilled = true; added();
         // The deck-wide number, as the slide badge shows it (not the index in this module).
         if (!batch.spillNum) batch.spillNum = deckSlideNumber(lanesRef.current, moduleId, before, at + 1);
         await settle(cur, before, compressed); return;
@@ -1051,6 +1064,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
         rememberPasteLayout(compressed, { ...cur, ...patch });
       }
       if (batch.spilled) batch.spill++; else batch.here++;
+      added();
       dispatch({ type: "UPDATE_SLIDE", id: moduleId, index: at, patch, merge: true });
       await settle(cur, before, compressed);
     };
@@ -1068,6 +1082,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
       else if (lost > 0 && batch.kind === "paste") msg = "This image could not be pasted";
       else if (lost > 0) msg = batch.here > 0 ? `Added ${batch.here} · ${lost} not added` : `${lost} image${lost === 1 ? "" : "s"} not added`;
       if (batch.stilled > 0) msg = (msg ? msg + " · " : "") + `${batch.stilled} animated image${batch.stilled === 1 ? "" : "s"} too large to animate, added as still`;
+      if (batch.overBudget > 0) msg = (msg ? msg + " · " : "") + `${batch.overBudget} animated image${batch.overBudget === 1 ? "" : "s"} added as still: deck image limit reached`;
       if (msg) showNavToast(msg, null, true);
     });
   }, [showNavToast]);
@@ -1102,10 +1117,10 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
       if (item.type.startsWith("image/")) {
         e.preventDefault(); const blob = item.getAsFile(); const reader = new FileReader();
         if (!batch) batch = newImageBatch("paste");
-        const b = batch;
-        const data = new Promise((res) => { reader.onload = () => res(compressImageStrict(reader.result, b)); reader.onerror = () => res(null); });
+        const item = {};
+        const data = new Promise((res) => { reader.onload = () => res(compressImageStrict(reader.result, item)); reader.onerror = () => res(null); });
         reader.readAsDataURL(blob);
-        enqueueImage(() => data, batch);
+        enqueueImage(() => data, batch, item);
       }
     }
     if (batch) finishImageBatch(batch);
@@ -1158,13 +1173,13 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
     const batch = newImageBatch("drop");
     batch.rejected = rejected;
     // Read one file at a time, in drop order, as a data URL (no object URLs).
-    const read = (file) => () => new Promise((res) => {
+    const read = (file, item) => () => new Promise((res) => {
       const r = new FileReader();
-      r.onload = () => res(typeof r.result === "string" ? compressImageStrict(r.result, batch) : null);
+      r.onload = () => res(typeof r.result === "string" ? compressImageStrict(r.result, item) : null);
       r.onerror = () => res(null);
       try { r.readAsDataURL(file); } catch { res(null); }
     });
-    for (const f of files) enqueueImage(read(f), batch);
+    for (const f of files) { const item = {}; enqueueImage(read(f, item), batch, item); }
     finishImageBatch(batch);
   }, [enqueueImage, finishImageBatch, showNavToast]);
   useEffect(() => {

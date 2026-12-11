@@ -22,9 +22,12 @@ if (cStart < 0 || cEnd < 0 || !reLine || !pxLine) { console.error("FATAL: slice 
 
 // sanitizeImageDataUri: only its raster branch is reached by these inputs (no
 // SVG), so the stub reuses the real SAFE_RASTER_DATA_IMAGE allowlist line.
-const prelude = reLine + "\n" + pxLine + "\nfunction sanitizeImageDataUri(s) { return typeof s === 'string' && SAFE_RASTER_DATA_IMAGE.test(s) ? s : ''; }\n";
+// Host flags: VELA_LOCAL_MODE and velaHostValue are parameters (HOST), so each
+// host's save limit can be checked.
+const prelude = reLine + "\n" + pxLine + "\nfunction sanitizeImageDataUri(s) { return typeof s === 'string' && SAFE_RASTER_DATA_IMAGE.test(s) ? s : ''; }\n" +
+  "var VELA_LOCAL_MODE = !!HOST.local; function velaHostValue(n, k) { return HOST.flags ? HOST.flags[n] : undefined; }\n";
 const body = prelude + src.slice(cStart, cEnd) +
-  "\n;return { compressImage, animatedImageInfo, animatedImageKeep, ANIMATED_KEEP_MAX, ANIMATED_MAX_FRAMES, ANIMATED_MAX_FRAME_PIXELS, ANIMATED_MAX_TOTAL_PIXELS };";
+  "\n;return { compressImage, animatedImageInfo, animatedImageKeep, ANIMATED_KEEP_MAX, ANIMATED_MAX_FRAMES, ANIMATED_MAX_FRAME_PIXELS, ANIMATED_MAX_TOTAL_PIXELS, VELA_DECK_SAVE_MAX_BYTES, VELA_ARTIFACT_SAVE_MAX_BYTES, velaDeckSaveLimit, animatedDeckBudget, deckEmbeddedImageChars, animatedFitsDeck };";
 
 const REENCODED = "data:image/jpeg;base64,RE9ORQ==";
 function makeEnv(beh) {
@@ -42,12 +45,13 @@ function makeEnv(beh) {
   };
 }
 // eslint-disable-next-line no-new-func
-const load = (env) => Function("Image", "document", body)(env.Image, env.document);
+const load = (env, host) => Function("Image", "document", "HOST", body)(env.Image, env.document, host || {});
 
 let pass = 0, fail = 0;
 const ok = (n) => { pass++; console.log("  ✅ " + n); };
 const bad = (n, d) => { fail++; console.log("  ❌ " + n + (d ? " — " + d : "")); };
 const assert = (n, cond, d) => (cond ? ok(n) : bad(n, d));
+const eq = (n, got, want) => assert(n, got === want, `got ${got} want ${want}`);
 
 const FX = path.join(__dirname, "fixtures", "animated");
 const bytes = (f) => fs.readFileSync(path.join(FX, f));
@@ -56,7 +60,7 @@ const fx = (f, mime) => uri(mime, bytes(f));
 
 (async () => {
   const API = load(makeEnv({ w: 48, h: 48 }));
-  const { animatedImageInfo: info, animatedImageKeep: keep, compressImage, ANIMATED_KEEP_MAX, ANIMATED_MAX_FRAMES, ANIMATED_MAX_FRAME_PIXELS, ANIMATED_MAX_TOTAL_PIXELS } = API;
+  const { animatedImageInfo: info, animatedImageKeep: keep, compressImage, ANIMATED_KEEP_MAX, ANIMATED_MAX_FRAMES, ANIMATED_MAX_FRAME_PIXELS, ANIMATED_MAX_TOTAL_PIXELS, VELA_DECK_SAVE_MAX_BYTES, VELA_ARTIFACT_SAVE_MAX_BYTES, velaDeckSaveLimit, animatedDeckBudget, deckEmbeddedImageChars, animatedFitsDeck } = API;
 
   console.log("\n═══ animatedImageInfo ═══");
   const g = info(fx("anim.gif", "image/gif"));
@@ -109,6 +113,54 @@ const fx = (f, mime) => uri(mime, bytes(f));
   const evil = Buffer.concat([heads[2][0], Buffer.from("ANIM"), Buffer.from([0xFE, 0xFF, 0xFF, 0xFF])]);
   assert("WebP with a huge chunk size → returns", info(uri("image/webp", evil)) === null);
 
+  // ── APNG specifics ──
+  const apngB64 = bytes("anim.png").toString("base64");
+  const ap = info("data:image/apng;base64," + apngB64);
+  assert("APNG labelled image/apng → 2 frames, canonical url is image/png with the same bytes",
+    ap && ap.frames === 2 && ap.url === "data:image/png;base64," + apngB64, JSON.stringify(ap && { f: ap.frames, u: String(ap.url).slice(0, 25) }));
+  // PNG chunk helpers (the walk does not check CRCs).
+  const chunk = (type, data) => { const len = Buffer.alloc(4); len.writeUInt32BE(data.length); return Buffer.concat([len, Buffer.from(type, "latin1"), data, Buffer.alloc(4)]); };
+  const chunks = (buf) => { const out = []; let q = 8; while (q + 12 <= buf.length) { const l = buf.readUInt32BE(q); out.push({ type: buf.toString("latin1", q + 4, q + 8), data: buf.subarray(q + 8, q + 8 + l) }); q += 12 + l; } return out; };
+  const png = (list) => Buffer.concat([bytes("anim.png").subarray(0, 8), ...list.map((c) => chunk(c.type, c.data))]);
+  const ac = chunks(bytes("anim.png"));
+  const setActl = (nf) => ac.map((c) => { if (c.type !== "acTL") return c; const d = Buffer.from(c.data); d.writeUInt32BE(nf, 0); return { type: c.type, data: d }; });
+  const fcN = ac.filter((c) => c.type === "fcTL").length;
+  const d50 = info(uri("image/png", png(setActl(50))));
+  assert(`APNG declaring 50 frames with ${fcN} fcTL → counts ${fcN} (fcTL, not the declared number)`, d50 && d50.frames === fcN, JSON.stringify(d50 && d50.frames));
+  assert("APNG declaring 1 frame (more fcTL present) → null", info(uri("image/png", png(setActl(1)))) === null);
+  const st = chunks(bytes("still.png"));
+  const late = [...st.filter((c) => c.type !== "IEND"), { type: "acTL", data: Buffer.from([0, 0, 0, 2, 0, 0, 0, 0]) },
+    { type: "fcTL", data: Buffer.alloc(26) }, { type: "fcTL", data: Buffer.alloc(26) }, { type: "IEND", data: Buffer.alloc(0) }];
+  assert("acTL after the first IDAT → null (not an APNG)", info(uri("image/png", png(late))) === null);
+
+  console.log("\n═══ deck budget ═══");
+  const img = (n) => "data:image/jpeg;base64," + "A".repeat(n);
+  const lanes = [{ items: [{ slides: [{ blocks: [{ type: "image", src: img(1000) }, { type: "text", text: "data:image/ in text is 30 chars" }],
+    L: [{ type: "grid", items: [{ type: "image", src: img(500) }] }] }] }], logo: "https://x.example/logo.png" }];
+  const pre = "data:image/jpeg;base64,".length;
+  eq("deckEmbeddedImageChars counts every data:image string, nested", deckEmbeddedImageChars(lanes), 1000 + 500 + 2 * pre + "data:image/ in text is 30 chars".length);
+  eq("non-image strings and non-objects count 0", deckEmbeddedImageChars([{ a: "https://x", b: 5, c: null, d: true }]), 0);
+  let deep = { src: img(10) }; for (let k = 0; k < 40; k++) deep = { next: deep };
+  assert("depth-capped walk (deep nesting does not throw)", deckEmbeddedImageChars(deep) === 0);
+  const used = deckEmbeddedImageChars(lanes);
+  const B = animatedDeckBudget();
+  assert("animatedFitsDeck: fits up to the budget, not past it",
+    animatedFitsDeck(lanes, B - used) && !animatedFitsDeck(lanes, B - used + 1));
+  // Save limit per host, and the budget derived from it.
+  eq("local/desktop save cap is 20 MiB", VELA_DECK_SAVE_MAX_BYTES, 20 * 1024 * 1024);
+  const serveSrc = fs.readFileSync(path.join(__dirname, "..", "tools/vela-dev/scripts/serve.py"), "utf8");
+  assert("parity: serve.py SAVE_MAX_BYTES is 20 * 1024 * 1024", /^SAVE_MAX_BYTES = 20 \* 1024 \* 1024$/m.test(serveSrc));
+  eq("artifact / unknown host → 5 MB (documented, unverified)", velaDeckSaveLimit(), VELA_ARTIFACT_SAVE_MAX_BYTES);
+  eq("serve.py local mode → 20 MiB", load(makeEnv({ w: 1, h: 1 }), { local: true }).velaDeckSaveLimit(), VELA_DECK_SAVE_MAX_BYTES);
+  eq("desktop (agent flag) → 20 MiB", load(makeEnv({ w: 1, h: 1 }), { flags: { __velaAgentReady: false } }).velaDeckSaveLimit(), VELA_DECK_SAVE_MAX_BYTES);
+  for (const lim of [VELA_ARTIFACT_SAVE_MAX_BYTES, VELA_DECK_SAVE_MAX_BYTES])
+    assert(`budget for a ${lim}-byte cap leaves >= 20% headroom`, animatedDeckBudget(lim) <= lim * 0.8 && animatedDeckBudget(lim) > 0);
+  assert("artifact: two max-size animations do not fit one deck", animatedDeckBudget(VELA_ARTIFACT_SAVE_MAX_BYTES) < 2 * ANIMATED_KEEP_MAX);
+  // C1 scenario: two ~2.1 MB GIFs (2.82 M chars each) on a 5 MB host.
+  const g1 = [{ items: [{ slides: [{ blocks: [{ type: "image", src: "data:image/gif;base64," + "A".repeat(2820000) }] }] }] }];
+  assert("artifact host: the 2nd 2.8 M-char GIF does not fit (would pass the 5 MB cap)", !animatedFitsDeck(g1, 2820000, animatedDeckBudget(VELA_ARTIFACT_SAVE_MAX_BYTES)));
+  assert("local host: the same 2nd GIF fits a 20 MiB deck", animatedFitsDeck(g1, 2820000, animatedDeckBudget(VELA_DECK_SAVE_MAX_BYTES)));
+
   console.log("\n═══ animatedImageKeep ═══");
   const gifUri = fx("anim.gif", "image/gif");
   assert("fixture GIF is kept", keep(gifUri, info(gifUri), 48, 48));
@@ -122,16 +174,25 @@ const fx = (f, mime) => uri(mime, bytes(f));
   assert("size x frames over ANIMATED_MAX_TOTAL_PIXELS → not kept", !keep(gifUri, { mime: "image/gif", frames: fr + 1 }, 1000, 1000)
     && keep(gifUri, { mime: "image/gif", frames: Math.min(fr, ANIMATED_MAX_FRAMES) }, 1000, 1000));
   // A data URL over the keep cap is read by prefix only: still detected, fast.
-  const padded = Buffer.concat([bytes("anim.gif"), Buffer.alloc(20 * 1024 * 1024)]);
-  const t1 = Date.now(); const pi = info(uri("image/gif", padded));
-  assert(`20 MB animated GIF: detected from a prefix (${Date.now() - t1} ms)`, pi && pi.frames === 2 && Date.now() - t1 < 200, JSON.stringify(pi));
+  // A char that is not base64 after the first 1,000,000: a full read would
+  // reject the value (null); the prefix read never sees it.
+  const big64 = uri("image/gif", Buffer.concat([bytes("anim.gif"), Buffer.alloc(3 * 1024 * 1024)]));
+  const head = big64.indexOf(",") + 1;
+  const poisoned = big64.slice(0, head + 1000000) + "!" + big64.slice(head + 1000001);
+  const pi = info(poisoned);
+  assert("large animated GIF: detected from the first 1,000,000 base64 chars only", pi && pi.frames === 2 && !pi.url, JSON.stringify(pi));
+  const t1 = Date.now(); info(uri("image/gif", Buffer.concat([bytes("anim.gif"), Buffer.alloc(20 * 1024 * 1024)])));
+  assert(`20 MB animated GIF walk is fast (${Date.now() - t1} ms)`, Date.now() - t1 < 1000);
 
   console.log("\n═══ compressImage + keepAnimation ═══");
   for (const [f, m] of [["anim.gif", "image/gif"], ["anim.webp", "image/webp"], ["anim.png", "image/png"]]) {
     const d = fx(f, m);
-    const kept = await compressImage(d, 800, 0.7, { strict: true, keepAnimation: true });
-    assert(`${f}: keepAnimation keeps the original bytes`, kept === d, String(kept).slice(0, 40));
+    let keeps = 0;
+    const kept = await compressImage(d, 800, 0.7, { strict: true, keepAnimation: true, onKeep: () => keeps++ });
+    assert(`${f}: keepAnimation keeps the original bytes, onKeep called once`, kept === d && keeps === 1, String(kept).slice(0, 40));
   }
+  const apk = await compressImage("data:image/apng;base64," + apngB64, 800, 0.7, { strict: true, keepAnimation: true });
+  assert("image/apng paste is kept, stored as image/png", apk === "data:image/png;base64," + apngB64, String(apk).slice(0, 30));
   const still = await compressImage(fx("still.gif", "image/gif"), 800, 0.7, { strict: true, keepAnimation: true });
   assert("still GIF is re-encoded as before", still === REENCODED, still);
   const noOpt = await compressImage(gifUri, 800, 0.7, { strict: true });
