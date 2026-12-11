@@ -32,8 +32,11 @@ console.log("Search relevance");
   const lanes = deck(
     sec("a", 0, { blocks: [H("Claude Code everywhere"), B("Claude Code in the terminal", "Claude Code in the IDE", "Mode: plan, code, review", "Claude Code on the web")] }),
     sec("b", 1, { blocks: [H("Modes of work"), T("Pick a mode, then write code. Code, code, code. Mode, mode.")] }),
-    sec("c", 2, { blocks: [H("Agents"), T("Use code mode for long tasks")] }),
+    sec("c", 2, { blocks: [H("Agents"), T("Use **Code** mode for long tasks")] }),
+    sec("d", 3, { blocks: [H("Code: mode, code review, code"), T("x")] }),
   );
+  // The old additive score ranked "d" (both words in its title) and the plain
+  // both-words slides above the markdown-wrapped phrase.
   eq("R1 'code mode': exact phrase slide first", order(lanes, "code mode")[0], "c:0");
 }
 // R1b — the reported case as decks are written: the phrase is in bold and
@@ -189,6 +192,12 @@ for (const [what, text] of [["bold", "**Code** mode"], ["hyphen", "Code-mode"], 
   eq("R14 near: multi-word term is not near", E.searchNear(" a b ", ["a b", "c"]), false);
   eq("R14 norm: a stop mark breaks the phrase", E.searchNorm("Code. Mode!"), " code | mode | ");
   eq("R14 norm: markdown and hyphen do not", E.searchNorm("**Code**-mode"), " code mode ");
+  eq("R14 near: a stop mark ends the window", E.searchNear(E.searchNorm("We code. Mode switch"), ["code", "mode"]), false);
+  eq("R14 near: a comma also ends the window", E.searchNear(E.searchNorm("x. code, then mode"), ["code", "mode"]), false);
+  eq("R14 near: same clause pairs", E.searchNear(E.searchNorm("x. code then mode"), ["code", "mode"]), true);
+  const pad = "lorem ".repeat(4000);
+  eq("R14 tier: words past the tier cut give no tier (one cut for all tests)", E.searchFieldTier(pad + " code mode", ["code", "mode"], E.searchNorm("code mode")), 0);
+  eq("R14 tier: tier inside the cut", E.searchFieldTier("code mode " + pad, ["code", "mode"], E.searchNorm("code mode")), 5);
   eq("R14 tier: missing raw term is 0", E.searchFieldTier("code mode", ["code-mode", "x"], E.searchNorm("code-mode x")), 0);
 }
 

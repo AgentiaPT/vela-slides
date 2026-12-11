@@ -166,7 +166,7 @@ const velaClipboardReadSlides = async () => {
 
 const VELA_VERSION = "13.99";
 const VELA_CHANGELOG = [
-  { v: "13.99", d: ["Search: faster ranking on long slide text.", "Search: accents typed as separate marks no longer split a word.", "Present: search computes the deck word weights once per query."] },
+  { v: "13.99", d: ["Search: faster ranking on long slide text.", "Search: accents typed as separate marks no longer split a word.", "Search: a sentence mark ends the words-close-together test.", "Present: search computes the deck word weights once per query; the footer position stays in slide order."] },
   { v: "13.98", d: ["Search: an exact phrase now ranks first, also through bold, italic or hyphens.", "Search: then words close together, then words in one field; title before body.", "Search: common words count less than rare words (deck-level weighting).", "Present: slide search results now use the same relevance order."] },
   { v: "13.97", d: "Skill: the description now names the Playwright screenshot runbook for repo checkouts." },
   { v: "13.96", d: ["Security (hardening, low): deck sanitizers now run in linear time on malformed text and no longer stop on unexpected value types.", "Deck import: slide, block, list-item and branding fields are held to their real type, range and count.", "One shared rule for list items, and one for branding on import, reload and edit.", "Deck text filter: no markup opener can stay in the output; a run of '<' directly before a letter is removed whole.", "Branding: a color is checked, never cut; footer text keeps the typed characters.", "Deck validator: a file that cannot be read gives a normal error; the error report is bounded; warnings never change the result.", "Regression tests added."] },
@@ -9710,30 +9710,38 @@ function searchHitScore(text, q) {
 // each end. So "**Code** mode" and "code-mode" hold the phrase "code mode",
 // "code. Mode" does not, and " code mode " matches whole words only. Static
 // RegExps (one character class each, linear); the query never becomes a RegExp.
+// Tiers read the first SEARCH_TIER_CHARS of a field (all of their tests use
+// the same cut, so a long field gets one consistent tier; hits still count the
+// whole field).
+const SEARCH_TIER_CHARS = 20000;
 const _searchStop = /[.,;:!?\u2026|]+/g;
 // Spaces are left out of _searchNonWord and runs of spaces are collapsed after:
 // the same result, but plain prose (one space between words) makes no
-// replacement, which is about 10x faster on long fields.
+// replacement, which is about 10x faster on long fields. \p{M} keeps combining
+// marks (NFD accents) inside their word.
 const _searchNonWord = /[^\p{L}\p{M}\p{N}| ]+/gu;
 const _searchSpaces = / {2,}/g;
 function searchNorm(text) {
-  return " " + String(text).slice(0, 20000).toLowerCase().replace(_searchStop, " | ").replace(_searchNonWord, " ").replace(_searchSpaces, " ").trim() + " ";
+  return " " + String(text).slice(0, SEARCH_TIER_CHARS).toLowerCase().replace(_searchStop, " | ").replace(_searchNonWord, " ").replace(_searchSpaces, " ").trim() + " ";
 }
 // True when the words of norm (searchNorm form) hold every term inside a
 // window of at most terms + SEARCH_NEAR words, in any order. Each term must
-// be one word (else false). A word holds a term when it contains it. One pass
-// over the words with a sliding window: O(words x terms).
+// be one word (else false). A word holds a term when it contains it. A "|"
+// word (a sentence or clause mark, see searchNorm) ends the window, so near
+// words never run over a stop mark (as the phrase tier). One pass over the
+// words with a sliding window: O(words x terms).
 const SEARCH_NEAR = 3;
 function searchNear(norm, terms) {
   const ts = terms.map((t) => searchNorm(t).trim());
   if (ts.some((t) => !t || t.includes(" "))) return false;
   // Hot loop (runs per field per keystroke): no allocation per word; the
   // terms a word holds are a bit mask (searchTerms caps terms at 8).
-  const n = ts.length, words = norm.trim().split(" ", 5000);
-  const hi = [], hm = [], cnt = new Array(n).fill(0);
-  let have = 0, lo = 0;
+  const n = ts.length, words = norm.trim().split(" ");
+  let hi = [], hm = [], have = 0, lo = 0;
+  const cnt = new Array(n).fill(0);
   for (let i = 0; i < words.length; i++) {
     const w = words[i];
+    if (w === "|") { hi = []; hm = []; cnt.fill(0); have = 0; lo = 0; continue; }
     let m = 0;
     for (let k = 0; k < n; k++) if (w.includes(ts[k])) m |= 1 << k;
     if (!m) continue;
@@ -9752,19 +9760,28 @@ function searchNear(norm, terms) {
 // ("code modes"); 3: all terms near each other (searchNear, any order); 2: all
 // terms; 0: not all terms. Tiers 3-5 also need every raw term in the field.
 function searchFieldTier(low, terms, phraseNorm) {
+  low = low.slice(0, SEARCH_TIER_CHARS);
   if (!terms.every((t) => low.includes(t))) return 0;
   const norm = searchNorm(low);
   if (phraseNorm.trim() && norm.includes(phraseNorm)) return 5;
   if (phraseNorm.trim() && norm.includes(phraseNorm.trim())) return 4;
   return searchNear(norm, terms) ? 3 : 2;
 }
+// Per-search cache of slideSearchTexts (one walk per slide per search, shared
+// by matchSlide, searchIdf and searchScore). Keyed by the slide object; made
+// fresh for each search, so a later edit of the deck is never served stale.
+function searchTextCache() {
+  const m = new Map();
+  return (s) => { let t = m.get(s); if (!t) { t = slideSearchTexts(s); m.set(s, t); } return t; };
+}
 // Deck-level term weight (BM25 IDF, the Lucene form, always > 0): a term that
 // is on few slides counts more than a term that is on most slides. slides:
-// [[slide, idx]]. Returns Map term -> idf.
-function searchIdf(slides, terms, opts) {
+// [[slide, idx]]. textsOf: slideSearchTexts or a per-search cache of it.
+// Returns Map term -> idf.
+function searchIdf(slides, terms, opts, textsOf = slideSearchTexts) {
   const df = terms.map(() => 0);
   for (const [s, i] of slides) {
-    const parts = [getSlideTitle(s, i), ...slideSearchTexts(s).filter((t) => t.w).map((t) => t.text)];
+    const parts = [getSlideTitle(s, i), ...textsOf(s).filter((t) => t.w).map((t) => t.text)];
     if (opts?.notes && typeof s?.notes === "string") parts.push(s.notes);
     const low = parts.join("\n").toLowerCase();
     terms.forEach((t, k) => { if (low.includes(t)) df[k]++; });
@@ -9783,13 +9800,14 @@ function searchIdf(slides, terms, opts) {
 //    notes (opts.notes) 0.4; each term sum saturates (BM25 tf, k = SEARCH_SAT_K)
 //    and is multiplied by its idf (searchIdf; 1 when not given). Then +20 when
 //    the title is the whole query, else +8 when it starts with it.
+// textsOf: slideSearchTexts or a per-search cache of it (searchTextCache).
 const SEARCH_SAT_K = 12;
-function searchScore(slide, idx, q, opts, idf) {
+function searchScore(slide, idx, q, opts, idf, textsOf = slideSearchTexts) {
   const terms = searchTerms(q);
   if (!terms.length) return 0;
   const phrase = searchPhrase(q);
   const title = getSlideTitle(slide, idx).toLowerCase().trim();
-  const texts = slideSearchTexts(slide);
+  const texts = textsOf(slide);
   let s = 0;
   for (const t of terms) {
     let tf = searchHitScore(title, t) * 10;
@@ -9801,10 +9819,14 @@ function searchScore(slide, idx, q, opts, idf) {
   let tier = 0, fw = 0;
   if (terms.length > 1) {
     const pn = searchNorm(phrase);
-    const fields = [{ low: title, w: 10 }, ...texts.filter((t) => t.w && !t.hidden).map((t) => ({ low: t.text.toLowerCase(), w: t.w }))];
+    // Heaviest field first (stable): the first field with the top tier has the
+    // top weight, so stop there.
+    const fields = [{ low: title, w: 10 }, ...texts.filter((t) => t.w && !t.hidden).map((t) => ({ low: t.text.toLowerCase(), w: t.w }))]
+      .sort((a, b) => b.w - a.w);
     for (const f of fields) {
       const ft = searchFieldTier(f.low, terms, pn);
-      if (ft > tier || (ft === tier && ft > 0 && f.w > fw)) { tier = ft; fw = f.w; }
+      if (ft > tier) { tier = ft; fw = f.w; }
+      if (tier === 5) break;
     }
   }
   return tier * 1e6 + fw * 1e4 + Math.min(9999, s);
@@ -9862,11 +9884,11 @@ function searchSnippet(text, q) {
 // order as above); else the terms spread over the title and fields: visible
 // block text, then + hidden block text, then + notes. The row then shows the
 // field of the last group used that holds the most terms not in the title.
-function matchSlide(slide, idx, q, opts) {
+function matchSlide(slide, idx, q, opts, textsOf = slideSearchTexts) {
   const title = getSlideTitle(slide, idx);
   const terms = searchTerms(q);
   if (!terms.length || searchHasAll(title, terms)) return { title, snippet: null, kind: "title", area: null, block: -1, hiddenBlock: false };
-  const texts = slideSearchTexts(slide).map((t) => ({ ...t, low: t.text.toLowerCase() }));
+  const texts = textsOf(slide).map((t) => ({ ...t, low: t.text.toLowerCase() }));
   const notes = opts?.notes && typeof slide?.notes === "string" ? { text: slide.notes, low: slide.notes.toLowerCase(), notes: true } : null;
   // Snippet at the first term hit in the field.
   const snip = (f) => {
@@ -9918,8 +9940,9 @@ function searchDeck(lanes, query, opts) {
   const terms = searchTerms(q);
   if (!terms.length) return [];
   const laneList = Array.isArray(lanes) ? lanes : [];
+  const textsOf = searchTextCache();
   const idf = terms.length > 1 ? searchIdf(laneList.flatMap((l) => (Array.isArray(l?.items) ? l.items : [])
-    .flatMap((it) => (Array.isArray(it?.slides) ? it.slides.map((s, i) => [s, i]) : []))), terms, opts) : null;
+    .flatMap((it) => (Array.isArray(it?.slides) ? it.slides.map((s, i) => [s, i]) : []))), terms, opts, textsOf) : null;
   const phraseNorm = searchNorm(searchPhrase(q));
   const rows = [];
   for (const lane of laneList) {
@@ -9928,10 +9951,10 @@ function searchDeck(lanes, query, opts) {
       const slides = Array.isArray(item?.slides) ? item.slides : [];
       const before = rows.length;
       slides.forEach((s, i) => {
-        const m = matchSlide(s, i, q, opts);
+        const m = matchSlide(s, i, q, opts, textsOf);
         if (m) rows.push({ key: item.id + ":" + i, sectionId: item.id, sectionTitle: item.title, laneId: lane.id, slideIdx: i,
           title: m.title, snippet: m.snippet, kind: m.kind, block: m.block, renderIdx: m.area ? searchRenderIndex(s, m.area, m.block) : -1,
-          hiddenSlide: !!s?.hidden, collapsedLane: !!lane.collapsed, score: searchScore(s, i, q, opts, idf) });
+          hiddenSlide: !!s?.hidden, collapsedLane: !!lane.collapsed, score: searchScore(s, i, q, opts, idf, textsOf) });
       });
       if (opts?.sections && rows.length === before && slides.length && searchHasAll(item.title, terms))
         rows.push({ key: item.id + ":0", sectionId: item.id, sectionTitle: item.title, laneId: lane.id, slideIdx: 0,
@@ -10128,27 +10151,31 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
 
   // Search order (a query is typed): most relevant first, as the editor search
   // (searchScore + searchIdf over the deck): sections by their best slide, the
-  // matched slides of a section by score; ties keep tree order (stable sort).
-  // No query: tree order. rankGroups sorts in place and returns the groups.
-  // Deck idf for the query: computed once per [lanes, search], shared by the
-  // main and the detour groups.
-  const searchIdfMap = useMemo(() => {
+  // matched slides of a section by score; a section that matches by name only
+  // ranks below every slide match (searchSectionScore); ties keep tree order
+  // (stable sort). No query: tree order. rankGroups returns ranked copies; the
+  // tree-order groups stay as they are (the footer counts in tree order).
+  // presIdf: the deck idf of each term, once per query (shared by both lists).
+  const presIdf = useMemo(() => {
     const terms = searchTerms(search.toLowerCase().trim());
-    return terms.length > 1 ? searchIdf((lanes || []).flatMap((l) => (l.items || []).flatMap((it) => (it.slides || []).map((s, i) => [s, i]))), terms, null) : null;
+    if (terms.length < 2) return null;
+    return searchIdf((lanes || []).flatMap((l) => (l.items || []).flatMap((it) => (it.slides || []).map((s, i) => [s, i]))), terms, null);
   }, [lanes, search]);
   const rankGroups = (groups, q) => {
     if (!q || !groups.length) return groups;
-    const idf = searchIdfMap;
+    const terms = searchTerms(q), pn = searchNorm(searchPhrase(q));
     const best = new Map();
-    for (const g of groups) {
-      for (const sl of g.slides) sl.rank = sl.visible ? searchScore(sl.slide, sl.slideIdx, q, null, idf) : -1;
-      g.slides.sort((a, b) => b.rank - a.rank);
-      best.set(g, g.slides.length ? g.slides[0].rank : -1);
-    }
-    return groups.sort((a, b) => best.get(b) - best.get(a));
+    const out = groups.map((g) => {
+      const slides = g.slides.map((sl) => ({ ...sl, rank: sl.visible ? searchScore(sl.slide, sl.slideIdx, q, null, presIdf) : -1e9 }))
+        .sort((a, b) => b.rank - a.rank);
+      const r = { ...g, slides };
+      best.set(r, slides.length && slides[0].visible ? slides[0].rank : searchSectionScore(String(g.title ?? ""), terms, pn));
+      return r;
+    });
+    return out.sort((a, b) => best.get(b) - best.get(a));
   };
-  // Build grouped structure: all modules with their slides
-  const grouped = useMemo(() => {
+  // Build grouped structure: all modules with their slides (tree order)
+  const treeGrouped = useMemo(() => {
     const q = search.toLowerCase().trim();
     const groups = [];
     for (const lane of (lanes || [])) {
@@ -10165,8 +10192,10 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
         groups.push({ id: item.id, title: item.title, laneTitle: lane.title, slides: itemSlides, isCurrent: item.id === currentConceptId });
       }
     }
-    return rankGroups(groups, q);
-  }, [lanes, search, currentConceptId, searchIdfMap]);
+    return groups;
+  }, [lanes, search, currentConceptId]);
+  // Shown order: ranked while a query is typed.
+  const grouped = useMemo(() => rankGroups(treeGrouped, search.toLowerCase().trim()), [treeGrouped, presIdf]);
   // Detour results: while a query is typed, matching hidden slides and slides
   // in collapsed lanes, listed after the presentation's own matches.
   const detourGroups = useMemo(() => {
@@ -10185,7 +10214,7 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
       }
     }
     return rankGroups(groups, q);
-  }, [lanes, search, currentConceptId, searchIdfMap]);
+  }, [lanes, search, currentConceptId, presIdf]);
 
   // A module with a title card shows a virtual card at presSlides[0] in
   // fullscreen, so raw slide index i maps to presSlides[i+1]. The TOC is
@@ -10193,11 +10222,11 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
   const presentCardOf = (id) => { for (const l of (lanes || [])) { const it = (l.items || []).find((i) => i.id === id); if (it) return !!it.presentCard; } return false; };
   const currentOffset = presentCardOf(currentConceptId) ? 1 : 0;
 
-  // Count total visible slides for footer
-  const totalSlides = useMemo(() => grouped.reduce((sum, g) => sum + g.slides.length, 0), [grouped]);
+  // Count total visible slides for footer (tree order, not the ranked order)
+  const totalSlides = useMemo(() => treeGrouped.reduce((sum, g) => sum + g.slides.length, 0), [treeGrouped]);
   const globalIndex = useMemo(() => {
     let idx = 0;
-    for (const g of grouped) {
+    for (const g of treeGrouped) {
       if (g.isCurrent) {
         // `grouped` excludes hidden slides, so map the raw slideIndex (minus any
         // title-card offset) to its position among VISIBLE slides.
@@ -10206,7 +10235,7 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
       idx += g.slides.length;
     }
     return idx;
-  }, [grouped, slideIndex, currentOffset]);
+  }, [treeGrouped, slideIndex, currentOffset]);
 
   const activeRef = useRef(null);
   useEffect(() => { if (open) requestAnimationFrame(() => { activeRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }); }); }, [slideIndex, open, currentConceptId]);
