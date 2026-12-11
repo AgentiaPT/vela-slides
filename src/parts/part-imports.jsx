@@ -3238,6 +3238,9 @@ const BASE_SIZES = { xs: "0.85rem", sm: "0.95rem", md: "1.05rem", lg: "1.2rem", 
 // "vela-save-ok", and App shows a notice until then.
 const velaSaveEvent = (ok, key) => { try { window.dispatchEvent(new CustomEvent(ok ? "vela-save-ok" : "vela-save-failed", { detail: { key } })); } catch (_) { /* no window: nothing to tell */ } };
 const saveKV = (k, v) => {
+  // No host storage (offline harness, exported page): nothing to save, so not
+  // a refusal and no notice.
+  if (typeof window === "undefined" || !window.storage || typeof window.storage.set !== "function") return Promise.resolve(false);
   let write;
   try { write = Promise.resolve(window.storage.set(k, JSON.stringify(v))); } catch (e) { write = Promise.reject(e); }
   return write.then(() => { velaSaveEvent(true, k); return true; }, (e) => { dbg("Storage error:", e); velaSaveEvent(false, k); return false; });

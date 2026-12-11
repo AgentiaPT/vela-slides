@@ -3238,6 +3238,9 @@ const BASE_SIZES = { xs: "0.85rem", sm: "0.95rem", md: "1.05rem", lg: "1.2rem", 
 // "vela-save-ok", and App shows a notice until then.
 const velaSaveEvent = (ok, key) => { try { window.dispatchEvent(new CustomEvent(ok ? "vela-save-ok" : "vela-save-failed", { detail: { key } })); } catch (_) { /* no window: nothing to tell */ } };
 const saveKV = (k, v) => {
+  // No host storage (offline harness, exported page): nothing to save, so not
+  // a refusal and no notice.
+  if (typeof window === "undefined" || !window.storage || typeof window.storage.set !== "function") return Promise.resolve(false);
   let write;
   try { write = Promise.resolve(window.storage.set(k, JSON.stringify(v))); } catch (e) { write = Promise.reject(e); }
   return write.then(() => { velaSaveEvent(true, k); return true; }, (e) => { dbg("Storage error:", e); velaSaveEvent(false, k); return false; });
@@ -23180,9 +23183,11 @@ uiSuite("animated-image-keep", [
     });
   }},
   { name: "V2: a save the host refuses (Duplicate past its cap) shows Save failed until a save succeeds", fn: async () => {
-    const st = window.storage, orig = st && st.set;
-    if (!st || typeof orig !== "function") throw new Error("window.storage.set missing");
     if (VELA_LOCAL_MODE) throw new Error("battery runs in local mode; storage saves are off");
+    // The offline harness has no host storage: stand in an in-memory one.
+    const hadStorage = !!window.storage;
+    if (!hadStorage) { const mem = new Map(); window.storage = { get: async (k) => (mem.has(k) ? { value: mem.get(k) } : null), set: async (k, v) => { mem.set(k, v); }, delete: async (k) => { mem.delete(k); } }; }
+    const st = window.storage, orig = st.set;
     let limit = Infinity, lastLen = 0, lastOk = 0;
     // A host cap stand-in: refuse any value over `limit` chars, as a real cap would.
     st.set = (k, v) => { if (k !== MASTER_KEY) return orig.call(st, k, v); lastLen = String(v).length; if (lastLen > limit) return Promise.reject(new Error("over cap (test)")); lastOk = lastLen; return orig.call(st, k, v); };
@@ -23205,6 +23210,7 @@ uiSuite("animated-image-keep", [
       });
     } finally {
       st.set = orig;
+      if (!hadStorage) delete window.storage;
     }
   }},
   { name: "paste a still GIF: re-encoded as before (not stored raw)", fn: async () => {

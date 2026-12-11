@@ -361,8 +361,8 @@ add_lane add_item batch_add_items remove_item remove_lane rename_item rename_lan
 - part-uitest2.jsx: 593-line unbannered stretch after line 1595
 - part-uitest2.jsx: 858-line unbannered stretch after line 2514
 - part-uitest2.jsx: 376-line unbannered stretch after line 4300
-- part-uitest2.jsx: 817-line unbannered stretch after line 5148
-- part-uitest2.jsx: 1049-line unbannered stretch after line 7465
+- part-uitest2.jsx: 817-line unbannered stretch after line 5151
+- part-uitest2.jsx: 1049-line unbannered stretch after line 7468
 - part-demo.jsx: 407-line unbannered stretch after line 510
 - part-demo.jsx: 373-line unbannered stretch after line 917
 - part-pdf.jsx: 414-line unbannered stretch after line 582
