@@ -1117,10 +1117,10 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
       if (item.type.startsWith("image/")) {
         e.preventDefault(); const blob = item.getAsFile(); const reader = new FileReader();
         if (!batch) batch = newImageBatch("paste");
-        const item = {};
-        const data = new Promise((res) => { reader.onload = () => res(compressImageStrict(reader.result, item)); reader.onerror = () => res(null); });
+        const rec = {}; // this image's record (see compressImageStrict); not the clipboard item
+        const data = new Promise((res) => { reader.onload = () => res(compressImageStrict(reader.result, rec)); reader.onerror = () => res(null); });
         reader.readAsDataURL(blob);
-        enqueueImage(() => data, batch, item);
+        enqueueImage(() => data, batch, rec);
       }
     }
     if (batch) finishImageBatch(batch);
