@@ -1131,7 +1131,7 @@ export default function App() {
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <span style={{ color: T.red, fontSize: 14, fontWeight: 700 }}>Save failed</span>
           <div style={{ flex: 1 }} />
-          <span data-testid="storage-save-failed-dismiss" onClick={() => setStorageSaveFailed(false)} title="Dismiss" style={{ cursor: "pointer", color: T.textDim, fontSize: 14, lineHeight: 1 }}>{"✕"}</span>
+          <button type="button" data-testid="storage-save-failed-dismiss" onClick={() => setStorageSaveFailed(false)} title="Dismiss" aria-label="Dismiss the Save failed notice" style={{ cursor: "pointer", color: T.textDim, fontSize: 14, lineHeight: 1, background: "none", border: "none", padding: 2 }}>{"✕"}</button>
         </div>
         <div style={{ fontSize: 13, color: T.textMuted }}>Your latest changes are not saved. The deck may be too large: remove some large or animated images (or undo), and it saves again on the next change.</div>
       </div>}

@@ -3237,13 +3237,20 @@ const BASE_SIZES = { xs: "0.85rem", sm: "0.95rem", md: "1.05rem", lg: "1.2rem", 
 // fires "vela-save-failed" (detail.key), a later good write of that key fires
 // "vela-save-ok", and App shows a notice until then.
 const velaSaveEvent = (ok, key) => { try { window.dispatchEvent(new CustomEvent(ok ? "vela-save-ok" : "vela-save-failed", { detail: { key } })); } catch (_) { /* no window: nothing to tell */ } };
+const VELA_SAVE_SEQ = new Map(); // storage key → number of its newest write
 const saveKV = (k, v) => {
   // No host storage (offline harness, exported page): nothing to save, so not
   // a refusal and no notice.
   if (typeof window === "undefined" || !window.storage || typeof window.storage.set !== "function") return Promise.resolve(false);
+  // Writes of one key can finish out of order (debounced saves overlap). Only
+  // the newest write of a key reports: an older result must neither clear the
+  // notice for a newer refusal nor raise one after a newer success.
+  const seq = (VELA_SAVE_SEQ.get(k) || 0) + 1;
+  VELA_SAVE_SEQ.set(k, seq);
+  const latest = () => VELA_SAVE_SEQ.get(k) === seq;
   let write;
   try { write = Promise.resolve(window.storage.set(k, JSON.stringify(v))); } catch (e) { write = Promise.reject(e); }
-  return write.then(() => { velaSaveEvent(true, k); return true; }, (e) => { dbg("Storage error:", e); velaSaveEvent(false, k); return false; });
+  return write.then(() => { if (latest()) velaSaveEvent(true, k); return true; }, (e) => { dbg("Storage error:", e); if (latest()) velaSaveEvent(false, k); return false; });
 };
 // A deleted key cannot fail to save any more: clear its failure.
 const delKV = (k) => window.storage.delete(k).then(() => { velaSaveEvent(true, k); }, (e) => { dbg("Storage delete error:", e); });
@@ -23104,6 +23111,34 @@ const _animPngUri = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAIAA
 const _animBytes = (uri) => { const bin = atob(uri.split(",")[1]); const u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i); return u8; };
 const _animPaste1 = async (u8, name, type) => { _h1Paste([new File([u8], name, { type })]); await _waitFor(() => _wp5ImgSrcs().length === 1, 10000).catch(() => { throw new Error(`${name} was not pasted`); }); return _wp5ImgSrcs()[0]; };
 const _animFile = async (uri, name) => { const bin = atob(uri.split(",")[1]); const u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i); return new File([u8], name, { type: "image/gif" }); };
+// R1 helpers: a stand-in host store for MASTER_KEY whose good and refused
+// writes finish after set delays (out-of-order results), on a slide that holds
+// one 2,000,000-char image. ctl: limit (chars), lastOk, pending (writes open).
+const _r1Dup = () => { const b = _$("[data-testid='slide-toolbar'] button[title='Duplicate slide']"); if (!b) throw new Error("no Duplicate button"); b.click(); };
+const _r1Store = async ({ okDelay, failDelay }, body) => {
+  const hadStorage = !!window.storage;
+  if (!hadStorage) { const mem = new Map(); window.storage = { get: async (k) => (mem.has(k) ? { value: mem.get(k) } : null), set: async (k, v) => { mem.set(k, v); }, delete: async (k) => { mem.delete(k); } }; }
+  const st = window.storage, orig = st.set;
+  const ctl = { limit: Infinity, lastOk: 0, pending: 0 };
+  st.set = (k, v) => {
+    if (k !== MASTER_KEY) return orig.call(st, k, v);
+    const len = String(v).length, ok = len <= ctl.limit;
+    ctl.pending++;
+    return new Promise((res, rej) => setTimeout(() => { ctl.pending--; if (ok) { ctl.lastOk = len; orig.call(st, k, v).then(res, rej); } else rej(new Error("over cap (test)")); }, ok ? okDelay : failDelay));
+  };
+  try {
+    await _wp5OnSlide("R1 order", 0, {}, async () => {
+      await _mrdInject([{ type: "heading", text: "R1 order" }, { type: "image", src: "data:image/jpeg;base64," + "A".repeat(2000000) }], { imageCols: undefined },
+        (vp) => vp?.textContent.includes("R1 order") && vp.querySelector("img") ? vp : null);
+      await _waitFor(() => ctl.lastOk >= 2000000 && ctl.pending === 0, 15000).catch(() => { throw new Error("the deck with the image was not saved"); });
+      await body(ctl);
+    });
+  } finally {
+    st.set = orig;
+    if (!hadStorage) delete window.storage;
+    _$("[data-testid='storage-save-failed-dismiss']")?.click();
+  }
+};
 uiSuite("animated-image-keep", [
   { name: "paste an animated GIF: stored src is the original GIF, rendered img uses it", fn: async () => {
     await _wp5OnSlide("ANIM paste", 0, {}, async () => {
@@ -23205,6 +23240,8 @@ uiSuite("animated-image-keep", [
         await _waitFor(() => _$("[data-testid='storage-save-failed']"), 10000).catch(() => { throw new Error(`no Save failed notice (last save ${lastLen} chars, cap ${limit})`); });
         await _wait(2500);
         if (!_$("[data-testid='storage-save-failed']")) throw new Error("Save failed notice went away before a save succeeded");
+        const dis = _$("[data-testid='storage-save-failed-dismiss']");
+        if (!dis || dis.tagName !== "BUTTON" || !dis.getAttribute("aria-label")) throw new Error("the notice's dismiss control is not a labelled button (keyboard)");
         document.activeElement?.blur?.(); _key("z", { ctrlKey: true });
         await _waitFor(() => !_$("[data-testid='storage-save-failed']"), 10000).catch(() => { throw new Error("Save failed notice stays after a good save"); });
       });
@@ -23212,6 +23249,29 @@ uiSuite("animated-image-keep", [
       st.set = orig;
       if (!hadStorage) delete window.storage;
     }
+  }},
+  { name: "R1: a slow good save that lands after a newer refused save does not clear Save failed", fn: async () => {
+    await _r1Store({ okDelay: 4000, failDelay: 0 }, async (ctl) => {
+      ctl.limit = ctl.lastOk + 3000000; // one duplicate fits, two do not
+      _r1Dup();
+      await _waitFor(() => ctl.pending > 0, 10000).catch(() => { throw new Error("the first duplicate was not saved"); });
+      _r1Dup();
+      await _waitFor(() => _$("[data-testid='storage-save-failed']"), 10000).catch(() => { throw new Error("no Save failed notice for the refused save"); });
+      await _waitFor(() => ctl.pending === 0, 15000).catch(() => { throw new Error("the slow save did not finish"); });
+      await _wait(300);
+      if (!_$("[data-testid='storage-save-failed']")) throw new Error("an older good save cleared the notice for a newer refused save");
+    });
+  }},
+  { name: "R1: a slow refused save that lands after a newer good save shows no stale Save failed", fn: async () => {
+    await _r1Store({ okDelay: 0, failDelay: 4000 }, async (ctl) => {
+      ctl.limit = ctl.lastOk + 1000000; // a duplicate does not fit
+      _r1Dup();
+      await _waitFor(() => ctl.pending > 0, 10000).catch(() => { throw new Error("the duplicate save did not start"); });
+      document.activeElement?.blur?.(); _key("z", { ctrlKey: true });
+      await _waitFor(() => ctl.pending === 0, 15000).catch(() => { throw new Error("the slow refusal did not finish"); });
+      await _wait(300);
+      if (_$("[data-testid='storage-save-failed']")) throw new Error("an older refused save showed Save failed after a newer good save");
+    });
   }},
   { name: "paste a still GIF: re-encoded as before (not stored raw)", fn: async () => {
     await _wp5OnSlide("ANIM still", 0, {}, async () => {
@@ -35885,7 +35945,7 @@ export default function App() {
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <span style={{ color: T.red, fontSize: 14, fontWeight: 700 }}>Save failed</span>
           <div style={{ flex: 1 }} />
-          <span data-testid="storage-save-failed-dismiss" onClick={() => setStorageSaveFailed(false)} title="Dismiss" style={{ cursor: "pointer", color: T.textDim, fontSize: 14, lineHeight: 1 }}>{"✕"}</span>
+          <button type="button" data-testid="storage-save-failed-dismiss" onClick={() => setStorageSaveFailed(false)} title="Dismiss" aria-label="Dismiss the Save failed notice" style={{ cursor: "pointer", color: T.textDim, fontSize: 14, lineHeight: 1, background: "none", border: "none", padding: 2 }}>{"✕"}</button>
         </div>
         <div style={{ fontSize: 13, color: T.textMuted }}>Your latest changes are not saved. The deck may be too large: remove some large or animated images (or undo), and it saves again on the next change.</div>
       </div>}

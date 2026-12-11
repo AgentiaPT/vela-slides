@@ -825,6 +825,25 @@ class TestSecurity(FolderServerTestBase):
         with open(path, encoding="utf-8") as f:
             self.assertEqual(json.load(f)["deckTitle"], SAMPLE_DECK["deckTitle"])
 
+    def test_save_whose_written_form_passes_read_cap_is_413(self):
+        """R4: a body under SAVE_MAX_BYTES whose JSON re-encoding grows past the
+        deck read cap (numbers like 1e15 are written as 1000000000000000.0) is
+        refused with 413 and not written, so the deck stays readable."""
+        self._write_temp_deck("grow.vela")
+        path = os.path.join(self._tmpdir, "grow.vela")
+        before = open(path, "rb").read()
+        deck = json.loads(json.dumps(SAMPLE_DECK))
+        head = json.dumps({"type": "deck_save", "deck": deck})
+        n = (SAVE_MAX_BYTES - len(head) - 64) // 5
+        body = head[:-2] + ', "extra": [' + ",".join(["1e15"] * n) + "]}}"
+        self.assertLessEqual(len(body), SAVE_MAX_BYTES)
+        json.loads(body)  # well-formed
+        status, _, _ = fetch(self._port, "POST", "/save/grow.vela", body=body)
+        self.assertEqual(status, 413)
+        self.assertEqual(open(path, "rb").read(), before)
+        status, _, _ = fetch(self._port, "GET", "/grow.vela")
+        self.assertNotEqual(status, 500)
+
     def test_handler_has_socket_timeout(self):
         """A client that never finishes its headers is dropped (socket timeout),
         so it cannot hold a worker thread."""

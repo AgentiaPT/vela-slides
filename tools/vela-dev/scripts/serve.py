@@ -838,7 +838,20 @@ class VelaHTTPHandler(http.server.BaseHTTPRequestHandler):
                 if shape is None:
                     self.send_error(400, "Deck nested too deep")
                     return
-                indent_extra = shape[1]
+                # Serialize BEFORE opening the file. Pretty-printed (diff-friendly)
+                # unless the indentation would more than double the body: then
+                # compact. The written form can still be larger than the body
+                # (Python spells some numbers longer), so refuse (413) a deck
+                # whose file would pass the read cap: it could not be opened again.
+                if shape[1] <= self._safe_content_length():
+                    text = json.dumps(deck, ensure_ascii=False, indent=2)
+                else:
+                    text = json.dumps(deck, ensure_ascii=False, separators=(",", ":"))
+                data = text.encode("utf-8")
+                del text
+                if len(data) > self._DECK_MAX_BYTES:
+                    self.send_error(413, "Deck too large once written")
+                    return
                 # Authorize BEFORE recording anything. This used to populate the
                 # server-wide cache first, so a save that was then refused still
                 # left its payload resident — unbounded, never evicted, and
@@ -856,14 +869,8 @@ class VelaHTTPHandler(http.server.BaseHTTPRequestHandler):
                 except (ValueError, OSError):
                     self.send_error(403, "Access denied")
                     return
-                # Pretty-printed (diff-friendly) unless the indentation would
-                # more than double the body: then compact, so the file stays a
-                # small multiple of the capped request.
-                with os.fdopen(fd, "w", encoding="utf-8") as f:  # fdopen owns the fd
-                    if indent_extra <= self._safe_content_length():
-                        json.dump(deck, f, ensure_ascii=False, indent=2)
-                    else:
-                        json.dump(deck, f, ensure_ascii=False, separators=(",", ":"))
+                with os.fdopen(fd, "wb") as f:  # fdopen owns the fd
+                    f.write(data)
                 srv.set_deck_data(deck_name, deck)  # now it matches what is on disk
                 tracker = srv.get_tracker(deck_name)
                 if tracker:

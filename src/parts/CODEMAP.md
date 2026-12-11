@@ -25,7 +25,7 @@ that symbol in the named part for the line. No line numbers here — they rot.
 - Status & Importance Meta: STATUSES STATUS_META IMP
 - Themes: themes T statusColor FONT buildTitleCardSlide
 - Vela Logo Icon: VelaIcon BASE_SIZES
-- Style Factories & Helpers: velaSaveEvent saveKV delKV extractSave extractMaster collectComments formatCommentsForAgent allItemIds findItem fmtSize fmtTime fmtTimeMin visibleSlides sumDurations sumVisibleDurations
+- Style Factories & Helpers: velaSaveEvent VELA_SAVE_SEQ saveKV delKV extractSave extractMaster collectComments formatCommentsForAgent allItemIds findItem fmtSize fmtTime fmtTimeMin visibleSlides sumDurations sumVisibleDurations
 - Session end: pure pace helpers (v13.80): liveSession presentSequence sessionSeqIndex sessionEstimates SESSION_PACE_COLORS pad2 fmtClock fmtCountdown sessionOnSlideSec computeSessionPace sessionBarGeom SESSION_HHMM resolveSessionTimes sessionDialogBase resolveSessionDialogSet S
 - CSS Generator: getCss
 - Mobile Detection: MOBILE_BP useIsMobile useSwipe
@@ -140,7 +140,7 @@ that symbol in the named part for the line. No line numbers here — they rot.
 - WP7: Ctrl+U underline is saved as ++text++ and shows underlined: _ulSaved _ulOpenEditor
 - WP5: story images, image file drop, tile reorder: _wp5Sel _wp5Key _wp5Deck _wp5Fs _wp5Cur _wp5ImgSrcs _wp5Imgs _wp5Inject _wp5UndoTo _wp5Enter _wp5Exit _wp5Layer _wp5CurThumb _wp5ZoomedAt _wp5Grid _wp5Step _wp5OnSlide _wp5Toast _wp5Drop _wp5Aspect _wp5NoBlob
 - WP5b: story steps by wheel and swipe, Preview, phone layout, large images: _wp5bFsEl _wp5bWheel _wp5bState _wp5bWheelStep _wp5bTouch _wp5bSwipe _wp5bSwipeStep _wp5bHold _wp5bPhone _wp5bInside _wp5bOverlap _wp5bBox _wp5bBig _wp5bLayerImg
-- Animated images: paste and drop keep every frame: _animGifUri _stillGifUri _animWebpUri _animPngUri _animBytes _animPaste1 _animFile
+- Animated images: paste and drop keep every frame: _animGifUri _stillGifUri _animWebpUri _animPngUri _animBytes _animPaste1 _animFile _r1Dup _r1Store
 - Slide toolbar auto-compact: _tbEl _tbButtons _tbOneRow _tbAtWidth _pdSel _pdOnSlide _pdSame _pdPrepare _pdEnterPresent _pdJump _seEq _seLoneSurrogate _seH _seT _sePick _psnInput _psnRows _psnSelIdx _psnCount _psnPrepare _psnOpen _esInput _esRows _esSelIdx _esCount _esTreeShown _esFocused _esPast _esType _esPress _esClear _esShowToc _esStart _esEnd
 - Editor search: amber outline on the matched block (flashBlock): _esfFlashed _esfPrep _esfOpen
 - Session end (v13.80): sanitizer, pace math, deck ingress: _SS_T0 _ssEq _ssNoNaN _ssSeq _ssSes
@@ -361,8 +361,8 @@ add_lane add_item batch_add_items remove_item remove_lane rename_item rename_lan
 - part-uitest2.jsx: 593-line unbannered stretch after line 1595
 - part-uitest2.jsx: 858-line unbannered stretch after line 2514
 - part-uitest2.jsx: 376-line unbannered stretch after line 4300
-- part-uitest2.jsx: 817-line unbannered stretch after line 5151
-- part-uitest2.jsx: 1049-line unbannered stretch after line 7468
+- part-uitest2.jsx: 817-line unbannered stretch after line 5204
+- part-uitest2.jsx: 1049-line unbannered stretch after line 7521
 - part-demo.jsx: 407-line unbannered stretch after line 510
 - part-demo.jsx: 373-line unbannered stretch after line 917
 - part-pdf.jsx: 414-line unbannered stretch after line 582

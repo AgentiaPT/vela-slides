@@ -3237,13 +3237,20 @@ const BASE_SIZES = { xs: "0.85rem", sm: "0.95rem", md: "1.05rem", lg: "1.2rem", 
 // fires "vela-save-failed" (detail.key), a later good write of that key fires
 // "vela-save-ok", and App shows a notice until then.
 const velaSaveEvent = (ok, key) => { try { window.dispatchEvent(new CustomEvent(ok ? "vela-save-ok" : "vela-save-failed", { detail: { key } })); } catch (_) { /* no window: nothing to tell */ } };
+const VELA_SAVE_SEQ = new Map(); // storage key → number of its newest write
 const saveKV = (k, v) => {
   // No host storage (offline harness, exported page): nothing to save, so not
   // a refusal and no notice.
   if (typeof window === "undefined" || !window.storage || typeof window.storage.set !== "function") return Promise.resolve(false);
+  // Writes of one key can finish out of order (debounced saves overlap). Only
+  // the newest write of a key reports: an older result must neither clear the
+  // notice for a newer refusal nor raise one after a newer success.
+  const seq = (VELA_SAVE_SEQ.get(k) || 0) + 1;
+  VELA_SAVE_SEQ.set(k, seq);
+  const latest = () => VELA_SAVE_SEQ.get(k) === seq;
   let write;
   try { write = Promise.resolve(window.storage.set(k, JSON.stringify(v))); } catch (e) { write = Promise.reject(e); }
-  return write.then(() => { velaSaveEvent(true, k); return true; }, (e) => { dbg("Storage error:", e); velaSaveEvent(false, k); return false; });
+  return write.then(() => { if (latest()) velaSaveEvent(true, k); return true; }, (e) => { dbg("Storage error:", e); if (latest()) velaSaveEvent(false, k); return false; });
 };
 // A deleted key cannot fail to save any more: clear its failure.
 const delKV = (k) => window.storage.delete(k).then(() => { velaSaveEvent(true, k); }, (e) => { dbg("Storage delete error:", e); });
