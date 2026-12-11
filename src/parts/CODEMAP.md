@@ -348,8 +348,8 @@ add_lane add_item batch_add_items remove_item remove_lane rename_item rename_lan
 - part-blocks.jsx: 828-line unbannered stretch after line 1422
 - part-canvas.jsx: 688-line unbannered stretch after line 153
 - part-canvas.jsx: 358-line unbannered stretch after line 856
-- part-slides.jsx: 1073-line unbannered stretch after line 396
-- part-slides.jsx: 368-line unbannered stretch after line 1536
+- part-slides.jsx: 1072-line unbannered stretch after line 396
+- part-slides.jsx: 368-line unbannered stretch after line 1535
 - part-slidepanel.jsx: 372-line unbannered stretch after line 568
 - part-slidepanel.jsx: 530-line unbannered stretch after line 1812
 - part-uitest.jsx: 617-line unbannered stretch after line 1255

@@ -9743,15 +9743,15 @@ function searchCharInfo(ch) {
 // Greek letters. Limit: more than 16 case-ignorable units next to a Σ can give
 // a different fold than the whole text; the hit is then not highlighted (the
 // map never misplaces a hit).
-const _searchSigmaIgnorable = /[\p{Mn}\p{Me}\p{Cf}\p{Lm}\p{Sk}'.:\u00b7\u2019\u2026]/u;
-const _searchCased = /[\p{Lu}\p{Ll}\p{Lt}]/u;
+const _searchSigmaIgnorable = /\p{Case_Ignorable}/u;
+const _searchCased = /\p{Cased}/u;
 // 1 cased, 0 case-ignorable, -1 other; i is a UTF-16 index (a pair half reads
 // the whole code point).
 function _sigmaCasedAt(text, i) {
   const c = text.charCodeAt(i);
-  if (c < 0x80) return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ? 1 : c === 39 || c === 46 || c === 58 ? 0 : -1;
-  if ((c >= 0x391 && c <= 0x3a9) || (c >= 0x3ac && c <= 0x3ce)) return 1; // Greek letters
-  const lowHalf = (c & 0xfc00) === 0xdc00 && i > 0;
+  if (c < 0x80) return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ? 1 : c === 39 || c === 46 || c === 58 || c === 94 || c === 96 ? 0 : -1;
+  if ((c >= 0x391 && c <= 0x3a9 && c !== 0x3a2) || (c >= 0x3ac && c <= 0x3ce)) return 1; // Greek letters
+  const lowHalf = (c & 0xfc00) === 0xdc00 && i > 0 && (text.charCodeAt(i - 1) & 0xfc00) === 0xd800;
   const ch = String.fromCodePoint(text.codePointAt(lowHalf ? i - 1 : i));
   return _searchSigmaIgnorable.test(ch) ? 0 : _searchCased.test(ch) ? 1 : -1;
 }
@@ -9778,9 +9778,8 @@ function searchFoldMap(text, minUnits = Infinity) {
     const c = searchCharInfo(text.slice(o, o + n));
     if (!(prevLetter && c.dia)) {
       // Σ lower-cases by context (ς at a word end, else σ), as in the
-      // whole-text fold: lower-case a window around it and take the unit at
-      // the window-relative output index (prefix lower-case length, so a
-      // length-changing letter before it, such as "İ", is counted right).
+      // whole-text fold: searchSigmaFold applies the Final_Sigma rule with a
+      // bounded scan over Cased / Case_Ignorable characters.
       const g = cp === 0x3a3 ? searchSigmaFold(text, o) : c.g;
       for (let k = 0; k < g.length; k++) map.push(o);
       f += g;

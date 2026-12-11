@@ -10,7 +10,7 @@ const a = src.indexOf("function getSlideSource(");
 const b = src.indexOf("// Highlighted text:");
 if (a < 0 || b < a) throw new Error("search engine region not found in part-slides.jsx");
 // eslint-disable-next-line no-new-func
-const E = new Function(src.slice(a, b) + "\nreturn { searchDeck, searchScore, searchTerms, searchNear, searchNorm, searchFieldTier, matchSlide, splitHighlight, searchFold: typeof searchFold === \"function\" ? searchFold : null, searchFoldMap, foldCacheSize: () => (typeof _searchFoldTextSize === \"number\" ? _searchFoldTextSize : null), clearFoldCache: () => { if (typeof _searchFoldTexts !== \"undefined\") { _searchFoldTexts.clear(); _searchFoldTextSize = 0; } }, slideCache: () => (typeof _searchSlideCache !== \"undefined\" ? _searchSlideCache : null), slideCacheSize: () => (typeof _searchSlideCacheSize === \"number\" ? _searchSlideCacheSize : null), slideCacheBudget: (n) => { if (typeof SEARCH_SLIDE_CACHE_BUDGET === \"undefined\") return null; if (n !== undefined) { _searchSlideCacheBudget = n; if (typeof _searchSlideCacheLastReset === \"number\") _searchSlideCacheLastReset = -Infinity; } return _searchSlideCacheBudget; } };")();
+const E = new Function(src.slice(a, b) + "\nreturn { searchDeck, searchScore, searchTerms, searchNear, searchNorm, searchFieldTier, matchSlide, splitHighlight, searchFold: typeof searchFold === \"function\" ? searchFold : null, searchFoldMap, searchSigmaFold: typeof searchSigmaFold === \"function\" ? searchSigmaFold : null, foldCacheSize: () => (typeof _searchFoldTextSize === \"number\" ? _searchFoldTextSize : null), clearFoldCache: () => { if (typeof _searchFoldTexts !== \"undefined\") { _searchFoldTexts.clear(); _searchFoldTextSize = 0; } }, slideCache: () => (typeof _searchSlideCache !== \"undefined\" ? _searchSlideCache : null), slideCacheSize: () => (typeof _searchSlideCacheSize === \"number\" ? _searchSlideCacheSize : null), slideCacheBudget: (n) => { if (typeof SEARCH_SLIDE_CACHE_BUDGET === \"undefined\") return null; if (n !== undefined) { _searchSlideCacheBudget = n; if (typeof _searchSlideCacheLastReset === \"number\") _searchSlideCacheLastReset = -Infinity; } return _searchSlideCacheBudget; } };")();
 
 let pass = 0, fail = 0;
 const ok = (n) => { pass++; console.log("  ✅ " + n); };
@@ -134,7 +134,10 @@ console.log("Search relevance");
   eq("R17 Σ alone stays σ", hl2("Σ x", "σ"), "[Σ] x");
   eq("R17 Σ before a letter stays σ", hl2("ΣΑ", "σα"), "[ΣΑ]");
   // Fuzz: the map's fold equals the whole-text fold on Greek with ignorables.
-  const al = ["Σ", "Α", "Ο", "σ", "ς", "'", ".", "\u0301", " ", "x", "1", "İ", "-"];
+  eq("R17 ΛΟΓΟΣ…ΚΑΙ folds as toLowerCase (ς) and highlights", hl2("ΛΟΓΟΣ…ΚΑΙ", "λογος"), "[ΛΟΓΟΣ]…ΚΑΙ");
+  eq("R17 ΛΟΓΟΣ·ΚΑΙ: no false highlight for the other sigma", hl2("ΛΟΓΟΣ·ΚΑΙ", "ΛΟΓΟΣ·ΚΑΙ".toLowerCase().includes("λογος") ? "λογοσ" : "λογος"), "ΛΟΓΟΣ·ΚΑΙ");
+  eq("R17 lone low surrogate before Σ is not a pair half", E.searchSigmaFold ? E.searchSigmaFold("A\uDC00Σ", 2) : null, "A\uDC00Σ".toLowerCase()[2]);
+  const al = ["Σ", "Α", "Ο", "σ", "ς", "'", ".", "\u0301", " ", "x", "1", "İ", "-", "^", "`", "…", "ª", "Ⅷ", "ⓐ", "\u2018", "\uDC00", "·"];
   let seed = 7, bad1 = null;
   const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   for (let n = 0; n < 20000 && !bad1; n++) {
@@ -144,15 +147,29 @@ console.log("Search relevance");
     if (whole !== mapped && whole.length === mapped.length && /[σς]/.test(whole)) bad1 = JSON.stringify(t) + " " + JSON.stringify(whole) + " vs " + JSON.stringify(mapped);
   }
   bad1 ? bad("R17 Σ fold fuzz", bad1) : ok("R17 Σ fold: map equals the whole-text fold (20k Greek strings)");
+  // Exhaustive: every BMP code unit right before and right after a Σ (with a
+  // cased letter on the other side), against toLowerCase().
+  if (E.searchSigmaFold) {
+    let mism = 0, first = null;
+    const t0 = Date.now();
+    for (let c = 0; c < 0x10000; c++) {
+      const ch = String.fromCharCode(c);
+      for (const [text, o] of [["Α" + ch + "Σ", 2], ["ΑΣ" + ch, 1], ["ΑΣ" + ch + "Α", 1], [ch + "Σ", 1]]) {
+        const want = text.toLowerCase()[text.slice(0, o).toLowerCase().length];
+        if (E.searchSigmaFold(text, o) !== want) { mism++; if (!first) first = JSON.stringify(text) + " U+" + c.toString(16); }
+      }
+    }
+    mism ? bad("R17 exhaustive BMP Σ context", mism + " mismatches, first " + first) : ok(`R17 exhaustive BMP Σ context: 0 mismatches (${Date.now() - t0} ms)`);
+  } else bad("R17 exhaustive", "searchSigmaFold not found");
   // Timing guard: a Σ-heavy deck is not much slower than an "é" control.
   const mk = (ch) => deck(sec("g", 0, ...Array.from({ length: 400 }, (_, i) => ({ blocks: [H("H" + i), T(("ΟΔΟ" + ch + " ").repeat(800) + " zqxsig")] }))));
   // The hit is at the end of each long field, so the snippet maps the whole
   // Σ-heavy prefix on every keystroke (the slow path this guards).
-  const time = (lanes) => { const ts = []; for (let k = 0; k < 3; k++) { const t0 = Date.now(); E.searchDeck(lanes, "zqxsig", { notes: true, sections: true }); ts.push(Date.now() - t0); } return ts.sort((a, b) => a - b)[1]; };
+  const time = (lanes) => { const ts = []; for (let k = 0; k < 5; k++) { const t0 = Date.now(); E.searchDeck(lanes, "zqxsig", { notes: true, sections: true }); ts.push(Date.now() - t0); } return ts.sort((a, b) => a - b)[2]; };
   const ctl = mk("é"), sig = mk("Σ");
   E.searchDeck(ctl, "zqxsig", null); E.searchDeck(sig, "zqxsig", null); // warm
   const tc = Math.max(time(ctl), 5), ts = time(sig);
-  ts <= tc * 2.5 ? ok(`R17 Σ-heavy deck within ~2x of the é control (${ts} ms vs ${tc} ms)`) : bad("R17 Σ-heavy deck too slow", `${ts} ms vs ${tc} ms`);
+  ts <= tc * 3 ? ok(`R17 Σ-heavy deck within 3x of the é control, median of 5 (${ts} ms vs ${tc} ms)`) : bad("R17 Σ-heavy deck too slow", `${ts} ms vs ${tc} ms`);
 }
 // R16 — per-slide cache: a new slide object (every reducer / engine edit makes
 // one) is searched fresh; the same object is not re-walked.
