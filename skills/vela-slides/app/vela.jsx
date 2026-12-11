@@ -164,8 +164,9 @@ const velaClipboardReadSlides = async () => {
   return [];
 };
 
-const VELA_VERSION = "13.97";
+const VELA_VERSION = "13.98";
 const VELA_CHANGELOG = [
+  { v: "13.98", d: ["Pasted or dropped animated GIF, WebP and APNG images now keep their animation in the editor and in Present.", "Animated images up to about 2 MB are kept as they are; a larger one is added as a still image, with a notice."] },
   { v: "13.97", d: "Skill: the description now names the Playwright screenshot runbook for repo checkouts." },
   { v: "13.96", d: ["Security (hardening, low): deck sanitizers now run in linear time on malformed text and no longer stop on unexpected value types.", "Deck import: slide, block, list-item and branding fields are held to their real type, range and count.", "One shared rule for list items, and one for branding on import, reload and edit.", "Deck text filter: no markup opener can stay in the output; a run of '<' directly before a letter is removed whole.", "Branding: a color is checked, never cut; footer text keeps the typed characters.", "Deck validator: a file that cannot be read gives a normal error; the error report is bounded; warnings never change the result.", "Regression tests added."] },
   { v: "13.95", d: ["Security (hardening, low): Deck SVG: attributes are now judged by namespace and local name against an explicit allowlist, so alternative spellings and unknown attributes are dropped.", "Deck SVG: links follow the block-link rule (web and mail links, and links inside the same SVG); other link forms are dropped.", "Deck SVG: an external link opens in a new tab; link navigation attributes from the deck are not kept.", "Deck SVG: size and work limits keep the sanitizer time in proportion to the input; an SVG above the limits is dropped.", "Regression tests added."] },
@@ -2577,12 +2578,23 @@ const PNG_KEEP_MAX = 400000; // max data-URL length of a kept (transparent) PNG
 // image cannot be decoded or exceeds IMAGE_MAX_PIXELS, so an undecodable or
 // decompression-bomb file is rejected instead of stored raw. Without it the
 // behaviour is unchanged (chat keeps the fail-open default).
+// `opts.keepAnimation` (drop + paste): an animated GIF / WebP / APNG is kept as
+// its original bytes (a canvas re-encode keeps only the first frame), when it
+// passes animatedImageKeep. Otherwise it is re-encoded as a still image and
+// `opts.onStill()` is called, so the caller can tell the user.
 function compressImage(dataUrl, maxWidth = 800, quality = 0.7, opts) {
   const strict = !!(opts && opts.strict);
+  const anim = opts && opts.keepAnimation ? animatedImageInfo(dataUrl) : null;
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
       if (strict && !((img.naturalWidth || 0) * (img.naturalHeight || 0) <= IMAGE_MAX_PIXELS)) { resolve(null); return; }
+      if (anim) {
+        // The browser decoded it (onload) and it is under the pixel cap: keep the
+        // original bytes. No resize: the slide scales it with CSS.
+        if (animatedImageKeep(dataUrl, anim)) { resolve(dataUrl); return; }
+        if (typeof opts.onStill === "function") opts.onStill();
+      }
       let w = img.width, h = img.height;
       if (w > maxWidth) { h = Math.round(h * maxWidth / w); w = maxWidth; }
       const c = document.createElement("canvas");
@@ -2610,6 +2622,85 @@ function compressImage(dataUrl, maxWidth = 800, quality = 0.7, opts) {
     img.onerror = () => resolve(strict ? null : dataUrl);
     img.src = dataUrl;
   });
+}
+
+// ━━━ Animated images (GIF / WebP / APNG) ━━━
+// Max data-URL length of a kept animated image (~2.2 MB of file). The bytes are
+// stored in the deck as they are, so this bounds how much one paste can grow it.
+const ANIMATED_KEEP_MAX = 3000000;
+// Max frame count of a kept animated image (bounds decode work per loop).
+const ANIMATED_MAX_FRAMES = 1000;
+// Max data-URL length the structure walk below reads (the drop byte cap, as base64).
+const ANIMATED_PARSE_MAX = 35e6; // > IMAGE_DROP_MAX_BYTES as base64 (a literal: that const is declared later)
+// Read-only structure walk of the image bytes. Returns { mime, frames } for an
+// animated image (2+ frames; frames stops counting at ANIMATED_MAX_FRAMES + 1),
+// or null (still, unknown, malformed, too large to read).
+// It never decodes pixels and never trusts the declared MIME type: the format
+// comes from the magic bytes and must equal the data URL's type (fail closed).
+// Every read is bounds-checked; the walk stops at the first malformed or
+// truncated structure and counts only the frames read before it.
+function animatedImageInfo(dataUrl) {
+  if (typeof dataUrl !== "string" || dataUrl.length > ANIMATED_PARSE_MAX) return null;
+  const m = /^data:image\/(gif|webp|png);base64,([A-Za-z0-9+/]+={0,2})$/i.exec(dataUrl);
+  if (!m) return null;
+  let bin;
+  try { bin = atob(m[2]); } catch (_) { return null; }
+  const n = bin.length, u8 = (i) => bin.charCodeAt(i) & 255;
+  const tag = (i) => bin.slice(i, i + 4);
+  const type = m[1].toLowerCase();
+  let frames = 0;
+  if (type === "gif") {
+    if (!/^GIF8[79]a/.test(bin.slice(0, 6)) || n < 13) return null;
+    let p = 13;
+    if (u8(10) & 0x80) p += 3 * (1 << ((u8(10) & 7) + 1));
+    const skipSub = () => { while (p < n) { const s = u8(p); p += 1 + s; if (s === 0) return true; } return false; };
+    for (;;) {
+      if (p >= n) break; // no trailer: browsers still play the frames read so far
+      const b = u8(p);
+      if (b === 0x3B) break;
+      if (b === 0x21) { p += 2; if (!skipSub()) break; continue; }
+      if (b !== 0x2C || p + 10 > n) break;
+      const f = u8(p + 9);
+      p += 10;
+      if (f & 0x80) p += 3 * (1 << ((f & 7) + 1));
+      p += 1; // LZW minimum code size
+      if (!skipSub()) break;
+      if (++frames > ANIMATED_MAX_FRAMES) break;
+    }
+  } else if (type === "webp") {
+    if (n < 12 || tag(0) !== "RIFF" || tag(8) !== "WEBP") return null;
+    let p = 12, anim = false;
+    while (p + 8 <= n) {
+      const t = tag(p), len = (u8(p + 4) | (u8(p + 5) << 8) | (u8(p + 6) << 16) | (u8(p + 7) << 24)) >>> 0;
+      if (t === "ANIM") anim = true;
+      else if (t === "ANMF" && ++frames > ANIMATED_MAX_FRAMES) break;
+      p += 8 + len + (len & 1);
+    }
+    if (!anim) return null;
+  } else {
+    if (bin.slice(0, 8) !== "\x89PNG\r\n\x1a\n") return null;
+    let p = 8;
+    while (p + 12 <= n) {
+      const len = ((u8(p) << 24) | (u8(p + 1) << 16) | (u8(p + 2) << 8) | u8(p + 3)) >>> 0, t = tag(p + 4);
+      if (t === "IDAT" || t === "IEND") break; // acTL must come before the image data
+      if (t === "acTL") {
+        if (len < 8 || p + 16 > n) return null;
+        frames = ((u8(p + 8) << 24) | (u8(p + 9) << 16) | (u8(p + 10) << 8) | u8(p + 11)) >>> 0;
+        frames = Math.min(frames, ANIMATED_MAX_FRAMES + 1);
+        break;
+      }
+      p += 12 + len;
+    }
+  }
+  return frames >= 2 ? { mime: "image/" + type, frames } : null;
+}
+// Keep the original bytes only when they also pass the deck's own raster check
+// (the same allowlist the reducer applies), so the kept value is never changed
+// or dropped later.
+function animatedImageKeep(dataUrl, anim) {
+  return !!anim && anim.frames >= 2 && anim.frames <= ANIMATED_MAX_FRAMES
+    && typeof dataUrl === "string" && dataUrl.length <= ANIMATED_KEEP_MAX
+    && typeof sanitizeImageDataUri === "function" && sanitizeImageDataUri(dataUrl) === dataUrl;
 }
 
 let IMG_SETTINGS = { maxWidth: defaultBranding.imgMaxWidth, quality: defaultBranding.imgQuality };
@@ -12074,9 +12165,12 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
   // ── Image intake: clipboard paste and OS file drop share one pipeline ──
   // Strict re-encode: an image that cannot be decoded, or is over the pixel cap,
   // resolves null and is skipped (never stored as the original bytes).
-  const compressImageStrict = (dataUrl) => compressImage(dataUrl, IMG_SETTINGS.maxWidth, IMG_SETTINGS.quality, { strict: true });
+  // An animated GIF / WebP / APNG keeps its frames (keepAnimation); one over the
+  // size or frame cap is stored still and counted in batch.stilled.
+  const compressImageStrict = (dataUrl, batch) => compressImage(dataUrl, IMG_SETTINGS.maxWidth, IMG_SETTINGS.quality,
+    { strict: true, keepAnimation: true, onStill: () => { if (batch) batch.stilled++; } });
   // One paste or one drop. Counts what happened to its images for one notice.
-  const newImageBatch = (kind) => ({ kind, epoch: deckEpochRef.current, here: 0, spill: 0, spillNum: 0, spilled: false, failed: 0, dropped: 0, rejected: 0 });
+  const newImageBatch = (kind) => ({ kind, epoch: deckEpochRef.current, here: 0, spill: 0, spillNum: 0, spilled: false, failed: 0, dropped: 0, rejected: 0, stilled: 0 });
   // Queue one image (getData() resolves the re-encoded data URL, or null).
   const enqueueImage = useCallback((getData, batch) => {
     // Capture the target now. The image work below is async: the user can
@@ -12198,6 +12292,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
       if (batch.spill > 0) msg = `Added ${batch.here} here · ${batch.spill} on new slide ${batch.spillNum}` + (lost > 0 ? ` · ${lost} not added` : "");
       else if (lost > 0 && batch.kind === "paste") msg = "This image could not be pasted";
       else if (lost > 0) msg = batch.here > 0 ? `Added ${batch.here} · ${lost} not added` : `${lost} image${lost === 1 ? "" : "s"} not added`;
+      if (batch.stilled > 0) msg = (msg ? msg + " · " : "") + `${batch.stilled} animated image${batch.stilled === 1 ? "" : "s"} too large to animate, added as still`;
       if (msg) showNavToast(msg, null, true);
     });
   }, [showNavToast]);
@@ -12231,9 +12326,10 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
     for (const item of items) {
       if (item.type.startsWith("image/")) {
         e.preventDefault(); const blob = item.getAsFile(); const reader = new FileReader();
-        const data = new Promise((res) => { reader.onload = () => res(compressImageStrict(reader.result)); reader.onerror = () => res(null); });
-        reader.readAsDataURL(blob);
         if (!batch) batch = newImageBatch("paste");
+        const b = batch;
+        const data = new Promise((res) => { reader.onload = () => res(compressImageStrict(reader.result, b)); reader.onerror = () => res(null); });
+        reader.readAsDataURL(blob);
         enqueueImage(() => data, batch);
       }
     }
@@ -12289,7 +12385,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
     // Read one file at a time, in drop order, as a data URL (no object URLs).
     const read = (file) => () => new Promise((res) => {
       const r = new FileReader();
-      r.onload = () => res(typeof r.result === "string" ? compressImageStrict(r.result) : null);
+      r.onload = () => res(typeof r.result === "string" ? compressImageStrict(r.result, batch) : null);
       r.onerror = () => res(null);
       try { r.readAsDataURL(file); } catch { res(null); }
     });
@@ -22901,6 +22997,42 @@ uiSuite("wp5-image-drop", [
       await _waitFor(() => _wp5Deck().deckTitle === title, 3000).catch(() => { throw new Error("demo deck not restored"); });
       await _selectFirstModule();
     }
+  }},
+]);
+
+// ── Animated images: paste and drop keep every frame ─────────────────────
+// 48×48 two-frame GIF (red, blue) and a one-frame GIF. A canvas re-encode keeps
+// only the first frame, so the stored src must be the original GIF bytes.
+const _animGifUri = "data:image/gif;base64,R0lGODlhMAAwAIEAANweHgAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAKAAAACwAAAAAMAAwAAAITwABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh2qMSAAIfkEASgAAQAsAAAAADAAMACBHjzcAAAAAAAAAAAACE8AAQgcSLCgwYMIEypcyLChw4cQI0qcSLGixYsYM2rcyLGjx48gQ4ocSbKkyZMoU6pcybKly5cwY8qcSbOmzZs4c+rcybOnz59AgwodqjEgADs=";
+const _stillGifUri = "data:image/gif;base64,R0lGODdhMAAwAIEAANweHgAAAAAAAAAAACwAAAAAMAAwAEAITwABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh2qMSAAOw==";
+const _animFile = async (uri, name) => { const bin = atob(uri.split(",")[1]); const u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i); return new File([u8], name, { type: "image/gif" }); };
+uiSuite("animated-image-keep", [
+  { name: "paste an animated GIF: stored src is the original GIF, rendered img uses it", fn: async () => {
+    await _wp5OnSlide("ANIM paste", 0, {}, async () => {
+      _h1Paste([await _animFile(_animGifUri, "a.gif")]);
+      await _waitFor(() => _wp5ImgSrcs().length === 1, 10000).catch(() => { throw new Error("animated GIF was not pasted"); });
+      const src = _wp5ImgSrcs()[0];
+      if (src !== _animGifUri) throw new Error(`stored src is not the original GIF (${String(src).slice(0, 30)})`);
+      await _waitFor(() => _$$("img", _mrdViewport()).some((im) => im.getAttribute("src") === _animGifUri), 3000).catch(() => { throw new Error("slide img does not show the GIF"); });
+      _wp5NoBlob();
+    });
+  }},
+  { name: "drop an animated GIF: stored src is the original GIF", fn: async () => {
+    await _wp5OnSlide("ANIM drop", 0, {}, async (vp) => {
+      const ev = _wp5Drop(vp, [await _animFile(_animGifUri, "a.gif")]);
+      if (!ev.defaultPrevented) throw new Error("GIF drop was not taken by the slide panel");
+      await _waitFor(() => _wp5ImgSrcs().length === 1, 10000).catch(() => { throw new Error("animated GIF was not dropped"); });
+      if (_wp5ImgSrcs()[0] !== _animGifUri) throw new Error("dropped GIF lost its frames (src was re-encoded)");
+    });
+  }},
+  { name: "paste a still GIF: re-encoded as before (not stored raw)", fn: async () => {
+    await _wp5OnSlide("ANIM still", 0, {}, async () => {
+      _h1Paste([await _animFile(_stillGifUri, "s.gif")]);
+      await _waitFor(() => _wp5ImgSrcs().length === 1, 10000).catch(() => { throw new Error("still GIF was not pasted"); });
+      const src = _wp5ImgSrcs()[0];
+      if (/^data:image\/gif/i.test(src)) throw new Error("still GIF was stored raw");
+      if (!SAFE_RASTER_DATA_IMAGE.test(src)) throw new Error("stored src is not a safe raster data URI");
+    });
   }},
 ]);
 

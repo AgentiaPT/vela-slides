@@ -5017,6 +5017,42 @@ uiSuite("wp5-image-drop", [
   }},
 ]);
 
+// ── Animated images: paste and drop keep every frame ─────────────────────
+// 48×48 two-frame GIF (red, blue) and a one-frame GIF. A canvas re-encode keeps
+// only the first frame, so the stored src must be the original GIF bytes.
+const _animGifUri = "data:image/gif;base64,R0lGODlhMAAwAIEAANweHgAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAKAAAACwAAAAAMAAwAAAITwABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh2qMSAAIfkEASgAAQAsAAAAADAAMACBHjzcAAAAAAAAAAAACE8AAQgcSLCgwYMIEypcyLChw4cQI0qcSLGixYsYM2rcyLGjx48gQ4ocSbKkyZMoU6pcybKly5cwY8qcSbOmzZs4c+rcybOnz59AgwodqjEgADs=";
+const _stillGifUri = "data:image/gif;base64,R0lGODdhMAAwAIEAANweHgAAAAAAAAAAACwAAAAAMAAwAEAITwABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh2qMSAAOw==";
+const _animFile = async (uri, name) => { const bin = atob(uri.split(",")[1]); const u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i); return new File([u8], name, { type: "image/gif" }); };
+uiSuite("animated-image-keep", [
+  { name: "paste an animated GIF: stored src is the original GIF, rendered img uses it", fn: async () => {
+    await _wp5OnSlide("ANIM paste", 0, {}, async () => {
+      _h1Paste([await _animFile(_animGifUri, "a.gif")]);
+      await _waitFor(() => _wp5ImgSrcs().length === 1, 10000).catch(() => { throw new Error("animated GIF was not pasted"); });
+      const src = _wp5ImgSrcs()[0];
+      if (src !== _animGifUri) throw new Error(`stored src is not the original GIF (${String(src).slice(0, 30)})`);
+      await _waitFor(() => _$$("img", _mrdViewport()).some((im) => im.getAttribute("src") === _animGifUri), 3000).catch(() => { throw new Error("slide img does not show the GIF"); });
+      _wp5NoBlob();
+    });
+  }},
+  { name: "drop an animated GIF: stored src is the original GIF", fn: async () => {
+    await _wp5OnSlide("ANIM drop", 0, {}, async (vp) => {
+      const ev = _wp5Drop(vp, [await _animFile(_animGifUri, "a.gif")]);
+      if (!ev.defaultPrevented) throw new Error("GIF drop was not taken by the slide panel");
+      await _waitFor(() => _wp5ImgSrcs().length === 1, 10000).catch(() => { throw new Error("animated GIF was not dropped"); });
+      if (_wp5ImgSrcs()[0] !== _animGifUri) throw new Error("dropped GIF lost its frames (src was re-encoded)");
+    });
+  }},
+  { name: "paste a still GIF: re-encoded as before (not stored raw)", fn: async () => {
+    await _wp5OnSlide("ANIM still", 0, {}, async () => {
+      _h1Paste([await _animFile(_stillGifUri, "s.gif")]);
+      await _waitFor(() => _wp5ImgSrcs().length === 1, 10000).catch(() => { throw new Error("still GIF was not pasted"); });
+      const src = _wp5ImgSrcs()[0];
+      if (/^data:image\/gif/i.test(src)) throw new Error("still GIF was stored raw");
+      if (!SAFE_RASTER_DATA_IMAGE.test(src)) throw new Error("stored src is not a safe raster data URI");
+    });
+  }},
+]);
+
 // Slide toolbar auto-compact: one row at any width; labels hide from the right.
 const _tbEl = () => _$("[data-testid='slide-toolbar']");
 const _tbButtons = () => Array.from(_tbEl()?.querySelectorAll("button") || []);

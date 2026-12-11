@@ -102,6 +102,7 @@ NODE_LIFEBOAT_SUITES = [
     ("tests/test_deck_key_allowlist.cjs", "Deck-ingress key allowlist (drop/survive/clamp/depth)"),
     ("tests/test_sanitizer_robustness.cjs", "Deck sanitizer robustness (total, linear time, typed)"),
     ("tests/test_story_logic.cjs",        "Story images (state machine, drop filter, grid plans)"),
+    ("tests/test_animated_image.cjs",     "Animated GIF/WebP/APNG kept on paste and drop (structure walk, caps)"),
     ("tests/test_narrow_layout.cjs",      "Narrow (portrait) layout rules (grid columns, flow direction, safe widths)"),
     ("tests/test_reducer.cjs",            "Reducer state transitions (62 actions + UNDO/REDO)"),
     ("tests/test_engine_tools.cjs",       "Vera engine tools + ReAct caps (G1/G3/G4)"),
