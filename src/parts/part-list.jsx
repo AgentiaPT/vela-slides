@@ -818,7 +818,11 @@ function ConceptRow({ item, selected, laneId, dispatch, maxTime, globalMaxSlideD
 function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, focusReq, focusTick, onCollapse, onOpenResult, children }) {
   const [query, setQuery] = useState("");
   const q = query.toLowerCase().trim();
-  const rows = useMemo(() => searchDeck(lanes, q, { notes: true, sections: true }), [lanes, q]);
+  // The result list follows a deferred copy of the query: typing stays
+  // responsive on a large deck while React computes the results at lower
+  // priority. The field, the count area and the open/close logic use q.
+  const dq = React.useDeferredValue ? React.useDeferredValue(q) : q;
+  const rows = useMemo(() => searchDeck(lanes, dq, { notes: true, sections: true }), [lanes, dq]);
   const boxRef = useRef(null);
   const inputRef = useRef(null);
   const treeRef = useRef(null);
@@ -831,7 +835,7 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
     opened.current = true;
     onOpenResult(r);
   };
-  const nav = useSearchNav(rows.length, q, {
+  const nav = useSearchNav(rows.length, dq, {
     onOpen: open,
     onEscape: () => { if (query) setQuery(""); else inputRef.current?.blur(); },
   });
@@ -936,7 +940,7 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
               rowRef={(el) => { if (selected) nav.selRef.current = el; }}
               testid="editor-search-row"
               onClick={() => { nav.setSel(i); open(i); inputRef.current?.focus(); }}
-              title={r.title} snippet={r.snippet} kind={r.kind} hiddenBlock={r.kind === "hidden-block"} hiddenSlide={r.hiddenSlide} q={q}
+              title={r.title} snippet={r.snippet} kind={r.kind} hiddenBlock={r.kind === "hidden-block"} hiddenSlide={r.hiddenSlide} q={dq}
               selected={selected} active={r.sectionId === selectedId && r.slideIdx === slideIndex} muted
               num={r.slideIdx + 1} size="editor"
             />

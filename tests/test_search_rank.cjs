@@ -10,7 +10,7 @@ const a = src.indexOf("function getSlideSource(");
 const b = src.indexOf("// Highlighted text:");
 if (a < 0 || b < a) throw new Error("search engine region not found in part-slides.jsx");
 // eslint-disable-next-line no-new-func
-const E = new Function(src.slice(a, b) + "\nreturn { searchDeck, searchScore, searchTerms, searchNear, searchNorm, searchFieldTier, matchSlide, splitHighlight, searchFold: typeof searchFold === \"function\" ? searchFold : null };")();
+const E = new Function(src.slice(a, b) + "\nreturn { searchDeck, searchScore, searchTerms, searchNear, searchNorm, searchFieldTier, matchSlide, splitHighlight, searchFold: typeof searchFold === \"function\" ? searchFold : null, foldCacheSize: () => (typeof _searchFoldTextSize === \"number\" ? _searchFoldTextSize : null), clearFoldCache: () => { if (typeof _searchFoldTexts !== \"undefined\") { _searchFoldTexts.clear(); _searchFoldTextSize = 0; } }, slideCache: typeof _searchSlideCache !== \"undefined\" ? _searchSlideCache : null };")();
 
 let pass = 0, fail = 0;
 const ok = (n) => { pass++; console.log("  ✅ " + n); };
@@ -62,23 +62,25 @@ console.log("Search relevance");
   const hl = (text, q) => E.splitHighlight(text, q).map((p) => (p.hit ? "[" + p.t + "]" : p.t)).join("");
   const keys = (lanes, q) => E.searchDeck(lanes, q, { notes: true, sections: true }).map((r) => r.key);
   const pt = deck(
+    // Neutral section ids: the section NAME ("Section <id>") must not hold a
+    // query word, or a section-name row hides a missed fold.
     sec("cod", 0, { blocks: [H("Código fonte"), T("o código é aberto")] }),
     sec("cod2", 1, { blocks: [H("Fonte"), T("fonte do codigo")] }),
-    sec("acao", 2, { blocks: [H("Plano de ação"), T("INFORMAÇÃO útil")] }),
+    sec("p3", 2, { blocks: [H("Plano de ação"), T("INFORMAÇÃO útil")] }),
     sec("e", 3, { blocks: [H("Resumo"), T("É fácil")] }),
-    sec("other", 4, { blocks: [H("Codice"), T("cão e caos")] }),
+    sec("p5", 4, { blocks: [H("Codice"), T("cão e caos")] }),
   );
   eq("R15 'codigo' finds 'código' and 'codigo'", keys(pt, "codigo"), ["cod:0", "cod2:0"]);
   eq("R15 'código' finds 'codigo' too", keys(pt, "código").sort(), ["cod2:0", "cod:0"]);
-  eq("R15 'acao' finds 'ação'", keys(pt, "acao"), ["acao:0"]);
-  eq("R15 mixed case 'InFormacao' finds 'INFORMAÇÃO'", keys(pt, "InFormacao"), ["acao:0"]);
-  eq("R15 'informação' finds 'INFORMAÇÃO'", keys(pt, "informação"), ["acao:0"]);
+  eq("R15 'acao' finds 'ação'", keys(pt, "acao"), ["p3:0"]);
+  eq("R15 mixed case 'InFormacao' finds 'INFORMAÇÃO'", keys(pt, "InFormacao"), ["p3:0"]);
+  eq("R15 'informação' finds 'INFORMAÇÃO'", keys(pt, "informação"), ["p3:0"]);
   eq("R15 'e facil' finds 'É fácil'", keys(pt, "e facil")[0], "e:0");
   eq("R15 phrase 'codigo fonte' ranks the phrase first", keys(pt, "codigo fonte")[0], "cod:0");
   eq("R15 phrase 'código fonte' same order", keys(pt, "código fonte"), keys(pt, "codigo fonte"));
   eq("R15 quoted 'codigo fonte' matches the accented phrase only", keys(pt, "\"codigo fonte\""), ["cod:0"]);
-  eq("R15 no false merge: 'codice' does not match 'código'", keys(pt, "codice"), ["other:0"]);
-  eq("R15 'cao' finds 'cão' and the word part in 'ação', nothing else", keys(pt, "cao").sort(), ["acao:0", "other:0"]);
+  eq("R15 no false merge: 'codice' does not match 'código'", keys(pt, "codice"), ["p5:0"]);
+  eq("R15 'cao' finds 'cão' and the word part in 'ação', nothing else", keys(pt, "cao").sort(), ["p3:0", "p5:0"]);
   eq("R15 fold is total on odd input", [E.searchFold(""), E.searchFold("Ä\u0308"), E.searchFold("\u0301a")], ["", "a", "\u0301a"]);
   eq("R15 highlight keeps the accented original", hl("Código fonte", "codigo"), "[Código] fonte");
   eq("R15 highlight of an accented query on plain text", hl("o codigo", "código"), "o [codigo]");
@@ -92,6 +94,45 @@ console.log("Search relevance");
   eq("R15 no merge: Japanese voiced mark kept", E.searchFold ? E.searchFold("が") === E.searchFold("か") : "no fold", false);
   eq("R15 emoji variation selector still splits words", E.searchNorm("Code ✅️ mode"), " code mode ");
   eq("R15 İ folds to i", E.searchFold ? E.searchFold("İ") : null, "i");
+  // Length changes that cancel out (NFD "ó" -1, U+0958 +1): offsets must come
+  // from the fold map, never 1:1.
+  eq("R15 highlight with cancelling length changes (hit between them)", hl("o\u0301 code \u0958", "code"), "o\u0301 [code] \u0958");
+  eq("R15 highlight with cancelling length changes (hit after them)", hl("o\u0301 \u0958 code", "code"), "o\u0301 \u0958 [code]");
+  // Non-ASCII text is always searched in the fold map's own text, so a hit is
+  // never placed wrong, also where the per-code-point fold differs from the
+  // whole-text fold (Greek final sigma, NFD Hangul).
+  eq("R15 Greek final sigma: hit in place", hl("ΟΔΟΣ code", "code"), "ΟΔΟΣ [code]");
+  eq("R15 Greek: hit after a cancelling change", hl("ό\u0301ΟΣ code", "code"), "ό\u0301ΟΣ [code]");
+  eq("R15 NFD Hangul: hit in place", hl("\u1100\u1161 code", "code"), "\u1100\u1161 [code]");
+  eq("R15 lone surrogate query: no hit inside an emoji", hl("😀😁", "\uDE00"), "😀😁");
+  eq("R15 emoji query: whole emoji", hl("x😀y", "😀"), "x[😀]y");
+  eq("R15 part of a multi-unit fold is not a hit", hl("\ufb2c b", "\u05e9"), "\ufb2c b");
+  eq("R15 NFD Hangul between: hit in place", hl("a\u0301 code \u1100\u1161", "code"), "a\u0301 [code] \u1100\u1161");
+  const sg = E.matchSlide({ blocks: [H("H"), T("ΟΔΟΣ " + "x".repeat(80) + " code")] }, 0, "code", null).snippet;
+  typeof sg === "string" && sg.length > 0 ? ok("R15 snippet with an unmappable fold still renders") : bad("R15 snippet unmappable", JSON.stringify(sg));
+  // The fold value cache counts input + output size (U+FB2C folds to 3 units).
+  if (E.foldCacheSize && E.foldCacheSize() !== null) {
+    E.clearFoldCache();
+    const wide = "\ufb2c".repeat(40);
+    const f = E.searchFold(wide);
+    eq("R15 fold cache budget counts input + output", E.foldCacheSize(), wide.length + f.length);
+  } else bad("R15 fold cache budget", "cache size not exposed");
+// R16 — per-slide cache: a new slide object (every reducer / engine edit makes
+// one) is searched fresh; the same object is not re-walked.
+{
+  const s1 = { blocks: [H("Alpha"), T("zqxold")] };
+  const lanes1 = deck(sec("a", 0, s1));
+  eq("R16 first search", keys1(lanes1, "zqxold"), ["a:0"]);
+  const s2 = { ...s1, blocks: [H("Alpha"), T("zqxnew")] }; // reducer-style edit: new object
+  const lanes2 = deck(sec("a", 0, s2));
+  eq("R16 edited slide (new object) finds the new text", keys1(lanes2, "zqxnew"), ["a:0"]);
+  eq("R16 edited slide drops the old text", keys1(lanes2, "zqxold"), []);
+  eq("R16 the old object still answers for itself", keys1(lanes1, "zqxold"), ["a:0"]);
+  if (E.slideCache) {
+    E.slideCache.has(s1) && E.slideCache.has(s2) ? ok("R16 slides are cached by object (WeakMap)") : bad("R16 cache", "slide not cached");
+  } else bad("R16 cache", "no per-slide cache");
+}
+function keys1(lanes, q) { return E.searchDeck(lanes, q, { notes: true, sections: false }).map((r) => r.key); }
 }
 // R2 — phrase through markdown marks, hyphen, line break, case.
 for (const [what, text] of [["bold", "**Code** mode"], ["hyphen", "Code-mode"], ["newline", "code\nmode"], ["upper", "CODE MODE"], ["italic", "_code_ _mode_"]]) {
