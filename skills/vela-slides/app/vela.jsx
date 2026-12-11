@@ -166,7 +166,7 @@ const velaClipboardReadSlides = async () => {
 
 const VELA_VERSION = "13.98";
 const VELA_CHANGELOG = [
-  { v: "13.98", d: ["Pasted or dropped animated GIF, WebP and APNG images now keep their animation in the editor and in Present.", "Animated images up to about 2 MB are kept as they are; a larger one is added as a still image, with a notice."] },
+  { v: "13.98", d: ["Pasted or dropped animated GIF, WebP and APNG images now keep their animation in the editor and in Present.", "Animated images up to about 2 MB and 2000×2000 px are kept as they are; a larger one is added as a still image, with a notice."] },
   { v: "13.97", d: "Skill: the description now names the Playwright screenshot runbook for repo checkouts." },
   { v: "13.96", d: ["Security (hardening, low): deck sanitizers now run in linear time on malformed text and no longer stop on unexpected value types.", "Deck import: slide, block, list-item and branding fields are held to their real type, range and count.", "One shared rule for list items, and one for branding on import, reload and edit.", "Deck text filter: no markup opener can stay in the output; a run of '<' directly before a letter is removed whole.", "Branding: a color is checked, never cut; footer text keeps the typed characters.", "Deck validator: a file that cannot be read gives a normal error; the error report is bounded; warnings never change the result.", "Regression tests added."] },
   { v: "13.95", d: ["Security (hardening, low): Deck SVG: attributes are now judged by namespace and local name against an explicit allowlist, so alternative spellings and unknown attributes are dropped.", "Deck SVG: links follow the block-link rule (web and mail links, and links inside the same SVG); other link forms are dropped.", "Deck SVG: an external link opens in a new tab; link navigation attributes from the deck are not kept.", "Deck SVG: size and work limits keep the sanitizer time in proportion to the input; an SVG above the limits is dropped.", "Regression tests added."] },
@@ -2592,7 +2592,7 @@ function compressImage(dataUrl, maxWidth = 800, quality = 0.7, opts) {
       if (anim) {
         // The browser decoded it (onload) and it is under the pixel cap: keep the
         // original bytes. No resize: the slide scales it with CSS.
-        if (animatedImageKeep(dataUrl, anim)) { resolve(dataUrl); return; }
+        if (animatedImageKeep(dataUrl, anim, img.naturalWidth || 0, img.naturalHeight || 0)) { resolve(dataUrl); return; }
         if (typeof opts.onStill === "function") opts.onStill();
       }
       let w = img.width, h = img.height;
@@ -2630,8 +2630,15 @@ function compressImage(dataUrl, maxWidth = 800, quality = 0.7, opts) {
 const ANIMATED_KEEP_MAX = 3000000;
 // Max frame count of a kept animated image (bounds decode work per loop).
 const ANIMATED_MAX_FRAMES = 1000;
-// Max data-URL length the structure walk below reads (the drop byte cap, as base64).
-const ANIMATED_PARSE_MAX = 35e6; // > IMAGE_DROP_MAX_BYTES as base64 (a literal: that const is declared later)
+// Max frame size and total pixels (size x frames) of a kept animated image. The
+// browser can hold a decoded RGBA buffer per frame; a still image is scaled down,
+// a kept animation is not, so a small file with a huge canvas is stored still.
+const ANIMATED_MAX_FRAME_PIXELS = 4e6;
+const ANIMATED_MAX_TOTAL_PIXELS = 400e6;
+// Base64 chars the walk reads from a data URL over ANIMATED_KEEP_MAX (multiple of
+// 4). Such an image is never kept; the walk only finds out whether it is animated
+// (for the "added as still" notice) without decoding the whole file.
+const ANIMATED_PREFIX_CHARS = 1000000;
 // Read-only structure walk of the image bytes. Returns { mime, frames } for an
 // animated image (2+ frames; frames stops counting at ANIMATED_MAX_FRAMES + 1),
 // or null (still, unknown, malformed, too large to read).
@@ -2640,11 +2647,15 @@ const ANIMATED_PARSE_MAX = 35e6; // > IMAGE_DROP_MAX_BYTES as base64 (a literal:
 // Every read is bounds-checked; the walk stops at the first malformed or
 // truncated structure and counts only the frames read before it.
 function animatedImageInfo(dataUrl) {
-  if (typeof dataUrl !== "string" || dataUrl.length > ANIMATED_PARSE_MAX) return null;
-  const m = /^data:image\/(gif|webp|png);base64,([A-Za-z0-9+/]+={0,2})$/i.exec(dataUrl);
+  if (typeof dataUrl !== "string") return null;
+  const m = /^data:image\/(gif|webp|png);base64,/i.exec(dataUrl);
   if (!m) return null;
+  const payload = dataUrl.length > ANIMATED_KEEP_MAX
+    ? dataUrl.slice(m[0].length, m[0].length + ANIMATED_PREFIX_CHARS)
+    : dataUrl.slice(m[0].length);
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(payload)) return null;
   let bin;
-  try { bin = atob(m[2]); } catch (_) { return null; }
+  try { bin = atob(payload); } catch (_) { return null; }
   const n = bin.length, u8 = (i) => bin.charCodeAt(i) & 255;
   const tag = (i) => bin.slice(i, i + 4);
   const type = m[1].toLowerCase();
@@ -2694,13 +2705,16 @@ function animatedImageInfo(dataUrl) {
   }
   return frames >= 2 ? { mime: "image/" + type, frames } : null;
 }
-// Keep the original bytes only when they also pass the deck's own raster check
+// Keep the original bytes only when the size, frame and pixel caps hold and
+// they also pass the deck's own raster check
 // (the same allowlist the reducer applies), so the kept value is never changed
 // or dropped later.
-function animatedImageKeep(dataUrl, anim) {
+function animatedImageKeep(dataUrl, anim, w, h) {
+  const px = (w > 0 && h > 0) ? w * h : Infinity;
   return !!anim && anim.frames >= 2 && anim.frames <= ANIMATED_MAX_FRAMES
+    && px <= ANIMATED_MAX_FRAME_PIXELS && px * anim.frames <= ANIMATED_MAX_TOTAL_PIXELS
     && typeof dataUrl === "string" && dataUrl.length <= ANIMATED_KEEP_MAX
-    && typeof sanitizeImageDataUri === "function" && sanitizeImageDataUri(dataUrl) === dataUrl;
+    && sanitizeImageDataUri(dataUrl) === dataUrl;
 }
 
 let IMG_SETTINGS = { maxWidth: defaultBranding.imgMaxWidth, quality: defaultBranding.imgQuality };

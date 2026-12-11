@@ -19,7 +19,7 @@ that symbol in the named part for the line. No line numbers here — they rot.
 - Block sub-items (elements of `items` / `quadrants`, and their nested `items`): SUBITEM_MAX_COUNT SUBITEM_MAX_STRING SUBITEM_ICON_MAX SUBITEM_TEXT_KEYS SUBITEM_LIST_LIMITS SUBITEM_POINT_RULE SUBITEM_SIDE_RULE SUBITEM_LIST_RULE SUBITEM_DEFAULT_RULE SUBITEM_QUADRANT_RULE SUBITEM_RULES sanitizeSubItem sanitizeSubItems sanitizeBlock VALID_COMMENT_STATUSES MAX_COMMENTS sanitizeComment
 - Offline Study Notes sanitizer: sanitizeStudyNotes sanitizeSlide stableIdFrom sanitizeItem resanitizeLoadedLanes clampBrandingNumber BRANDING_NUMERIC_BOUNDS BRANDING_TEXT_LIMITS BRANDING_TEXT_MAX BRANDING_COLOR_KEYS BRANDING_LOGO_POSITIONS sanitizeBranding resanitizeLoadedBranding KEEPABLE_DECK_ID isKeepableDeckId adoptPriorDeckIds localDeckPayload validateAndSanitizeDeck
 - Image Compression: PNG_KEEP_MAX compressImage
-- Animated images (GIF / WebP / APNG): ANIMATED_KEEP_MAX ANIMATED_MAX_FRAMES ANIMATED_PARSE_MAX animatedImageInfo animatedImageKeep IMG_SETTINGS compressSlideImage imageAspect imageNaturalSize PASTE_TITLE_BLOCKS pasteImageLayout pasteSplitFlex PASTE_TEXT_METRICS pasteBodyEstimate pasteLayoutArea pasteBodyProbe gridColsFor IMAGE_LEAD_AREA_SHARE imageGridPlan bestImageGridCols
+- Animated images (GIF / WebP / APNG): ANIMATED_KEEP_MAX ANIMATED_MAX_FRAMES ANIMATED_MAX_FRAME_PIXELS ANIMATED_MAX_TOTAL_PIXELS ANIMATED_PREFIX_CHARS animatedImageInfo animatedImageKeep IMG_SETTINGS compressSlideImage imageAspect imageNaturalSize PASTE_TITLE_BLOCKS pasteImageLayout pasteSplitFlex PASTE_TEXT_METRICS pasteBodyEstimate pasteLayoutArea pasteBodyProbe gridColsFor IMAGE_LEAD_AREA_SHARE imageGridPlan bestImageGridCols
 - Story images (present a slide's images one by one): PASTE_MAX_IMAGES IMAGE_DROP_MIME IMAGE_DROP_MAX_BYTES IMAGE_DROP_MAX_FILES IMAGE_MAX_PIXELS storyImageList storyIsActive storyEntry storyNext storyPrev storyEsc imageDropFiles deckSlideNumber IMAGE_ASPECT_CACHE rememberImageAspect PASTE_LAYOUT_OWNED pasteLayoutSig rememberPasteLayout PASTE_SLIDE_SUCC pasteResolveTarget pasteRecordSuccessor
 - Status & Importance Meta: STATUSES STATUS_META IMP
 - Themes: themes T statusColor FONT buildTitleCardSlide
@@ -347,6 +347,7 @@ add_lane add_item batch_add_items remove_item remove_lane rename_item rename_lan
 
 - part-imports.jsx: 1270-line unbannered stretch after line 561
 - part-imports.jsx: 386-line unbannered stretch after line 2189
+- part-imports.jsx: 352-line unbannered stretch after line 2627
 - part-blocks.jsx: 828-line unbannered stretch after line 1422
 - part-canvas.jsx: 688-line unbannered stretch after line 153
 - part-canvas.jsx: 358-line unbannered stretch after line 856

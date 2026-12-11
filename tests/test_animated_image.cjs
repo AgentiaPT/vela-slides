@@ -24,7 +24,7 @@ if (cStart < 0 || cEnd < 0 || !reLine || !pxLine) { console.error("FATAL: slice 
 // SVG), so the stub reuses the real SAFE_RASTER_DATA_IMAGE allowlist line.
 const prelude = reLine + "\n" + pxLine + "\nfunction sanitizeImageDataUri(s) { return typeof s === 'string' && SAFE_RASTER_DATA_IMAGE.test(s) ? s : ''; }\n";
 const body = prelude + src.slice(cStart, cEnd) +
-  "\n;return { compressImage, animatedImageInfo, animatedImageKeep, ANIMATED_KEEP_MAX, ANIMATED_MAX_FRAMES };";
+  "\n;return { compressImage, animatedImageInfo, animatedImageKeep, ANIMATED_KEEP_MAX, ANIMATED_MAX_FRAMES, ANIMATED_MAX_FRAME_PIXELS, ANIMATED_MAX_TOTAL_PIXELS };";
 
 const REENCODED = "data:image/jpeg;base64,RE9ORQ==";
 function makeEnv(beh) {
@@ -56,7 +56,7 @@ const fx = (f, mime) => uri(mime, bytes(f));
 
 (async () => {
   const API = load(makeEnv({ w: 48, h: 48 }));
-  const { animatedImageInfo: info, animatedImageKeep: keep, compressImage, ANIMATED_KEEP_MAX, ANIMATED_MAX_FRAMES } = API;
+  const { animatedImageInfo: info, animatedImageKeep: keep, compressImage, ANIMATED_KEEP_MAX, ANIMATED_MAX_FRAMES, ANIMATED_MAX_FRAME_PIXELS, ANIMATED_MAX_TOTAL_PIXELS } = API;
 
   console.log("\n═══ animatedImageInfo ═══");
   const g = info(fx("anim.gif", "image/gif"));
@@ -93,7 +93,7 @@ const fx = (f, mime) => uri(mime, bytes(f));
   const frame = gb.subarray(q, e);
   const many = Buffer.concat([gb.subarray(0, q), ...Array(ANIMATED_MAX_FRAMES + 50).fill(frame), Buffer.from([0x3B])]);
   const mi = info(uri("image/gif", many));
-  assert("GIF over the frame cap → counted to cap+1, not kept", mi && mi.frames === ANIMATED_MAX_FRAMES + 1 && !keep(uri("image/gif", many), mi), JSON.stringify(mi));
+  assert("GIF over the frame cap → counted to cap+1, not kept", mi && mi.frames === ANIMATED_MAX_FRAMES + 1 && !keep(uri("image/gif", many), mi, 48, 48), JSON.stringify(mi));
   // Random-byte fuzz behind each magic header: total (no throw) and fast.
   let seed = 7; const rnd = () => (seed = (seed * 1103515245 + 12345) >>> 0) & 255;
   const heads = [[Buffer.from("GIF89a"), "image/gif"], [Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), "image/png"],
@@ -111,10 +111,20 @@ const fx = (f, mime) => uri(mime, bytes(f));
 
   console.log("\n═══ animatedImageKeep ═══");
   const gifUri = fx("anim.gif", "image/gif");
-  assert("fixture GIF is kept", keep(gifUri, info(gifUri)));
-  assert("no info → not kept", !keep(gifUri, null));
+  assert("fixture GIF is kept", keep(gifUri, info(gifUri), 48, 48));
+  assert("no info → not kept", !keep(gifUri, null, 48, 48));
+  assert("unknown size → not kept", !keep(gifUri, info(gifUri), 0, 0));
   const big = "data:image/gif;base64," + "A".repeat(ANIMATED_KEEP_MAX);
-  assert("over ANIMATED_KEEP_MAX → not kept", !keep(big, { mime: "image/gif", frames: 2 }));
+  assert("over ANIMATED_KEEP_MAX → not kept", !keep(big, { mime: "image/gif", frames: 2 }, 48, 48));
+  assert("frame over ANIMATED_MAX_FRAME_PIXELS → not kept", !keep(gifUri, { mime: "image/gif", frames: 2 }, 2001, 2000)
+    && keep(gifUri, { mime: "image/gif", frames: 2 }, 2000, 2000));
+  const fr = Math.floor(ANIMATED_MAX_TOTAL_PIXELS / 1e6);
+  assert("size x frames over ANIMATED_MAX_TOTAL_PIXELS → not kept", !keep(gifUri, { mime: "image/gif", frames: fr + 1 }, 1000, 1000)
+    && keep(gifUri, { mime: "image/gif", frames: Math.min(fr, ANIMATED_MAX_FRAMES) }, 1000, 1000));
+  // A data URL over the keep cap is read by prefix only: still detected, fast.
+  const padded = Buffer.concat([bytes("anim.gif"), Buffer.alloc(20 * 1024 * 1024)]);
+  const t1 = Date.now(); const pi = info(uri("image/gif", padded));
+  assert(`20 MB animated GIF: detected from a prefix (${Date.now() - t1} ms)`, pi && pi.frames === 2 && Date.now() - t1 < 200, JSON.stringify(pi));
 
   console.log("\n═══ compressImage + keepAnimation ═══");
   for (const [f, m] of [["anim.gif", "image/gif"], ["anim.webp", "image/webp"], ["anim.png", "image/png"]]) {
@@ -135,6 +145,11 @@ const fx = (f, mime) => uri(mime, bytes(f));
   const bomb = load(makeEnv({ w: 10000, h: 10000 }));
   const rb = await bomb.compressImage(gifUri, 800, 0.7, { strict: true, keepAnimation: true });
   assert("animated GIF over IMAGE_MAX_PIXELS → null (strict)", rb === null, String(rb).slice(0, 30));
+  // Small file, large canvas (under IMAGE_MAX_PIXELS, over the frame budget): still.
+  let s2 = 0;
+  const wide = load(makeEnv({ w: 3000, h: 3000 }));
+  const rw = await wide.compressImage(gifUri, 800, 0.7, { strict: true, keepAnimation: true, onStill: () => s2++ });
+  assert("animated GIF with a 9 Mpx canvas → still re-encode + onStill", rw === REENCODED && s2 === 1, String(rw).slice(0, 30));
   const err = load(makeEnv({ error: true }));
   const re = await err.compressImage(gifUri, 800, 0.7, { strict: true, keepAnimation: true });
   assert("animated GIF that does not decode → null (strict)", re === null, String(re).slice(0, 30));
