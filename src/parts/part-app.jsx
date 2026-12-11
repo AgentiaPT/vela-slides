@@ -104,8 +104,8 @@ export default function App() {
     const settle = (okWrite) => {
       const q = _localSaveSeq.current;
       if (seq <= q.done) return; // a newer result or a disk load already decided
-      if (okWrite) { q.done = seq; _localDiskSig.current = sig; }
-      else if (seq === q.sent) { q.done = seq; _localDiskSig.current = null; } // file state unknown: next flush retries
+      if (okWrite) { q.done = seq; _localDiskSig.current = sig; velaSaveEvent(true, "local-file"); }
+      else if (seq === q.sent) { q.done = seq; _localDiskSig.current = null; velaSaveEvent(false, "local-file"); } // file state unknown: next flush retries
     };
     try {
       const res = window.__velaSendDeckUpdate(payload);
@@ -180,6 +180,19 @@ export default function App() {
     return velaHostValue("__velaSaveState", "object") || null;
   });
   const [saveFailToast, setSaveFailToast] = useState(false);
+  // Browser / artifact hosts: a deck save the host refused (saveKV or the local
+  // server). Tracked per storage key, so a later good save of another key does
+  // not hide it. Shown until that key saves again (or the user dismisses it).
+  // The desktop shell has its own save pill and toast (saveStatus), so not there.
+  const [storageSaveFailed, setStorageSaveFailed] = useState(false);
+  useEffect(() => {
+    const failed = new Set();
+    const onFail = (e) => { failed.add(e && e.detail ? e.detail.key : ""); setStorageSaveFailed(true); };
+    const onOk = (e) => { failed.delete(e && e.detail ? e.detail.key : ""); if (!failed.size) setStorageSaveFailed(false); };
+    window.addEventListener("vela-save-failed", onFail);
+    window.addEventListener("vela-save-ok", onOk);
+    return () => { window.removeEventListener("vela-save-failed", onFail); window.removeEventListener("vela-save-ok", onOk); };
+  }, []);
   const saveFailToastTimer = useRef(null);
   const prevSaveStateRef = useRef(saveStatus && saveStatus.state);
   // CR3/D6: armed = a failure toast is allowed to fire. It disarms once shown and
@@ -1114,6 +1127,14 @@ export default function App() {
         </div>
       </div>}
 
+      {storageSaveFailed && !saveStatus && <div data-testid="storage-save-failed" role="alert" style={{ position: "fixed", left: 16, bottom: 16, zIndex: 100000, maxWidth: 380, background: T.bgPanel, border: `1px solid ${T.red}`, borderLeft: `3px solid ${T.red}`, borderRadius: 8, boxShadow: "0 8px 24px rgba(0,0,0,0.35)", padding: "10px 12px", display: "flex", flexDirection: "column", gap: 4, fontFamily: FONT.body }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <span style={{ color: T.red, fontSize: 14, fontWeight: 700 }}>Save failed</span>
+          <div style={{ flex: 1 }} />
+          <span data-testid="storage-save-failed-dismiss" onClick={() => setStorageSaveFailed(false)} title="Dismiss" style={{ cursor: "pointer", color: T.textDim, fontSize: 14, lineHeight: 1 }}>{"✕"}</span>
+        </div>
+        <div style={{ fontSize: 13, color: T.textMuted }}>Your latest changes are not saved. The deck may be too large: remove some large or animated images (or undo), and it saves again on the next change.</div>
+      </div>}
       {/* One-shot save-failure toast (desktop). The header pill is the persistent signal; this just catches the eye once. */}
       {saveFailToast && <div data-testid="save-failed-toast" style={{ position: "fixed", left: 16, bottom: 16, zIndex: 100000, maxWidth: 340, background: T.bgPanel, border: `1px solid ${T.red}`, borderLeft: `3px solid ${T.red}`, borderRadius: 8, boxShadow: "0 12px 40px rgba(0,0,0,0.4)", padding: "12px 14px", display: "flex", flexDirection: "column", gap: 6, fontFamily: FONT.body }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>

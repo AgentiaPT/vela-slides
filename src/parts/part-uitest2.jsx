@@ -5093,6 +5093,47 @@ uiSuite("animated-image-keep", [
       if (msg !== "1 animated image added as still: deck image limit reached") throw new Error(`notice is ${JSON.stringify(msg)}`);
     });
   }},
+  { name: "V5: an over-cap animation whose slide is deleted before it lands: no 'added as still' notice", fn: async () => {
+    await _wp5OnSlide("ANIM gone", 0, {}, async () => {
+      const u8 = _animBytes(_animGifUri); u8[6] = 2100 & 255; u8[7] = 2100 >> 8; u8[8] = 2100 & 255; u8[9] = 2100 >> 8;
+      _h1Paste([new File([u8], "big.gif", { type: "image/gif" })]);
+      // Same task as the paste: delete the target slide before the image decodes.
+      const del = _$("[data-testid='slide-toolbar'] button[title^='Delete slide']");
+      if (!del) throw new Error("no Delete slide button");
+      del.click();
+      await _wait(1500);
+      const msg = _wp5Toast(/too large to animate/);
+      if (msg) throw new Error(`notice for an image that was not added: ${JSON.stringify(msg)}`);
+    });
+  }},
+  { name: "V2: a save the host refuses (Duplicate past its cap) shows Save failed until a save succeeds", fn: async () => {
+    const st = window.storage, orig = st && st.set;
+    if (!st || typeof orig !== "function") throw new Error("window.storage.set missing");
+    if (VELA_LOCAL_MODE) throw new Error("battery runs in local mode; storage saves are off");
+    let limit = Infinity, lastLen = 0, lastOk = 0;
+    // A host cap stand-in: refuse any value over `limit` chars, as a real cap would.
+    st.set = (k, v) => { if (k !== MASTER_KEY) return orig.call(st, k, v); lastLen = String(v).length; if (lastLen > limit) return Promise.reject(new Error("over cap (test)")); lastOk = lastLen; return orig.call(st, k, v); };
+    try {
+      await _wp5OnSlide("V2 cap", 0, {}, async () => {
+        const big = "data:image/jpeg;base64," + "A".repeat(2000000);
+        await _mrdInject([{ type: "heading", text: "V2 cap" }, { type: "image", src: big }], { imageCols: undefined },
+          (vp) => vp?.textContent.includes("V2 cap") && vp.querySelector("img") ? vp : null);
+        await _waitFor(() => lastOk >= 2000000, 10000).catch(() => { throw new Error("the deck with the image was not saved"); });
+        if (_$("[data-testid='storage-save-failed']")) throw new Error("Save failed shown for a good save");
+        limit = lastOk + 1000000;
+        const dup = _$("[data-testid='slide-toolbar'] button[title='Duplicate slide']");
+        if (!dup) throw new Error("no Duplicate button");
+        dup.click();
+        await _waitFor(() => _$("[data-testid='storage-save-failed']"), 10000).catch(() => { throw new Error(`no Save failed notice (last save ${lastLen} chars, cap ${limit})`); });
+        await _wait(2500);
+        if (!_$("[data-testid='storage-save-failed']")) throw new Error("Save failed notice went away before a save succeeded");
+        document.activeElement?.blur?.(); _key("z", { ctrlKey: true });
+        await _waitFor(() => !_$("[data-testid='storage-save-failed']"), 10000).catch(() => { throw new Error("Save failed notice stays after a good save"); });
+      });
+    } finally {
+      st.set = orig;
+    }
+  }},
   { name: "paste a still GIF: re-encoded as before (not stored raw)", fn: async () => {
     await _wp5OnSlide("ANIM still", 0, {}, async () => {
       _h1Paste([await _animFile(_stillGifUri, "s.gif")]);

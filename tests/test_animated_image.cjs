@@ -133,6 +133,16 @@ const fx = (f, mime) => uri(mime, bytes(f));
     { type: "fcTL", data: Buffer.alloc(26) }, { type: "fcTL", data: Buffer.alloc(26) }, { type: "IEND", data: Buffer.alloc(0) }];
   assert("acTL after the first IDAT → null (not an APNG)", info(uri("image/png", png(late))) === null);
 
+  // V4: every counted frame needs image data (IDAT for a frame whose fcTL comes
+  // first, fdAT otherwise), as a decoder counts it.
+  const noData = [...st.filter((c) => c.type !== "IEND" && c.type !== "IDAT").slice(0, 1),
+    { type: "acTL", data: Buffer.from([0, 0, 0, 2, 0, 0, 0, 0]) }, { type: "fcTL", data: Buffer.alloc(26) },
+    ...st.filter((c) => c.type === "IDAT"), { type: "fcTL", data: Buffer.alloc(26) }, { type: "IEND", data: Buffer.alloc(0) }];
+  assert("APNG: acTL=2, 2 fcTL, no fdAT for frame 2 → null (1 real frame)", info(uri("image/png", png(noData))) === null);
+  const withFdat = [...noData.slice(0, -1), { type: "fdAT", data: Buffer.alloc(8) }, { type: "IEND", data: Buffer.alloc(0) }];
+  const wf = info(uri("image/png", png(withFdat)));
+  assert("APNG: the same with one fdAT after the 2nd fcTL → 2 frames", wf && wf.frames === 2, JSON.stringify(wf && wf.frames));
+
   console.log("\n═══ deck budget ═══");
   const img = (n) => "data:image/jpeg;base64," + "A".repeat(n);
   const lanes = [{ items: [{ slides: [{ blocks: [{ type: "image", src: img(1000) }, { type: "text", text: "data:image/ in text is 30 chars" }],
@@ -140,8 +150,14 @@ const fx = (f, mime) => uri(mime, bytes(f));
   const pre = "data:image/jpeg;base64,".length;
   eq("deckEmbeddedImageChars counts every data:image string, nested", deckEmbeddedImageChars(lanes), 1000 + 500 + 2 * pre + "data:image/ in text is 30 chars".length);
   eq("non-image strings and non-objects count 0", deckEmbeddedImageChars([{ a: "https://x", b: 5, c: null, d: true }]), 0);
-  let deep = { src: img(10) }; for (let k = 0; k < 40; k++) deep = { next: deep };
-  assert("depth-capped walk (deep nesting does not throw)", deckEmbeddedImageChars(deep) === 0);
+  // V3: grid > grid > grid > grid > image (MAX_BLOCK_DEPTH = 4 block levels) in a
+  // full deck path is counted.
+  let blk = { type: "image", src: img(700) };
+  for (let k = 0; k < 4; k++) blk = { type: "grid", items: [{ blocks: [blk] }] };
+  const deepDeck = [{ items: [{ slides: [{ blocks: [blk], L: [], R: [] }] }] }];
+  eq("deck walk counts an image under 4 nested grids", deckEmbeddedImageChars(deepDeck), 700 + pre);
+  let deep = { src: img(10) }; for (let k = 0; k < 200; k++) deep = { next: deep };
+  assert("depth-capped walk (200-deep nesting does not throw)", deckEmbeddedImageChars(deep) === 0);
   const used = deckEmbeddedImageChars(lanes);
   const B = animatedDeckBudget();
   assert("animatedFitsDeck: fits up to the budget, not past it",
@@ -214,6 +230,17 @@ const fx = (f, mime) => uri(mime, bytes(f));
   const err = load(makeEnv({ error: true }));
   const re = await err.compressImage(gifUri, 800, 0.7, { strict: true, keepAnimation: true });
   assert("animated GIF that does not decode → null (strict)", re === null, String(re).slice(0, 30));
+
+  console.log("\n═══ PPTX media content types ═══");
+  {
+    const ps = fs.readFileSync(path.join(__dirname, "..", "src/parts/part-pptx.jsx"), "utf8");
+    const i0 = ps.indexOf("const pptxContentTypes = "), i1 = ps.indexOf("\n};\n", i0);
+    // eslint-disable-next-line no-new-func
+    const ct = Function(ps.slice(i0, i1 + 3) + "; return pptxContentTypes;")();
+    const xml = ct(1, ["png", "jpeg", "gif", "svg"], false);
+    assert("gif media → image/gif", xml.includes('<Default Extension="gif" ContentType="image/gif"/>'), (xml.match(/Extension="gif"[^>]*/) || [""])[0]);
+    assert("png / jpeg / svg unchanged", xml.includes('Extension="png" ContentType="image/png"') && xml.includes('Extension="jpeg" ContentType="image/jpeg"') && xml.includes('Extension="svg" ContentType="image/svg+xml"'));
+  }
 
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);

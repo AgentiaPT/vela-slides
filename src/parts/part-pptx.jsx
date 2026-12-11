@@ -529,6 +529,7 @@ const pptxContentTypes = (slideCount, mediaExts, hasTables) => {
       : e === "xml" ? "application/xml"
       : e === "png" ? "image/png"
       : (e === "jpeg" || e === "jpg") ? "image/jpeg"
+      : e === "gif" ? "image/gif"
       : e === "svg" ? "image/svg+xml" : "application/octet-stream";
     return `<Default Extension="${e}" ContentType="${ct}"/>`;
   }).join("");

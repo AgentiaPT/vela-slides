@@ -46,6 +46,10 @@ try:
     from serve import SAVE_MAX_BYTES
 except ImportError:  # older serve.py: the size tests fail on the assertion below
     SAVE_MAX_BYTES = 5_000_000
+try:
+    from serve import SAVE_MAX_DEPTH, DECK_CACHE_MAX
+except ImportError:  # older serve.py: the V9 tests fail
+    SAVE_MAX_DEPTH, DECK_CACHE_MAX = 64, 8
 import agent_backend
 
 
@@ -786,6 +790,65 @@ class TestSecurity(FolderServerTestBase):
             tracemalloc.stop()
         self.assertIn(b" 413 ", first)
         self.assertLess(peak, 4 * 1024 * 1024, f"peak {peak} bytes")
+
+    # -- Save write bounds (V9) --
+
+    def test_save_rejects_deep_nesting(self):
+        """A deck nested past SAVE_MAX_DEPTH is refused (400) and not written."""
+        self._write_temp_deck("deep.vela")
+        before = open(os.path.join(self._tmpdir, "deep.vela"), "rb").read()
+        deck = json.loads(json.dumps(SAMPLE_DECK))
+        deep = []
+        for _ in range(SAVE_MAX_DEPTH + 5):
+            deep = [deep]
+        deck["extra"] = deep
+        status, _, _ = fetch(self._port, "POST", "/save/deep.vela",
+                             body=json.dumps({"type": "deck_save", "deck": deck}))
+        self.assertEqual(status, 400)
+        self.assertEqual(open(os.path.join(self._tmpdir, "deep.vela"), "rb").read(), before)
+
+    def test_save_indent_output_is_bounded(self):
+        """Many small values deep in the deck must not blow up the written file
+        through indentation: the output stays a small multiple of the input."""
+        self._write_temp_deck("wide.vela")
+        deck = json.loads(json.dumps(SAMPLE_DECK))
+        node = [0] * 2_000_000
+        for _ in range(SAVE_MAX_DEPTH - 10):
+            node = [node]
+        deck["extra"] = node
+        body = json.dumps({"type": "deck_save", "deck": deck}, separators=(",", ":"))
+        self.assertLess(len(body), SAVE_MAX_BYTES)
+        status, _, _ = fetch(self._port, "POST", "/save/wide.vela", body=body)
+        self.assertEqual(status, 200)
+        path = os.path.join(self._tmpdir, "wide.vela")
+        self.assertLessEqual(os.path.getsize(path), 2 * len(body) + 65536)
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["deckTitle"], SAMPLE_DECK["deckTitle"])
+
+    def test_handler_has_socket_timeout(self):
+        """A client that never finishes its headers is dropped (socket timeout),
+        so it cannot hold a worker thread."""
+        import socket
+        self.assertTrue(isinstance(VelaHTTPHandler.timeout, (int, float)) and 0 < VelaHTTPHandler.timeout <= 60)
+        old = VelaHTTPHandler.timeout
+        VelaHTTPHandler.timeout = 1
+        try:
+            s = socket.create_connection(("127.0.0.1", self._port), timeout=10)
+            s.sendall(b"POST /save/sample.vela HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+            t0 = time.time()
+            data = s.recv(1024)  # the server closes (b"") or answers 408 after its timeout
+            s.close()
+            self.assertLess(time.time() - t0, 8)
+            self.assertTrue(data == b"" or b"408" in data, data[:60])
+        finally:
+            VelaHTTPHandler.timeout = old
+
+    def test_deck_cache_is_bounded(self):
+        srv = self._server
+        for k in range(DECK_CACHE_MAX + 20):
+            srv.set_deck_data(f"cache-{k}.vela", {"n": k})
+        self.assertLessEqual(len(srv._deck_cache), DECK_CACHE_MAX)
+        self.assertEqual(srv.get_deck_data(f"cache-{DECK_CACHE_MAX + 19}.vela"), {"n": DECK_CACHE_MAX + 19})
 
     # -- Content-Length edge cases --
 

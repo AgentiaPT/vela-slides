@@ -166,7 +166,7 @@ const velaClipboardReadSlides = async () => {
 
 const VELA_VERSION = "13.98";
 const VELA_CHANGELOG = [
-  { v: "13.98", d: ["Pasted or dropped animated GIF, WebP and APNG images now keep their animation in the editor and in Present.", "Animated images up to about 2 MB and 2000×2000 px are kept as they are; a larger one, or one past the deck's image limit, is added as a still image, with a notice."] },
+  { v: "13.98", d: ["Pasted or dropped animated GIF, WebP and APNG images now keep their animation in the editor and in Present.", "Animated images up to about 2 MB and 2000×2000 px are kept as they are; a larger one, or one past the deck's image limit, is added as a still image, with a notice.", "A deck save the host refuses (for example, a deck that is too large) now shows a Save failed notice until a save succeeds.", "PPTX export: GIF images get the image/gif content type.", "validate and assemble warn when a deck is over the 5 MB Claude.ai save limit."] },
   { v: "13.97", d: "Skill: the description now names the Playwright screenshot runbook for repo checkouts." },
   { v: "13.96", d: ["Security (hardening, low): deck sanitizers now run in linear time on malformed text and no longer stop on unexpected value types.", "Deck import: slide, block, list-item and branding fields are held to their real type, range and count.", "One shared rule for list items, and one for branding on import, reload and edit.", "Deck text filter: no markup opener can stay in the output; a run of '<' directly before a letter is removed whole.", "Branding: a color is checked, never cut; footer text keeps the typed characters.", "Deck validator: a file that cannot be read gives a normal error; the error report is bounded; warnings never change the result.", "Regression tests added."] },
   { v: "13.95", d: ["Security (hardening, low): Deck SVG: attributes are now judged by namespace and local name against an explicit allowlist, so alternative spellings and unknown attributes are dropped.", "Deck SVG: links follow the block-link rule (web and mail links, and links inside the same SVG); other link forms are dropped.", "Deck SVG: an external link opens in a new tab; link navigation attributes from the deck are not kept.", "Deck SVG: size and work limits keep the sanitizer time in proportion to the input; an SVG above the limits is dropped.", "Regression tests added."] },
@@ -2713,20 +2713,23 @@ function animatedImageInfo(dataUrl) {
     if (!anim) return null;
   } else {
     if (bin.slice(0, 8) !== "\x89PNG\r\n\x1a\n") return null;
-    // acTL must come before the first IDAT. The frame count is the number of
-    // fcTL chunks actually present, never more than acTL declares.
-    let p = 8, declared = -1, seenIdat = false, fctl = 0;
+    // acTL must come before the first IDAT. A frame is counted only when its
+    // fcTL is followed by image data (IDAT, or fdAT), as a decoder counts it;
+    // the count is never more than acTL declares.
+    let p = 8, declared = -1, seenIdat = false, open = false, real = 0;
     while (p + 12 <= n) {
       const len = ((u8(p) << 24) | (u8(p + 1) << 16) | (u8(p + 2) << 8) | u8(p + 3)) >>> 0, t = tag(p + 4);
       if (t === "IEND") break;
-      if (t === "IDAT") seenIdat = true;
-      else if (t === "acTL" && !seenIdat && declared < 0) {
+      if (t === "IDAT" || t === "fdAT") {
+        if (t === "IDAT") seenIdat = true;
+        if (open) { open = false; if (++real > ANIMATED_MAX_FRAMES) break; }
+      } else if (t === "acTL" && !seenIdat && declared < 0) {
         if (len < 8 || p + 16 > n) return null;
         declared = ((u8(p + 8) << 24) | (u8(p + 9) << 16) | (u8(p + 10) << 8) | u8(p + 11)) >>> 0;
-      } else if (t === "fcTL" && declared >= 0 && ++fctl > ANIMATED_MAX_FRAMES) break;
+      } else if (t === "fcTL" && declared >= 0) open = true;
       p += 12 + len;
     }
-    frames = declared < 0 ? 0 : Math.min(declared, fctl);
+    frames = declared < 0 ? 0 : Math.min(declared, real);
   }
   if (frames < 2) return null;
   const out = { mime: "image/" + type, frames };
@@ -2747,9 +2750,12 @@ function animatedImageKeep(dataUrl, anim, w, h) {
 // Total length of the data-URL image strings in a deck value (lanes or a slide).
 // A plain bounded walk: depth-capped, and it only reads strings. Used for the
 // animatedDeckBudget check before a kept animation is added.
+// The cap clears the deepest sanitized deck: lanes → item → slide → block is 8
+// hops, then up to MAX_SUBOBJECT_DEPTH (32) hops of nested grids (MAX_BLOCK_DEPTH
+// block levels); 64 adds headroom and still bounds the recursion.
 function deckEmbeddedImageChars(v, depth = 0) {
   if (typeof v === "string") return /^data:image\//i.test(v) ? v.length : 0;
-  if (!v || typeof v !== "object" || depth > 12) return 0;
+  if (!v || typeof v !== "object" || depth > 64) return 0;
   let t = 0;
   for (const k in v) if (Object.prototype.hasOwnProperty.call(v, k)) t += deckEmbeddedImageChars(v[k], depth + 1);
   return t;
@@ -3226,8 +3232,18 @@ function VelaIcon({ size = 18, color }) {
 const BASE_SIZES = { xs: "0.85rem", sm: "0.95rem", md: "1.05rem", lg: "1.2rem", xl: "1.5rem", "2xl": "2rem", "3xl": "2.6rem", "4xl": "3.2rem" };
 
 // ━━━ Style Factories & Helpers ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-const saveKV = (k, v) => window.storage.set(k, JSON.stringify(v)).catch((e) => { dbg("Storage error:", e); });
-const delKV = (k) => window.storage.delete(k).catch((e) => { dbg("Storage delete error:", e); });
+// saveKV resolves true when the host stored the value, false when it refused it
+// (for example a deck over the host's size cap). A refusal is never silent: it
+// fires "vela-save-failed" (detail.key), a later good write of that key fires
+// "vela-save-ok", and App shows a notice until then.
+const velaSaveEvent = (ok, key) => { try { window.dispatchEvent(new CustomEvent(ok ? "vela-save-ok" : "vela-save-failed", { detail: { key } })); } catch (_) { /* no window: nothing to tell */ } };
+const saveKV = (k, v) => {
+  let write;
+  try { write = Promise.resolve(window.storage.set(k, JSON.stringify(v))); } catch (e) { write = Promise.reject(e); }
+  return write.then(() => { velaSaveEvent(true, k); return true; }, (e) => { dbg("Storage error:", e); velaSaveEvent(false, k); return false; });
+};
+// A deleted key cannot fail to save any more: clear its failure.
+const delKV = (k) => window.storage.delete(k).then(() => { velaSaveEvent(true, k); }, (e) => { dbg("Storage delete error:", e); });
 const extractSave = (s) => { const { chatLoading, fullscreen, lastDebug, _bootstrap, _deckEpoch, veraMode, teacherHistory, teacherLoading, reviewMode, commentsPanelOpen, ...rest } = s; if (rest.chatMessages) rest.chatMessages = rest.chatMessages.filter((m) => !m._system); return rest; };
 
 // Distributed storage: master has items with metadata only (no slides)

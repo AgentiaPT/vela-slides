@@ -943,8 +943,10 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
   // An animated GIF / WebP / APNG keeps its frames (keepAnimation); one over the
   // size or frame cap is stored still. `item` records what happened to this one
   // image; the batch counts it only when the image is really added.
-  const compressImageStrict = (dataUrl, item) => { item.raw = dataUrl; return compressImage(dataUrl, IMG_SETTINGS.maxWidth, IMG_SETTINGS.quality,
-    { strict: true, keepAnimation: true, onStill: () => { item.still = true; }, onKeep: () => { item.kept = true; } }); };
+  // item.raw is held only for a kept animation (it may be re-encoded later, at
+  // the deck budget check); other images do not keep their input in memory.
+  const compressImageStrict = (dataUrl, item) => compressImage(dataUrl, IMG_SETTINGS.maxWidth, IMG_SETTINGS.quality,
+    { strict: true, keepAnimation: true, onStill: () => { item.still = true; }, onKeep: () => { item.kept = true; item.raw = dataUrl; } });
   // One paste or one drop. Counts what happened to its images for one notice.
   const newImageBatch = (kind) => ({ kind, epoch: deckEpochRef.current, here: 0, spill: 0, spillNum: 0, spilled: false, failed: 0, dropped: 0, rejected: 0, stilled: 0, overBudget: 0 });
   // Queue one image (getData() resolves the image data URL, or null: a

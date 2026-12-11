@@ -1905,6 +1905,25 @@ def test_integration():
         else:
             fail("validate.py on vela-demo.vela", result.stdout + result.stderr)
 
+        # 3b. A deck over the Claude.ai artifact save cap gets a clear warning
+        # from validate.py and assemble.py; the demo deck does not.
+        if "Claude.ai" in (result.stdout + result.stderr):
+            fail("validate.py size warning on a small deck", result.stdout + result.stderr)
+        big = json.load(open(starter, encoding="utf-8"))
+        big["lanes"][0]["items"][0]["slides"][0].setdefault("blocks", []).append(
+            {"type": "image", "src": "data:image/gif;base64," + "A" * 5_200_000})
+        big_path = os.path.join(tmpdir, "big-deck.vela")
+        with open(big_path, "w", encoding="utf-8") as f:
+            json.dump(big, f)
+        for script, extra in (("validate.py", []), ("assemble.py", [os.path.join(tmpdir, "big.jsx")])):
+            r = subprocess.run([sys.executable, os.path.join(SCRIPTS, script), big_path, *extra],
+                               capture_output=True, text=True, env={**os.environ, "PYTHONPATH": SCRIPTS})
+            out = r.stdout + r.stderr
+            if "Claude.ai" in out and "5 MB" in out:
+                ok(f"{script} warns that a >5 MB deck will not save in a Claude.ai artifact")
+            else:
+                fail(f"{script} size warning", out[-400:])
+
         # 4. Assemble produces a valid artifact
         out_artifact = os.path.join(tmpdir, "assembled.jsx")
         result = subprocess.run(

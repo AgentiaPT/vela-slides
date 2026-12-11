@@ -31,6 +31,7 @@ import time
 import unicodedata
 import urllib.parse
 import webbrowser
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import unquote, quote
 
@@ -43,6 +44,38 @@ MAX_THREADS = 20
 # read, so a larger request is refused without buffering it. The app's local-mode
 # deck budget (VELA_DECK_SAVE_MAX_BYTES in part-imports.jsx) must equal this.
 SAVE_MAX_BYTES = 20 * 1024 * 1024
+# Max nesting depth of a saved deck. A real deck is far shallower (lanes → item
+# → slide → nested grids); this bounds the recursion of the JSON writer and the
+# indentation it adds per line. A deeper deck is refused (400), not written.
+SAVE_MAX_DEPTH = 64
+# Max decks whose parsed data the server keeps in memory (least recently used
+# first out). A poll that misses the cache tells the client to reload.
+DECK_CACHE_MAX = 8
+# Socket timeout (seconds) per connection: a client that stalls mid-request is
+# dropped instead of holding a worker thread. Above the 25 s long-poll wait.
+HTTP_SOCKET_TIMEOUT = 40
+
+
+def _json_shape(value, max_depth):
+    """Iterative walk: (depth, extra bytes indent=2 would add), or None when the
+    value is nested deeper than max_depth. Never recurses."""
+    depth, extra, stack = 0, 0, [(value, 1)]
+    while stack:
+        v, d = stack.pop()
+        if d > max_depth:
+            return None
+        depth = max(depth, d)
+        if isinstance(v, dict):
+            items = v.values()
+        elif isinstance(v, list):
+            items = v
+        else:
+            continue
+        for child in items:
+            extra += 2 * d + 2  # newline + indentation before each member
+            if isinstance(child, (dict, list)):
+                stack.append((child, d + 1))
+    return depth, extra
 
 
 # ── Paths & imports ───────────────────────────────────────────────────
@@ -251,6 +284,7 @@ def build_browser_html():
 class VelaHTTPHandler(http.server.BaseHTTPRequestHandler):
     static_files = {}
     server_ref = None
+    timeout = HTTP_SOCKET_TIMEOUT  # StreamRequestHandler applies it to the socket
 
     # ── Security helpers ───────────────────────────────────────────
 
@@ -800,6 +834,11 @@ class VelaHTTPHandler(http.server.BaseHTTPRequestHandler):
             if error_sent:
                 return
             if deck:
+                shape = _json_shape(deck, SAVE_MAX_DEPTH)
+                if shape is None:
+                    self.send_error(400, "Deck nested too deep")
+                    return
+                indent_extra = shape[1]
                 # Authorize BEFORE recording anything. This used to populate the
                 # server-wide cache first, so a save that was then refused still
                 # left its payload resident — unbounded, never evicted, and
@@ -817,8 +856,14 @@ class VelaHTTPHandler(http.server.BaseHTTPRequestHandler):
                 except (ValueError, OSError):
                     self.send_error(403, "Access denied")
                     return
+                # Pretty-printed (diff-friendly) unless the indentation would
+                # more than double the body: then compact, so the file stays a
+                # small multiple of the capped request.
                 with os.fdopen(fd, "w", encoding="utf-8") as f:  # fdopen owns the fd
-                    json.dump(deck, f, ensure_ascii=False, indent=2)
+                    if indent_extra <= self._safe_content_length():
+                        json.dump(deck, f, ensure_ascii=False, indent=2)
+                    else:
+                        json.dump(deck, f, ensure_ascii=False, separators=(",", ":"))
                 srv.set_deck_data(deck_name, deck)  # now it matches what is on disk
                 tracker = srv.get_tracker(deck_name)
                 if tracker:
@@ -886,7 +931,10 @@ class VelaHTTPHandler(http.server.BaseHTTPRequestHandler):
         if changed and tracker.needs_reload:
             response = {"type": "reload", "version": tracker.version}
         elif changed and client_version > 0:
-            response = {"type": "deck_update", "version": tracker.version, "deck": get_deck_data()}
+            deck = get_deck_data()
+            # Evicted from the bounded cache: never send a null deck; reload instead.
+            response = ({"type": "deck_update", "version": tracker.version, "deck": deck}
+                        if deck is not None else {"type": "reload", "version": tracker.version})
         else:
             response = {"type": "current", "version": tracker.version}
 
@@ -1055,7 +1103,7 @@ class VelaLocalServer:
         # Per-deck state
         self._deck_trackers = {}    # name → DeckVersionTracker
         self._deck_watchers = {}    # name → FileWatcher
-        self._deck_cache = {}       # name → dict (deck data)
+        self._deck_cache = OrderedDict()  # name → dict (deck data), LRU, DECK_CACHE_MAX
         self._lock = threading.Lock()
 
     # ── Per-deck state management (folder mode) ──────────────────────
@@ -1077,11 +1125,17 @@ class VelaLocalServer:
 
     def get_deck_data(self, deck_name):
         with self._lock:
-            return self._deck_cache.get(deck_name)
+            data = self._deck_cache.get(deck_name)
+            if data is not None:
+                self._deck_cache.move_to_end(deck_name)
+            return data
 
     def set_deck_data(self, deck_name, data):
         with self._lock:
             self._deck_cache[deck_name] = data
+            self._deck_cache.move_to_end(deck_name)
+            while len(self._deck_cache) > DECK_CACHE_MAX:
+                self._deck_cache.popitem(last=False)
 
     def _ensure_watcher(self, deck_name):
         """Start a file watcher for a deck if not already watching."""
