@@ -539,6 +539,75 @@ function slideSearchTexts(slide) {
   }
   return out;
 }
+// Search fold: lower case, then accents removed, so "codigo" matches "código"
+// and "código" matches "codigo" (query and text are folded the same way).
+// Per non-ASCII run (most deck text is ASCII with a few accented letters):
+// NFD, then drop combining diacritics (U+0300-036F and the other combining
+// diacritic blocks) that follow a letter, then NFC; a run that starts with
+// such diacritics right after an ASCII letter drops them too. Only these
+// Latin-style diacritics fold: marks of other scripts (Devanagari vowel signs,
+// the Japanese voiced mark, ...) change the word, so they stay. Runs are short
+// and repeat, so each distinct run is folded once and cached (bounded). Static
+// RegExps only (one-character lookbehind + one character class: linear).
+const _searchNonAscii = /[^\x00-\x7f]/;
+const _searchNonAsciiRun = /[^\x00-\x7f]+/g;
+const _searchDiacritic = /(?<=\p{L})[\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f]+/gu;
+const _searchLeadDiacritic = /^[\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f]+/;
+const _searchIsDiacritic = /^[\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f]$/;
+const _searchIsLetter = /^\p{L}$/u;
+const _searchAsciiLetter = /[a-z]/;
+const SEARCH_FOLD_CACHE_MAX = 10000;
+const _searchFoldRuns = new Map();
+function searchFoldRun(run) {
+  let f = _searchFoldRuns.get(run);
+  if (f === undefined) {
+    f = run.normalize("NFD").replace(_searchDiacritic, "").normalize("NFC");
+    if (_searchFoldRuns.size >= SEARCH_FOLD_CACHE_MAX) _searchFoldRuns.clear();
+    if (run.length <= 256) _searchFoldRuns.set(run, f);
+  }
+  return f;
+}
+// Fold once per text, across keystrokes: folded texts are cached by value (a
+// value cache is never stale), within a total size budget; cleared when full.
+const SEARCH_FOLD_TEXT_BUDGET = 8000000; // UTF-16 units of cached input text
+const _searchFoldTexts = new Map();
+let _searchFoldTextSize = 0;
+function searchFold(text) {
+  const raw = typeof text === "string" ? text : String(text ?? "");
+  if (!_searchNonAscii.test(raw)) return raw.toLowerCase(); // ASCII: nothing to fold, no cache
+  let f = _searchFoldTexts.get(raw);
+  if (f !== undefined) return f;
+  f = raw.toLowerCase().replace(_searchNonAsciiRun, (run, at, all) => {
+    const r = at > 0 && _searchAsciiLetter.test(all[at - 1]) ? run.replace(_searchLeadDiacritic, "") : run;
+    return r ? searchFoldRun(r) : "";
+  });
+  if (raw.length > 16 && raw.length <= 65536) {
+    if (_searchFoldTextSize + raw.length > SEARCH_FOLD_TEXT_BUDGET) { _searchFoldTexts.clear(); _searchFoldTextSize = 0; }
+    _searchFoldTexts.set(raw, f);
+    _searchFoldTextSize += raw.length;
+  }
+  return f;
+}
+// The fold of a text with, for each folded UTF-16 unit, the offset in the text
+// it came from (map[f.length] = text.length). Used to place a hit back in the
+// original text when folding changed the length (NFD text, "İ"). Folded one
+// code point at a time; a diacritic right after a letter (or after such a
+// diacritic) folds to nothing.
+function searchFoldMap(text) {
+  let f = "", prevLetter = false;
+  const map = [];
+  for (let o = 0; o < text.length;) {
+    const ch = String.fromCodePoint(text.codePointAt(o));
+    if (prevLetter && _searchIsDiacritic.test(ch)) { o += ch.length; continue; }
+    const g = searchFold(ch);
+    for (let k = 0; k < g.length; k++) map.push(o);
+    f += g;
+    prevLetter = _searchIsLetter.test(ch);
+    o += ch.length;
+  }
+  map.push(text.length);
+  return { f, map };
+}
 // Query terms (q is lower case + trimmed). A query in double quotes is one
 // exact phrase. Else each word is a term, and a slide matches when it holds
 // every term, in any field. One word gives [q], so it acts as before. Max 8
@@ -546,7 +615,7 @@ function slideSearchTexts(slide) {
 const SEARCH_MAX_TERMS = 8;
 function searchTerms(q) {
   if (typeof q !== "string") return [];
-  const s = q.trim();
+  const s = searchFold(q).trim();
   if (s.length > 2 && s.startsWith("\"") && s.endsWith("\"")) {
     const p = s.slice(1, -1).trim().replace(/\s+/g, " ");
     if (p) return [p];
@@ -556,20 +625,21 @@ function searchTerms(q) {
 // The exact phrase of a query (quotes removed, single spaces).
 function searchPhrase(q) {
   const t = searchTerms(q);
-  return t.length === 1 ? t[0] : t.length ? String(q).trim().replace(/\s+/g, " ") : "";
+  return t.length === 1 ? t[0] : t.length ? searchFold(String(q)).trim().replace(/\s+/g, " ") : "";
 }
 // True when the text holds every term (case-insensitive).
 function searchHasAll(text, terms) {
   if (typeof text !== "string" || !terms.length) return false;
-  const lower = text.toLowerCase();
+  const lower = searchFold(text);
   return terms.every((t) => lower.includes(t));
 }
 // Relevance of one text: each hit (max 10 per text, indexOf only) counts 1,
 // x1.5 when it starts a word, x2 when it is a whole word.
 const _searchWordCh = /[\p{L}\p{N}_]/u;
-function searchHitScore(text, q) {
+// lower: the folded text when the caller has it (searchTextLow), else folded here.
+function searchHitScore(text, q, lower) {
   if (!q || typeof text !== "string") return 0;
-  const lower = text.toLowerCase();
+  if (lower === undefined) lower = searchFold(text);
   let s = 0, from = 0;
   for (let n = 0; n < 10; n++) {
     const at = lower.indexOf(q, from);
@@ -598,10 +668,13 @@ const _searchStop = /[.,;:!?\u2026|]+/g;
 // the same result, but plain prose (one space between words) makes no
 // replacement, which is about 10x faster on long fields. \p{M} keeps combining
 // marks (NFD accents) inside their word.
-const _searchNonWord = /[^\p{L}\p{M}\p{N}| ]+/gu;
+// A mark with no letter, mark or digit before it (an emoji variation
+// selector, a stray accent) is a non-word character too. Two disjoint branches
+// under one "+" and a one-character lookbehind: linear.
+const _searchNonWord = /(?:[^\p{L}\p{M}\p{N}| ]|(?<![\p{L}\p{M}\p{N}])\p{M})+/gu;
 const _searchSpaces = / {2,}/g;
 function searchNorm(text) {
-  return " " + String(text).slice(0, SEARCH_TIER_CHARS).toLowerCase().replace(_searchStop, " | ").replace(_searchNonWord, " ").replace(_searchSpaces, " ").trim() + " ";
+  return " " + searchFold(String(text).slice(0, SEARCH_TIER_CHARS)).replace(_searchStop, " | ").replace(_searchNonWord, " ").replace(_searchSpaces, " ").trim() + " ";
 }
 // True when the words of norm (searchNorm form) hold every term inside a
 // window of at most terms + SEARCH_NEAR words, in any order. Each term must
@@ -649,6 +722,9 @@ function searchFieldTier(low, terms, phraseNorm) {
 // Per-search cache of slideSearchTexts (one walk per slide per search, shared
 // by matchSlide, searchIdf and searchScore). Keyed by the slide object; made
 // fresh for each search, so a later edit of the deck is never served stale.
+// Folded text of a slideSearchTexts entry, computed once per entry (the
+// entries are fresh objects of this search, so storing it there is safe).
+function searchTextLow(t) { return t.low === undefined ? (t.low = searchFold(t.text)) : t.low; }
 function searchTextCache() {
   const m = new Map();
   return (s) => { let t = m.get(s); if (!t) { t = slideSearchTexts(s); m.set(s, t); } return t; };
@@ -660,9 +736,9 @@ function searchTextCache() {
 function searchIdf(slides, terms, opts, textsOf = slideSearchTexts) {
   const df = terms.map(() => 0);
   for (const [s, i] of slides) {
-    const parts = [getSlideTitle(s, i), ...textsOf(s).filter((t) => t.w).map((t) => t.text)];
-    if (opts?.notes && typeof s?.notes === "string") parts.push(s.notes);
-    const low = parts.join("\n").toLowerCase();
+    const parts = [searchFold(getSlideTitle(s, i)), ...textsOf(s).filter((t) => t.w).map(searchTextLow)];
+    if (opts?.notes && typeof s?.notes === "string") parts.push(searchFold(s.notes));
+    const low = parts.join("\n");
     terms.forEach((t, k) => { if (low.includes(t)) df[k]++; });
   }
   const n = slides.length;
@@ -685,12 +761,12 @@ function searchScore(slide, idx, q, opts, idf, textsOf = slideSearchTexts) {
   const terms = searchTerms(q);
   if (!terms.length) return 0;
   const phrase = searchPhrase(q);
-  const title = getSlideTitle(slide, idx).toLowerCase().trim();
+  const title = searchFold(getSlideTitle(slide, idx)).trim();
   const texts = textsOf(slide);
   let s = 0;
   for (const t of terms) {
-    let tf = searchHitScore(title, t) * 10;
-    for (const f of texts) if (f.w) tf += searchHitScore(f.text, t) * f.w * (f.hidden ? 0.3 : 1);
+    let tf = searchHitScore(title, t, title) * 10;
+    for (const f of texts) if (f.w) tf += searchHitScore(f.text, t, searchTextLow(f)) * f.w * (f.hidden ? 0.3 : 1);
     if (opts?.notes && typeof slide?.notes === "string") tf += searchHitScore(slide.notes, t) * 0.4;
     s += (idf?.get(t) ?? 1) * tf * (SEARCH_SAT_K + 1) / (tf + SEARCH_SAT_K);
   }
@@ -700,7 +776,7 @@ function searchScore(slide, idx, q, opts, idf, textsOf = slideSearchTexts) {
     const pn = searchNorm(phrase);
     // Heaviest field first (stable): the first field with the top tier has the
     // top weight, so stop there.
-    const fields = [{ low: title, w: 10 }, ...texts.filter((t) => t.w && !t.hidden).map((t) => ({ low: t.text.toLowerCase(), w: t.w }))]
+    const fields = [{ low: title, w: 10 }, ...texts.filter((t) => t.w && !t.hidden).map((t) => ({ low: searchTextLow(t), w: t.w }))]
       .sort((a, b) => b.w - a.w);
     for (const f of fields) {
       const ft = searchFieldTier(f.low, terms, pn);
@@ -723,31 +799,18 @@ function searchRenderIndex(slide, area, idx) {
   const nL = Array.isArray(slide.L) ? slide.L.length : 0;
   return area === "L" ? nB + idx : nB + nL + idx;
 }
-// Snippet around the first hit (indexOf on lower-case text; no regex from the
-// query). A UTF-16 surrogate pair (emoji) is never cut at either end.
-// toLowerCase() can change the length (U+0130 "İ" -> 2 units): then an offset
-// in the lower-case text is not an offset in `flat`. In that case map the hit
-// [at, at + q.length) back to `flat` one code point at a time (per code point
-// the lower-case length is the same as in the whole string), start rounded
-// down and end rounded up to a code-point boundary, so the cut holds the hit.
+// Snippet around the first hit (indexOf on the folded text, see searchFold;
+// no regex from the query). A UTF-16 surrogate pair (emoji) is never cut at
+// either end. Folding can change the length (NFD accents, U+0130 "İ"): then an
+// offset in the folded text is not an offset in `flat`, so the hit is placed
+// back with searchFoldMap (code-point boundaries, so the cut holds the hit).
 function searchSnippet(text, q) {
   const flat = text.replace(/\s+/g, " ");
-  const lower = flat.toLowerCase();
+  let lower = searchFold(flat), map = null;
+  if (lower.length !== flat.length) ({ f: lower, map } = searchFoldMap(flat));
   const at = lower.indexOf(q);
   let hitFrom = at, hitTo = at + q.length;
-  if (at >= 0 && lower.length !== flat.length) {
-    let o = 0, lo = 0;
-    hitFrom = -1;
-    while (o < flat.length) {
-      const ch = String.fromCodePoint(flat.codePointAt(o));
-      const n = ch.toLowerCase().length;
-      if (hitFrom < 0 && lo + n > at) hitFrom = o;
-      lo += n; o += ch.length;
-      if (lo >= at + q.length) break;
-    }
-    if (hitFrom < 0) hitFrom = o;
-    hitTo = o;
-  }
+  if (at >= 0 && map) { hitFrom = map[at]; hitTo = map[at + q.length]; }
   const low = (i) => { const c = flat.charCodeAt(i); return c >= 0xDC00 && c <= 0xDFFF; };
   let from = Math.max(0, hitFrom - 24), to = Math.min(flat.length, hitTo + 36);
   if (from > 0 && low(from)) from--;
@@ -767,8 +830,8 @@ function matchSlide(slide, idx, q, opts, textsOf = slideSearchTexts) {
   const title = getSlideTitle(slide, idx);
   const terms = searchTerms(q);
   if (!terms.length || searchHasAll(title, terms)) return { title, snippet: null, kind: "title", area: null, block: -1, hiddenBlock: false };
-  const texts = textsOf(slide).map((t) => ({ ...t, low: t.text.toLowerCase() }));
-  const notes = opts?.notes && typeof slide?.notes === "string" ? { text: slide.notes, low: slide.notes.toLowerCase(), notes: true } : null;
+  const texts = textsOf(slide).map((t) => ({ ...t, low: searchTextLow(t) }));
+  const notes = opts?.notes && typeof slide?.notes === "string" ? { text: slide.notes, low: searchFold(slide.notes), notes: true } : null;
   // Snippet at the first term hit in the field.
   const snip = (f) => {
     let at = -1, term = terms[0];
@@ -782,7 +845,7 @@ function matchSlide(slide, idx, q, opts, textsOf = slideSearchTexts) {
   const one = texts.find((t) => !t.hidden && all(t)) || texts.find((t) => t.hidden && all(t)) || (notes && all(notes) ? notes : null);
   if (one) return out(one);
   if (terms.length < 2) return null;
-  const titleLow = title.toLowerCase();
+  const titleLow = searchFold(title);
   const groups = [texts.filter((t) => !t.hidden), texts.filter((t) => t.hidden), notes ? [notes] : []];
   const pool = [];
   for (const g of groups) {
@@ -804,7 +867,7 @@ function matchPresentSlide(slide, idx, q) { return matchSlide(slide, idx, q, nul
 // Score of a section-name row (a fallback): below every slide row (slide
 // scores are >= 0), and among section rows by tier, then by hits.
 function searchSectionScore(title, terms, phraseNorm) {
-  const tier = terms.length > 1 ? searchFieldTier(title.toLowerCase(), terms, phraseNorm) : 0;
+  const tier = terms.length > 1 ? searchFieldTier(searchFold(title), terms, phraseNorm) : 0;
   return -1e6 + tier * 1e4 + Math.min(9999, terms.reduce((a, t) => a + searchHitScore(title, t), 0) * 2);
 }
 // Flat result list over all lanes (editor). One row per matching slide, most
@@ -815,7 +878,7 @@ function searchSectionScore(title, terms, phraseNorm) {
 // slide gives one row for its first slide (kind "section"); an empty section
 // gives no row. renderIdx: canvas render index of the matched block, or -1.
 function searchDeck(lanes, query, opts) {
-  const q = String(query || "").toLowerCase().trim();
+  const q = searchFold(String(query || "")).trim();
   const terms = searchTerms(q);
   if (!terms.length) return [];
   const laneList = Array.isArray(lanes) ? lanes : [];
@@ -848,18 +911,19 @@ function searchDeck(lanes, query, opts) {
   rows.forEach((r, i) => { best.set(r.sectionId, Math.max(best.get(r.sectionId) ?? -Infinity, r.score)); if (!first.has(r.sectionId)) first.set(r.sectionId, i); });
   return rows.sort((a, b) => (best.get(b.sectionId) - best.get(a.sectionId)) || (first.get(a.sectionId) - first.get(b.sectionId)) || (b.score - a.score));
 }
-// Split text into [{ t, hit }] at each case-insensitive occurrence of a term of
-// q (searchTerms; q already lower-case + trimmed). indexOf only, never a RegExp from the query.
-// Non-overlapping, left to right, at most maxHits hits. toLowerCase() can change
-// the length of a string (for example U+0130): then lower-case offsets do not
-// map to the original, so that string gets no highlight (the match still
-// counts). A hit that would cut a surrogate pair is not highlighted.
+// Split text into [{ t, hit }] at each occurrence of a term of q (searchTerms)
+// in the folded text (searchFold: case and accents ignored). indexOf only,
+// never a RegExp from the query. Non-overlapping, left to right, at most
+// maxHits hits. When folding changes the length (NFD accents, U+0130), the
+// hits are placed back in the original with searchFoldMap. A hit that would
+// cut a surrogate pair is not highlighted. The parts are original text only.
 function splitHighlight(text, q, maxHits = 50) {
   const s = typeof text === "string" ? text : "";
   const terms = searchTerms(q);
   if (!terms.length || !s) return [{ t: s, hit: false }];
-  const lower = s.toLowerCase();
-  if (lower.length !== s.length) return [{ t: s, hit: false }];
+  let lower = searchFold(s), map = null;
+  if (lower.length !== s.length) ({ f: lower, map } = searchFoldMap(s));
+  const orig = (i) => (map ? map[i] : i); // folded offset -> offset in s
   const hi = (i) => { const c = s.charCodeAt(i); return c >= 0xD800 && c <= 0xDBFF; };
   const lo = (i) => { const c = s.charCodeAt(i); return c >= 0xDC00 && c <= 0xDFFF; };
   const out = [];
@@ -869,11 +933,11 @@ function splitHighlight(text, q, maxHits = 50) {
     let at = -1, len = 0;
     for (const t of terms) { const i = lower.indexOf(t, from); if (i >= 0 && (at < 0 || i < at || (i === at && t.length > len))) { at = i; len = t.length; } }
     if (at < 0) break;
-    const end = at + len;
-    if ((at > 0 && lo(at) && hi(at - 1)) || (end < s.length && lo(end) && hi(end - 1))) { from = at + 1; continue; }
-    if (at > pos) out.push({ t: s.slice(pos, at), hit: false });
-    out.push({ t: s.slice(at, end), hit: true });
-    pos = from = end; n++;
+    const a = orig(at), end = orig(at + len);
+    if (a < pos || (a > 0 && lo(a) && hi(a - 1)) || (end < s.length && lo(end) && hi(end - 1))) { from = at + 1; continue; }
+    if (a > pos) out.push({ t: s.slice(pos, a), hit: false });
+    out.push({ t: s.slice(a, end), hit: true });
+    pos = end; from = at + len; n++;
   }
   if (pos < s.length || !out.length) out.push({ t: s.slice(pos), hit: false });
   return out;

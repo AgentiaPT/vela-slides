@@ -10,7 +10,7 @@ const a = src.indexOf("function getSlideSource(");
 const b = src.indexOf("// Highlighted text:");
 if (a < 0 || b < a) throw new Error("search engine region not found in part-slides.jsx");
 // eslint-disable-next-line no-new-func
-const E = new Function(src.slice(a, b) + "\nreturn { searchDeck, searchScore, searchTerms, searchNear, searchNorm, searchFieldTier, matchSlide, splitHighlight };")();
+const E = new Function(src.slice(a, b) + "\nreturn { searchDeck, searchScore, searchTerms, searchNear, searchNorm, searchFieldTier, matchSlide, splitHighlight, searchFold: typeof searchFold === \"function\" ? searchFold : null };")();
 
 let pass = 0, fail = 0;
 const ok = (n) => { pass++; console.log("  ✅ " + n); };
@@ -52,8 +52,46 @@ console.log("Search relevance");
 // R7b — decomposed accents (NFD, as some editors paste them) keep the phrase.
 {
   const n = (t) => t.normalize("NFD");
-  eq("R7b NFD word stays one word", E.searchNorm(n("edição")), " " + n("edição") + " ");
-  eq("R7b NFD words near each other", E.searchNear(E.searchNorm(n("nova edição muito rápida")), [n("edição"), n("rápida")]), true);
+  // Accents fold (R15), so an NFD word stays one word and folds like its NFC form.
+  eq("R7b NFD word stays one word (folded)", E.searchNorm(n("edição")), " edicao ");
+  eq("R7b NFD words near each other", E.searchNear(E.searchNorm(n("nova edição muito rápida")), ["edição", "rápida"].map((w) => E.searchNorm(w).trim())), true);
+}
+// R15 — accent folding (PT-PT): the query and the text match with or without
+// accents, in either direction; highlights and snippets keep the original text.
+{
+  const hl = (text, q) => E.splitHighlight(text, q).map((p) => (p.hit ? "[" + p.t + "]" : p.t)).join("");
+  const keys = (lanes, q) => E.searchDeck(lanes, q, { notes: true, sections: true }).map((r) => r.key);
+  const pt = deck(
+    sec("cod", 0, { blocks: [H("Código fonte"), T("o código é aberto")] }),
+    sec("cod2", 1, { blocks: [H("Fonte"), T("fonte do codigo")] }),
+    sec("acao", 2, { blocks: [H("Plano de ação"), T("INFORMAÇÃO útil")] }),
+    sec("e", 3, { blocks: [H("Resumo"), T("É fácil")] }),
+    sec("other", 4, { blocks: [H("Codice"), T("cão e caos")] }),
+  );
+  eq("R15 'codigo' finds 'código' and 'codigo'", keys(pt, "codigo"), ["cod:0", "cod2:0"]);
+  eq("R15 'código' finds 'codigo' too", keys(pt, "código").sort(), ["cod2:0", "cod:0"]);
+  eq("R15 'acao' finds 'ação'", keys(pt, "acao"), ["acao:0"]);
+  eq("R15 mixed case 'InFormacao' finds 'INFORMAÇÃO'", keys(pt, "InFormacao"), ["acao:0"]);
+  eq("R15 'informação' finds 'INFORMAÇÃO'", keys(pt, "informação"), ["acao:0"]);
+  eq("R15 'e facil' finds 'É fácil'", keys(pt, "e facil")[0], "e:0");
+  eq("R15 phrase 'codigo fonte' ranks the phrase first", keys(pt, "codigo fonte")[0], "cod:0");
+  eq("R15 phrase 'código fonte' same order", keys(pt, "código fonte"), keys(pt, "codigo fonte"));
+  eq("R15 quoted 'codigo fonte' matches the accented phrase only", keys(pt, "\"codigo fonte\""), ["cod:0"]);
+  eq("R15 no false merge: 'codice' does not match 'código'", keys(pt, "codice"), ["other:0"]);
+  eq("R15 'cao' finds 'cão' and the word part in 'ação', nothing else", keys(pt, "cao").sort(), ["acao:0", "other:0"]);
+  eq("R15 fold is total on odd input", [E.searchFold(""), E.searchFold("Ä\u0308"), E.searchFold("\u0301a")], ["", "a", "\u0301a"]);
+  eq("R15 highlight keeps the accented original", hl("Código fonte", "codigo"), "[Código] fonte");
+  eq("R15 highlight of an accented query on plain text", hl("o codigo", "código"), "o [codigo]");
+  eq("R15 highlight on NFD text covers the whole word", hl("Co\u0301digo fonte", "codigo"), "[Co\u0301digo] fonte");
+  eq("R15 highlight after an NFD word stays aligned", hl("a\u0301 codigo", "codigo"), "a\u0301 [codigo]");
+  const nfd = "x".repeat(60) + " Co\u0301digo " + "y".repeat(60);
+  const sn = E.matchSlide({ blocks: [H("H"), T(nfd)] }, 0, "codigo", null).snippet;
+  sn.includes("Co\u0301digo") ? ok("R15 snippet on NFD text holds the hit") : bad("R15 snippet on NFD text", JSON.stringify(sn));
+  // Only Latin-style diacritics fold: other scripts' marks keep words apart.
+  eq("R15 no merge across scripts: Devanagari vowel sign kept", E.searchFold ? E.searchFold("कि") === E.searchFold("क") : "no fold", false);
+  eq("R15 no merge: Japanese voiced mark kept", E.searchFold ? E.searchFold("が") === E.searchFold("か") : "no fold", false);
+  eq("R15 emoji variation selector still splits words", E.searchNorm("Code ✅️ mode"), " code mode ");
+  eq("R15 İ folds to i", E.searchFold ? E.searchFold("İ") : null, "i");
 }
 // R2 — phrase through markdown marks, hyphen, line break, case.
 for (const [what, text] of [["bold", "**Code** mode"], ["hyphen", "Code-mode"], ["newline", "code\nmode"], ["upper", "CODE MODE"], ["italic", "_code_ _mode_"]]) {
