@@ -5426,17 +5426,17 @@ const _psnRows = () => _$$("[data-search-row='1']").filter((r) => _hfeTocPanel()
 const _psnSelIdx = () => _psnRows().findIndex((r) => r.getAttribute("aria-selected") === "true");
 const _psnCount = () => { const a = _$("[data-testid='search-count-pos']"), b = _$("[data-testid='search-count-total']"); return a && b ? `${a.textContent}|${b.textContent}` : null; };
 // Give the first two slides of the first module a known word, then return to slide 1.
-const _psnPrepare = async () => {
+const _psnPrepare = async (t0 = "alpha zqxnav first", t1 = "beta ZQXNAV second") => {
   const past = _hooks().getHistoryCounts().past;
   const s0 = _pdSel();
   if (!s0) throw new Error("no module selected");
-  _hooks().injectBlocks([_seH("PSN one"), _seT("alpha zqxnav first")]);
+  _hooks().injectBlocks([_seH("PSN one"), _seT(t0)]);
   await _wait(120);
   document.activeElement?.blur?.();
   _key("ArrowRight");
   await _waitFor(() => { const s = _pdSel(); return s && s.itemId === s0.itemId && s.slideIdx === s0.slideIdx + 1; }, 1500)
     .catch(() => { throw new Error("the first module needs 2 or more slides"); });
-  _hooks().injectBlocks([_seH("PSN two"), _seT("beta ZQXNAV second")]);
+  _hooks().injectBlocks([_seH("PSN two"), _seT(t1)]);
   await _wait(120);
   document.activeElement?.blur?.();
   _key("ArrowLeft");
@@ -5485,6 +5485,17 @@ uiSuite("present-search-nav", [
       await _waitFor(() => { const s = _pdSel(); return s && s.itemId === p.s0.itemId && s.slideIdx === p.s0.slideIdx + 1; }, 1500)
         .catch(() => { throw new Error("Enter did not open the selected (second) result"); });
       if (_$("header")) throw new Error("Enter left Present");
+    } finally { await _exitFullscreen(); if (p) await _mrdUndoTo(p.past); }
+  }},
+  { name: "PSN1b: results in rank order, not tree order (exact phrase before spread words)", fn: async () => {
+    let p = null;
+    try {
+      p = await _psnPrepare("zqxra and other words then zqxrb", "the zqxra zqxrb phrase");
+      await _pdEnterPresent();
+      await _psnOpen("zqxra zqxrb");
+      await _waitFor(() => _psnRows().length === 2, 1500).catch(() => { throw new Error("expected 2 result rows, got " + _psnRows().length); });
+      const r = _psnRows().map((x) => /PSN two/.test(x.textContent) ? "two" : /PSN one/.test(x.textContent) ? "one" : "?");
+      _seEq(r.join(","), "two,one", "Present result order");
     } finally { await _exitFullscreen(); if (p) await _mrdUndoTo(p.past); }
   }},
   { name: "PSN2: no matches; Enter does nothing; Esc clears, then closes; Present stays", fn: async () => {

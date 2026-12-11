@@ -36,6 +36,22 @@ console.log("Search relevance");
   );
   eq("R1 'code mode': exact phrase slide first", order(lanes, "code mode")[0], "c:0");
 }
+// R1b — the reported case as decks are written: the phrase is in bold and
+// hyphenated, and an earlier slide holds both words in one sentence. The old
+// order (tree order / word counts) puts "a" first.
+{
+  const lanes = deck(
+    sec("a", 0, { blocks: [H("Claude Code"), T("Choose a mode, then write code. Code and mode, mode and code.")] }),
+    sec("c", 1, { blocks: [H("Agents"), T("Use **Code**-mode for long tasks")] }),
+  );
+  eq("R1b 'code mode' through bold and hyphen beats both words in one sentence", order(lanes, "code mode")[0], "c:0");
+}
+// R7b — decomposed accents (NFD, as some editors paste them) keep the phrase.
+{
+  const n = (t) => t.normalize("NFD");
+  eq("R7b NFD word stays one word", E.searchNorm(n("edição")), " " + n("edição") + " ");
+  eq("R7b NFD words near each other", E.searchNear(E.searchNorm(n("nova edição muito rápida")), [n("edição"), n("rápida")]), true);
+}
 // R2 — phrase through markdown marks, hyphen, line break, case.
 for (const [what, text] of [["bold", "**Code** mode"], ["hyphen", "Code-mode"], ["newline", "code\nmode"], ["upper", "CODE MODE"], ["italic", "_code_ _mode_"]]) {
   const lanes = deck(

@@ -590,9 +590,13 @@ function searchHitScore(text, q) {
 // "code. Mode" does not, and " code mode " matches whole words only. Static
 // RegExps (one character class each, linear); the query never becomes a RegExp.
 const _searchStop = /[.,;:!?\u2026|]+/g;
-const _searchNonWord = /[^\p{L}\p{N}|]+/gu;
+// Spaces are left out of _searchNonWord and runs of spaces are collapsed after:
+// the same result, but plain prose (one space between words) makes no
+// replacement, which is about 10x faster on long fields.
+const _searchNonWord = /[^\p{L}\p{M}\p{N}| ]+/gu;
+const _searchSpaces = / {2,}/g;
 function searchNorm(text) {
-  return " " + String(text).slice(0, 20000).toLowerCase().replace(_searchStop, " | ").replace(_searchNonWord, " ").trim() + " ";
+  return " " + String(text).slice(0, 20000).toLowerCase().replace(_searchStop, " | ").replace(_searchNonWord, " ").replace(_searchSpaces, " ").trim() + " ";
 }
 // True when the words of norm (searchNorm form) hold every term inside a
 // window of at most terms + SEARCH_NEAR words, in any order. Each term must
@@ -602,19 +606,22 @@ const SEARCH_NEAR = 3;
 function searchNear(norm, terms) {
   const ts = terms.map((t) => searchNorm(t).trim());
   if (ts.some((t) => !t || t.includes(" "))) return false;
-  const words = norm.trim().split(" ").slice(0, 5000);
-  const hits = [], cnt = ts.map(() => 0);
+  // Hot loop (runs per field per keystroke): no allocation per word; the
+  // terms a word holds are a bit mask (searchTerms caps terms at 8).
+  const n = ts.length, words = norm.trim().split(" ", 5000);
+  const hi = [], hm = [], cnt = new Array(n).fill(0);
   let have = 0, lo = 0;
   for (let i = 0; i < words.length; i++) {
-    const m = ts.map((t) => words[i].includes(t));
-    if (!m.some(Boolean)) continue;
-    hits.push({ i, m });
-    m.forEach((x, k) => { if (x && cnt[k]++ === 0) have++; });
-    while (have === ts.length) {
-      const first = hits[lo];
-      if (i - first.i + 1 <= ts.length + SEARCH_NEAR) return true;
-      first.m.forEach((x, k) => { if (x && --cnt[k] === 0) have--; });
-      lo++;
+    const w = words[i];
+    let m = 0;
+    for (let k = 0; k < n; k++) if (w.includes(ts[k])) m |= 1 << k;
+    if (!m) continue;
+    hi.push(i); hm.push(m);
+    for (let k = 0; k < n; k++) if ((m >> k) & 1 && cnt[k]++ === 0) have++;
+    while (have === n) {
+      if (i - hi[lo] + 1 <= n + SEARCH_NEAR) return true;
+      const f = hm[lo++];
+      for (let k = 0; k < n; k++) if ((f >> k) & 1 && --cnt[k] === 0) have--;
     }
   }
   return false;
@@ -1002,10 +1009,15 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
   // (searchScore + searchIdf over the deck): sections by their best slide, the
   // matched slides of a section by score; ties keep tree order (stable sort).
   // No query: tree order. rankGroups sorts in place and returns the groups.
+  // Deck idf for the query: computed once per [lanes, search], shared by the
+  // main and the detour groups.
+  const searchIdfMap = useMemo(() => {
+    const terms = searchTerms(search.toLowerCase().trim());
+    return terms.length > 1 ? searchIdf((lanes || []).flatMap((l) => (l.items || []).flatMap((it) => (it.slides || []).map((s, i) => [s, i]))), terms, null) : null;
+  }, [lanes, search]);
   const rankGroups = (groups, q) => {
     if (!q || !groups.length) return groups;
-    const terms = searchTerms(q);
-    const idf = terms.length > 1 ? searchIdf((lanes || []).flatMap((l) => (l.items || []).flatMap((it) => (it.slides || []).map((s, i) => [s, i]))), terms, null) : null;
+    const idf = searchIdfMap;
     const best = new Map();
     for (const g of groups) {
       for (const sl of g.slides) sl.rank = sl.visible ? searchScore(sl.slide, sl.slideIdx, q, null, idf) : -1;
@@ -1033,7 +1045,7 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
       }
     }
     return rankGroups(groups, q);
-  }, [lanes, search, currentConceptId]);
+  }, [lanes, search, currentConceptId, searchIdfMap]);
   // Detour results: while a query is typed, matching hidden slides and slides
   // in collapsed lanes, listed after the presentation's own matches.
   const detourGroups = useMemo(() => {
@@ -1052,7 +1064,7 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
       }
     }
     return rankGroups(groups, q);
-  }, [lanes, search, currentConceptId]);
+  }, [lanes, search, currentConceptId, searchIdfMap]);
 
   // A module with a title card shows a virtual card at presSlides[0] in
   // fullscreen, so raw slide index i maps to presSlides[i+1]. The TOC is

@@ -164,8 +164,9 @@ const velaClipboardReadSlides = async () => {
   return [];
 };
 
-const VELA_VERSION = "13.98";
+const VELA_VERSION = "13.99";
 const VELA_CHANGELOG = [
+  { v: "13.99", d: ["Search: faster ranking on long slide text.", "Search: accents typed as separate marks no longer split a word.", "Present: search computes the deck word weights once per query."] },
   { v: "13.98", d: ["Search: an exact phrase now ranks first, also through bold, italic or hyphens.", "Search: then words close together, then words in one field; title before body.", "Search: common words count less than rare words (deck-level weighting).", "Present: slide search results now use the same relevance order."] },
   { v: "13.97", d: "Skill: the description now names the Playwright screenshot runbook for repo checkouts." },
   { v: "13.96", d: ["Security (hardening, low): deck sanitizers now run in linear time on malformed text and no longer stop on unexpected value types.", "Deck import: slide, block, list-item and branding fields are held to their real type, range and count.", "One shared rule for list items, and one for branding on import, reload and edit.", "Deck text filter: no markup opener can stay in the output; a run of '<' directly before a letter is removed whole.", "Branding: a color is checked, never cut; footer text keeps the typed characters.", "Deck validator: a file that cannot be read gives a normal error; the error report is bounded; warnings never change the result.", "Regression tests added."] },
@@ -9710,9 +9711,13 @@ function searchHitScore(text, q) {
 // "code. Mode" does not, and " code mode " matches whole words only. Static
 // RegExps (one character class each, linear); the query never becomes a RegExp.
 const _searchStop = /[.,;:!?\u2026|]+/g;
-const _searchNonWord = /[^\p{L}\p{N}|]+/gu;
+// Spaces are left out of _searchNonWord and runs of spaces are collapsed after:
+// the same result, but plain prose (one space between words) makes no
+// replacement, which is about 10x faster on long fields.
+const _searchNonWord = /[^\p{L}\p{M}\p{N}| ]+/gu;
+const _searchSpaces = / {2,}/g;
 function searchNorm(text) {
-  return " " + String(text).slice(0, 20000).toLowerCase().replace(_searchStop, " | ").replace(_searchNonWord, " ").trim() + " ";
+  return " " + String(text).slice(0, 20000).toLowerCase().replace(_searchStop, " | ").replace(_searchNonWord, " ").replace(_searchSpaces, " ").trim() + " ";
 }
 // True when the words of norm (searchNorm form) hold every term inside a
 // window of at most terms + SEARCH_NEAR words, in any order. Each term must
@@ -9722,19 +9727,22 @@ const SEARCH_NEAR = 3;
 function searchNear(norm, terms) {
   const ts = terms.map((t) => searchNorm(t).trim());
   if (ts.some((t) => !t || t.includes(" "))) return false;
-  const words = norm.trim().split(" ").slice(0, 5000);
-  const hits = [], cnt = ts.map(() => 0);
+  // Hot loop (runs per field per keystroke): no allocation per word; the
+  // terms a word holds are a bit mask (searchTerms caps terms at 8).
+  const n = ts.length, words = norm.trim().split(" ", 5000);
+  const hi = [], hm = [], cnt = new Array(n).fill(0);
   let have = 0, lo = 0;
   for (let i = 0; i < words.length; i++) {
-    const m = ts.map((t) => words[i].includes(t));
-    if (!m.some(Boolean)) continue;
-    hits.push({ i, m });
-    m.forEach((x, k) => { if (x && cnt[k]++ === 0) have++; });
-    while (have === ts.length) {
-      const first = hits[lo];
-      if (i - first.i + 1 <= ts.length + SEARCH_NEAR) return true;
-      first.m.forEach((x, k) => { if (x && --cnt[k] === 0) have--; });
-      lo++;
+    const w = words[i];
+    let m = 0;
+    for (let k = 0; k < n; k++) if (w.includes(ts[k])) m |= 1 << k;
+    if (!m) continue;
+    hi.push(i); hm.push(m);
+    for (let k = 0; k < n; k++) if ((m >> k) & 1 && cnt[k]++ === 0) have++;
+    while (have === n) {
+      if (i - hi[lo] + 1 <= n + SEARCH_NEAR) return true;
+      const f = hm[lo++];
+      for (let k = 0; k < n; k++) if ((f >> k) & 1 && --cnt[k] === 0) have--;
     }
   }
   return false;
@@ -10122,10 +10130,15 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
   // (searchScore + searchIdf over the deck): sections by their best slide, the
   // matched slides of a section by score; ties keep tree order (stable sort).
   // No query: tree order. rankGroups sorts in place and returns the groups.
+  // Deck idf for the query: computed once per [lanes, search], shared by the
+  // main and the detour groups.
+  const searchIdfMap = useMemo(() => {
+    const terms = searchTerms(search.toLowerCase().trim());
+    return terms.length > 1 ? searchIdf((lanes || []).flatMap((l) => (l.items || []).flatMap((it) => (it.slides || []).map((s, i) => [s, i]))), terms, null) : null;
+  }, [lanes, search]);
   const rankGroups = (groups, q) => {
     if (!q || !groups.length) return groups;
-    const terms = searchTerms(q);
-    const idf = terms.length > 1 ? searchIdf((lanes || []).flatMap((l) => (l.items || []).flatMap((it) => (it.slides || []).map((s, i) => [s, i]))), terms, null) : null;
+    const idf = searchIdfMap;
     const best = new Map();
     for (const g of groups) {
       for (const sl of g.slides) sl.rank = sl.visible ? searchScore(sl.slide, sl.slideIdx, q, null, idf) : -1;
@@ -10153,7 +10166,7 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
       }
     }
     return rankGroups(groups, q);
-  }, [lanes, search, currentConceptId]);
+  }, [lanes, search, currentConceptId, searchIdfMap]);
   // Detour results: while a query is typed, matching hidden slides and slides
   // in collapsed lanes, listed after the presentation's own matches.
   const detourGroups = useMemo(() => {
@@ -10172,7 +10185,7 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
       }
     }
     return rankGroups(groups, q);
-  }, [lanes, search, currentConceptId]);
+  }, [lanes, search, currentConceptId, searchIdfMap]);
 
   // A module with a title card shows a virtual card at presSlides[0] in
   // fullscreen, so raw slide index i maps to presSlides[i+1]. The TOC is
@@ -23411,17 +23424,17 @@ const _psnRows = () => _$$("[data-search-row='1']").filter((r) => _hfeTocPanel()
 const _psnSelIdx = () => _psnRows().findIndex((r) => r.getAttribute("aria-selected") === "true");
 const _psnCount = () => { const a = _$("[data-testid='search-count-pos']"), b = _$("[data-testid='search-count-total']"); return a && b ? `${a.textContent}|${b.textContent}` : null; };
 // Give the first two slides of the first module a known word, then return to slide 1.
-const _psnPrepare = async () => {
+const _psnPrepare = async (t0 = "alpha zqxnav first", t1 = "beta ZQXNAV second") => {
   const past = _hooks().getHistoryCounts().past;
   const s0 = _pdSel();
   if (!s0) throw new Error("no module selected");
-  _hooks().injectBlocks([_seH("PSN one"), _seT("alpha zqxnav first")]);
+  _hooks().injectBlocks([_seH("PSN one"), _seT(t0)]);
   await _wait(120);
   document.activeElement?.blur?.();
   _key("ArrowRight");
   await _waitFor(() => { const s = _pdSel(); return s && s.itemId === s0.itemId && s.slideIdx === s0.slideIdx + 1; }, 1500)
     .catch(() => { throw new Error("the first module needs 2 or more slides"); });
-  _hooks().injectBlocks([_seH("PSN two"), _seT("beta ZQXNAV second")]);
+  _hooks().injectBlocks([_seH("PSN two"), _seT(t1)]);
   await _wait(120);
   document.activeElement?.blur?.();
   _key("ArrowLeft");
@@ -23470,6 +23483,17 @@ uiSuite("present-search-nav", [
       await _waitFor(() => { const s = _pdSel(); return s && s.itemId === p.s0.itemId && s.slideIdx === p.s0.slideIdx + 1; }, 1500)
         .catch(() => { throw new Error("Enter did not open the selected (second) result"); });
       if (_$("header")) throw new Error("Enter left Present");
+    } finally { await _exitFullscreen(); if (p) await _mrdUndoTo(p.past); }
+  }},
+  { name: "PSN1b: results in rank order, not tree order (exact phrase before spread words)", fn: async () => {
+    let p = null;
+    try {
+      p = await _psnPrepare("zqxra and other words then zqxrb", "the zqxra zqxrb phrase");
+      await _pdEnterPresent();
+      await _psnOpen("zqxra zqxrb");
+      await _waitFor(() => _psnRows().length === 2, 1500).catch(() => { throw new Error("expected 2 result rows, got " + _psnRows().length); });
+      const r = _psnRows().map((x) => /PSN two/.test(x.textContent) ? "two" : /PSN one/.test(x.textContent) ? "one" : "?");
+      _seEq(r.join(","), "two,one", "Present result order");
     } finally { await _exitFullscreen(); if (p) await _mrdUndoTo(p.past); }
   }},
   { name: "PSN2: no matches; Enter does nothing; Esc clears, then closes; Present stays", fn: async () => {

@@ -164,8 +164,9 @@ const velaClipboardReadSlides = async () => {
   return [];
 };
 
-const VELA_VERSION = "13.98";
+const VELA_VERSION = "13.99";
 const VELA_CHANGELOG = [
+  { v: "13.99", d: ["Search: faster ranking on long slide text.", "Search: accents typed as separate marks no longer split a word.", "Present: search computes the deck word weights once per query."] },
   { v: "13.98", d: ["Search: an exact phrase now ranks first, also through bold, italic or hyphens.", "Search: then words close together, then words in one field; title before body.", "Search: common words count less than rare words (deck-level weighting).", "Present: slide search results now use the same relevance order."] },
   { v: "13.97", d: "Skill: the description now names the Playwright screenshot runbook for repo checkouts." },
   { v: "13.96", d: ["Security (hardening, low): deck sanitizers now run in linear time on malformed text and no longer stop on unexpected value types.", "Deck import: slide, block, list-item and branding fields are held to their real type, range and count.", "One shared rule for list items, and one for branding on import, reload and edit.", "Deck text filter: no markup opener can stay in the output; a run of '<' directly before a letter is removed whole.", "Branding: a color is checked, never cut; footer text keeps the typed characters.", "Deck validator: a file that cannot be read gives a normal error; the error report is bounded; warnings never change the result.", "Regression tests added."] },
