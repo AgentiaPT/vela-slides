@@ -5996,7 +5996,8 @@ uiSuite("zoom-overlay-bg", [
       const bg = getComputedStyle(ov).backgroundColor;
       if (!/^rgb\(\d+, \d+, \d+\)$/.test(bg)) throw new Error("overlay background is not opaque: " + bg);
       const m = bg.match(/\d+/g).map(Number);
-      if (canvas && m[0] + m[1] + m[2] >= canvas[0] + canvas[1] + canvas[2] && canvas[0] + canvas[1] + canvas[2] > 0) throw new Error("overlay " + bg + " lost the slide tint (canvas " + canvas.join(",") + ")");
+      if (!canvas) throw new Error("no opaque canvas color found");
+      for (let k = 0; k < 3; k++) if (m[k] > Math.round(canvas[k] * 0.5) + 1) throw new Error("overlay " + bg + " lost the slide tint (canvas " + canvas.join(",") + ")"); // the slide color may be painted on nested layers, so darker than one 50% layer is fine
       _key("Escape");
       await _waitFor(() => !_$("[data-vela-zoom]"), 2000);
     } finally { if (_$("[data-vela-zoom]")) { _key("Escape"); await _wait(200); } await _mrdUndoTo(past); await _selectFirstModule(); }
@@ -6019,7 +6020,7 @@ uiSuite("zoom-overlay-bg", [
       if (!_$("[data-vela-zoom]")) throw new Error("the arrow key did not open the next zoom (zoomables " + zs.length + ", widths " + zs.map((z) => Math.round(z.getBoundingClientRect().width)).join("/") + ", active " + (document.activeElement && document.activeElement.tagName) + ")");
       _key("Escape");
       await _waitFor(() => !_$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("Esc did not close the zoom"); });
-      if (!document.activeElement || !document.activeElement.hasAttribute("data-zoom-badge")) throw new Error("focus did not return to a badge after an arrow step");
+      if (document.activeElement !== zs[1].querySelector("[data-zoom-badge]")) throw new Error("focus did not return to the badge of the block that was zoomed last");
     } finally { if (_$("[data-vela-zoom]")) { _key("Escape"); await _wait(200); } await _mrdUndoTo(past); await _selectFirstModule(); }
   }},
 ]);
