@@ -1301,25 +1301,23 @@ function ZoomWrap({ children, enabled, link, fill }) {
     // Fail closed: only an opaque rgb() color is used (a deck bg with a tiny alpha would
     // make the overlay see-through and let deck content paint over the app chrome).
     const rgbOf = (c) => { const m = /^rgba?\((\d+), (\d+), (\d+)(?:, ([\d.]+))?\)$/.exec(c || ""); return m ? [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : +m[4]] : null; };
-    const lumOf = (c) => { const v = rgbOf(c); return v ? 0.299 * v[0] + 0.587 * v[1] + 0.114 * v[2] : 0; };
-    let overlayBg = "";
+    let overlayBg = "", overlayImg = "";
     const slideRoot = el.closest("[data-vela-slide-content]");
     for (let n = el; n && !overlayBg; n = n.parentElement) {
-      const c = getComputedStyle(n).backgroundColor, v = rgbOf(c);
-      if (v && v[3] === 1) overlayBg = c;
+      const ns = getComputedStyle(n), v = rgbOf(ns.backgroundColor);
+      if (v && v[3] === 1) overlayBg = ns.backgroundColor;
+      else if (!overlayImg && ns.backgroundImage && ns.backgroundImage !== "none") overlayImg = ns.backgroundImage; // gradient or image slide (already sanitized when rendered)
       if (n === slideRoot) break;
     }
-    if (!overlayBg) { // no flat opaque slide color (gradient, image, translucent): pick by the text color's lightness
-      const v = rgbOf(cs.color);
-      overlayBg = v && v[3] > 0.5 && lumOf(cs.color) < 128 ? "#f8fafc" : "#060a14";
-    }
+    // No flat opaque color: an opaque dark base under the slide's own gradient/image, so the overlay is never see-through.
+    if (!overlayBg) overlayBg = "#060a14";
     overlay.style.cssText = "position:fixed;inset:0;z-index:999999;cursor:zoom-out;outline:none";
-    overlay.style.background = overlayBg;
+    overlay.style.backgroundColor = overlayBg;
+    if (overlayImg && overlayBg === "#060a14") { overlay.style.backgroundImage = overlayImg; overlay.style.backgroundSize = "cover"; overlay.style.backgroundPosition = "center"; overlay.style.backgroundRepeat = "no-repeat"; }
     const hint = document.createElement("div");
     hint.textContent = "ESC or click to close";
-    // Fixed hint color chosen by the background (never the deck's text color), so it is always readable.
-    const lightBg = overlayBg === "#f8fafc" || lumOf(overlayBg) >= 128;
-    hint.style.cssText = "position:absolute;top:12px;right:16px;font-size:11px;font-family:monospace;z-index:10;color:" + (lightBg ? "#475569" : "#94a3b8");
+    // Fixed look (never the deck's colors): readable on any background.
+    hint.style.cssText = "position:absolute;top:12px;right:16px;font-size:11px;font-family:monospace;z-index:10;color:#e2e8f0;background:rgba(15,23,42,0.85);padding:2px 8px;border-radius:4px";
     const container = document.createElement("div");
     // Keep the inherited text color and font, which the clone loses outside the slide.
     container.style.cssText = "position:absolute;top:40px;left:40px;right:40px;bottom:40px;cursor:default";
@@ -1368,8 +1366,9 @@ function ZoomWrap({ children, enabled, link, fill }) {
     window.addEventListener("vela-close-zoom", close);
     host.appendChild(overlay);
     VELA_OPEN_CHROME.zooms.add(overlay);
+    const prevFocus = document.activeElement; // Esc returns focus to the badge that opened the zoom
     overlay.focus();
-    return () => { window.removeEventListener("vela-close-zoom", close); VELA_OPEN_CHROME.zooms.delete(overlay); overlay.remove(); };
+    return () => { window.removeEventListener("vela-close-zoom", close); VELA_OPEN_CHROME.zooms.delete(overlay); overlay.remove(); if (prevFocus && prevFocus.isConnected && prevFocus !== document.body) prevFocus.focus?.({ preventScroll: true }); };
   }, [zoomed]);
 
   // Arrow keys in another block's zoom open this block's zoom.

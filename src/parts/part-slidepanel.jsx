@@ -2203,7 +2203,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
                       style={{ flex: "0 0 auto", width: isMobile ? 80 : 110, cursor: "pointer", borderRadius: 8, overflow: "hidden", border: `2px solid ${isOrig ? T.accent : "transparent"}`, background: T.bgPanel, transition: "border-color 0.2s, transform 0.2s", transform: isOrig ? "scale(1.05)" : "scale(1)" }}>
                       <div style={{ aspectRatio: "16/9", overflow: "hidden", position: "relative" }}>
                         <div style={{ transform: `scale(${(isMobile ? 80 : 110) / VIRTUAL_W})`, transformOrigin: "top left", width: VIRTUAL_W, height: VIRTUAL_H, pointerEvents: "none" }}>
-                          <SlideContent slide={origSlide} index={slideIndex} total={slides.length} branding={branding} />
+                          <ThumbNoZoomContext.Provider value={true}><SlideContent slide={origSlide} index={slideIndex} total={slides.length} branding={branding} /></ThumbNoZoomContext.Provider>
                         </div>
                       </div>
                       <div style={{ padding: "2px 4px", textAlign: "center" }}>
@@ -2225,7 +2225,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
                         <>
                           <div style={{ aspectRatio: "16/9", overflow: "hidden", position: "relative" }}>
                             <div style={{ transform: `scale(${(isMobile ? 80 : 110) / VIRTUAL_W})`, transformOrigin: "top left", width: VIRTUAL_W, height: VIRTUAL_H, pointerEvents: "none" }}>
-                              <SlideContent slide={alt.slide} index={slideIndex} total={slides.length} branding={branding} />
+                              <ThumbNoZoomContext.Provider value={true}><SlideContent slide={alt.slide} index={slideIndex} total={slides.length} branding={branding} /></ThumbNoZoomContext.Provider>
                             </div>
                           </div>
                           <div style={{ padding: "2px 4px", textAlign: "center" }}>
