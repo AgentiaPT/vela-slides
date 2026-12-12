@@ -815,10 +815,15 @@ function ConceptRow({ item, selected, laneId, dispatch, maxTime, globalMaxSlideD
 // rendered only as React text (HighlightText); no deck value reaches a style,
 // URL or attribute. Not rendered in Present: the list panel stays mounted under
 // the Present overlay, and the Present field is found by its placeholder.
-function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, focusReq, focusTick, onCollapse, onOpenResult, children }) {
+function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, focusReq, focusTick, onCollapse, onOpenResult, onGrid, children }) {
   const [query, setQuery] = useState("");
   const q = query.toLowerCase().trim();
   const rows = useMemo(() => searchDeck(lanes, q, { notes: true, sections: true }), [lanes, q]);
+  // Result grid (desktop): App shows it in place of the canvas. A new query shows
+  // it again; opening a result (or the Canvas button) shows the canvas.
+  const [gridOff, setGridOff] = useState(false);
+  useEffect(() => { setGridOff(false); }, [q]);
+  useEffect(() => { if (fullscreen) setGridOff(true); }, [fullscreen]); // after Present, return to the canvas slide
   const boxRef = useRef(null);
   const inputRef = useRef(null);
   const treeRef = useRef(null);
@@ -829,12 +834,19 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
     const r = rows[i];
     if (!r) return;
     opened.current = true;
+    setGridOff(true);
     onOpenResult(r);
   };
   const nav = useSearchNav(rows.length, q, {
     onOpen: open,
     onEscape: () => { if (query) setQuery(""); else inputRef.current?.blur(); },
   });
+  const gridOn = !!onGrid && !!q && !fullscreen && !isMobile && !gridOff && rows.length > 0;
+  const pickRef = useRef(null);
+  pickRef.current = (i) => { nav.setSel(i); open(i); inputRef.current?.focus(); };
+  const pick = useCallback((i) => pickRef.current(i), []);
+  useEffect(() => { if (onGrid) onGrid(gridOn ? { rows, sel: nav.sel, q, pick } : null); }, [gridOn, rows, nav.sel, q]);
+  useEffect(() => () => { if (onGrid) onGrid(null); }, []);
   // App asks for focus (Ctrl+E or "/"): on mount after the list opens, or on a tick.
   useEffect(() => {
     if (!focusReq?.current || !inputRef.current) return;
@@ -921,6 +933,8 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
         </div>
         {q && <div data-testid="editor-search-count" style={{ display: "flex", justifyContent: "space-between", padding: "6px 4px 0", fontFamily: FONT.mono, fontSize: 13, color: T.textDim }}>
           <span data-testid="editor-search-count-pos">{rows.length ? nav.sel + 1 : 0} / {rows.length}</span>
+          {!!onGrid && !isMobile && rows.length > 0 && <button data-testid="editor-search-grid-toggle" aria-label={gridOff ? "Show result grid" : "Show canvas"} onMouseDown={(e) => e.preventDefault()} onClick={() => { setGridOff((v) => !v); inputRef.current?.focus(); }}
+            style={{ background: "none", border: `1px solid ${T.border}`, borderRadius: 4, color: T.accent, cursor: "pointer", fontFamily: FONT.mono, fontSize: 13, padding: "0 8px" }}>{gridOff ? "Grid" : "Canvas"}</button>}
           <span data-testid="editor-search-count-total">{rows.length} {rows.length === 1 ? "slide" : "slides"}</span>
         </div>}
       </div>}
@@ -947,6 +961,69 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
     </>
   );
 }
+
+// ━━━ Editor search result grid ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// Slide previews of the matched slides, shown by App in place of the canvas
+// while a query is active (desktop). Present search (PresenterTOC) reuses it. Reuses GalleryThumb (real slide render, not
+// editable). Deck text is rendered only as React text (HighlightText); no deck
+// value reaches a style, URL or attribute. Capped: thumbnails are costly.
+const SEARCH_GRID_PAGE = 12;
+function SearchGridView({ grid, lanes, branding, testid = "editor-search-grid" }) {
+  const { rows, sel, q, pick } = grid;
+  const [pages, setPages] = useState(1);
+  useEffect(() => { setPages(1); }, [q]);
+  const slidesOf = useMemo(() => {
+    const m = new Map();
+    for (const l of (Array.isArray(lanes) ? lanes : [])) for (const it of (Array.isArray(l?.items) ? l.items : [])) m.set(it.id, Array.isArray(it?.slides) ? it.slides : []);
+    return m;
+  }, [lanes]);
+  // Cards stay once shown: arrowing back up does not drop them (the list would shrink and jump).
+  const reach = useRef({ q, max: 0 });
+  if (reach.current.q !== q) reach.current = { q, max: 0 };
+  reach.current.max = Math.max(reach.current.max, sel);
+  const shown = rows.slice(0, Math.max(pages * SEARCH_GRID_PAGE, reach.current.max + 1));
+  const selRef = useRef(null);
+  useEffect(() => { selRef.current?.scrollIntoView?.({ block: "nearest" }); }, [sel, q]);
+  return (
+    <div data-testid={testid} role="listbox" aria-label="Search result slides" onMouseDown={(e) => e.preventDefault()}
+      style={{ flex: 1, minWidth: 0, overflowY: "auto", padding: 20, background: T.bg, display: "flex", flexDirection: "column", gap: 14 }}>
+      <div style={{ fontFamily: FONT.mono, fontSize: 14, color: T.textDim }}>
+        {rows.length} {rows.length === 1 ? "slide" : "slides"} · ↑ ↓ move · Enter opens · Esc clears
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(340px, 1fr))", gap: 20 }}>
+        {shown.map((r, i) => {
+          const slides = slidesOf.get(r.sectionId) || [];
+          const slide = slides[r.slideIdx];
+          if (!slide) return null;
+          return <SearchGridCard key={r.key} r={r} i={i} slide={slide} total={slides.length} selected={i === sel} selRef={selRef} q={q} branding={branding} pick={pick} testid={testid.replace("-grid", "-card")} />;
+        })}
+      </div>
+      {shown.length < rows.length && <button data-testid={testid + "-more"} onClick={() => setPages((n) => n + 1)}
+        style={{ alignSelf: "center", background: "none", border: `1px solid ${T.border}`, borderRadius: 6, color: T.accent, cursor: "pointer", fontFamily: FONT.body, fontSize: 14, padding: "6px 16px" }}>Show {Math.min(SEARCH_GRID_PAGE, rows.length - shown.length)} more of {rows.length - shown.length}</button>}
+    </div>
+  );
+}
+// One card. Memoized: an arrow key changes only the two cards whose `selected` changes,
+// so the other thumbnails do not render again.
+const SearchGridCard = React.memo(function SearchGridCard({ r, i, slide, total, selected, selRef, q, branding, pick, testid }) {
+  return (
+            <div ref={selected ? selRef : null} data-testid={testid} role="option" aria-selected={selected} onClick={() => pick(i)}
+              style={{ borderRadius: 8, overflow: "hidden", cursor: "pointer", background: T.bgCard, border: `1px solid ${T.border}`, outline: selected ? `3px solid ${T.accent}` : "none", outlineOffset: 2 }}>
+              <div style={{ opacity: r.hiddenSlide ? 0.45 : 1 }}><GalleryThumb slide={slide} slideIdx={r.slideIdx} total={total} branding={branding} /></div>
+              <div style={{ padding: "8px 10px", display: "flex", flexDirection: "column", gap: 2 }}>
+                <div style={{ fontFamily: FONT.display, fontSize: 16, color: T.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {r.hiddenSlide ? "Hidden · " : r.detour ? "Collapsed · " : ""}<HighlightText text={r.title} q={q} />
+                </div>
+                <div style={{ fontFamily: FONT.mono, fontSize: 14, color: T.accent, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  <HighlightText text={r.sectionTitle} q={q} /> · {r.slideIdx + 1}
+                </div>
+                {r.snippet && r.kind !== "section" && <div style={{ fontFamily: FONT.body, fontSize: 14, color: T.textDim, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {r.kind === "notes" ? "Notes · " : ""}<HighlightText text={r.snippet} q={q} />
+                </div>}
+              </div>
+            </div>
+  );
+});
 
 // ━━━ Module List (flat — no lane headers) ━━━━━━━━━━━━━━━━━━━━━━━━━
 function ModuleList({ lanes, selectedId, slideIndex, selectedSlideIndices, collapsedSections, dispatch, maxModuleTime, guidelines, reviewMode, deckEpoch }) {

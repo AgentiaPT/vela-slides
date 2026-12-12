@@ -869,10 +869,11 @@ function detourReturnTitle(lanes, ret) {
   return f.raw < 0 ? f.item.title : `${f.item.title} · ${detourReturnName(lanes, ret)}`;
 }
 
-function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dispatch, onDetour }) {
+function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dispatch, onDetour, branding, gridKeyRef }) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [pinned, setPinned] = useState(false);
+  const [gridOff, setGridOff] = useState(false); // Canvas button: show the slide, not the result grid
   const panelRef = useRef(null);
   const searchRef = useRef(null);
   const closeTimer = useRef(null);
@@ -1014,6 +1015,32 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
     onEscape: () => { if (search) setSearch(""); else { setOpen(false); setPinned(false); } },
   });
   const selItem = flat[nav.sel];
+  // Result grid (same previews as the editor search): the same results, same order.
+  const gridRows = useMemo(() => {
+    if (!q) return [];
+    const slideAt = (id, i) => { for (const l of (lanes || [])) for (const it of (l.items || [])) if (it.id === id) return (it.slides || [])[i]; return null; };
+    const mk = (g, s, detour) => ({ key: g.id + ":" + s.slideIdx + (detour ? "d" : ""), sectionId: g.id, sectionTitle: g.title, slideIdx: s.slideIdx, title: s.title, snippet: s.snippet, kind: s.kind, hiddenSlide: !!slideAt(g.id, s.slideIdx)?.hidden, detour });
+    return [
+      ...grouped.flatMap((g) => g.slides.filter((s) => s.visible).map((s) => mk(g, s, false))),
+      ...detourGroups.flatMap((g) => g.slides.map((s) => mk(g, s, true))),
+    ];
+  }, [q, grouped, detourGroups, lanes]);
+  useEffect(() => { setGridOff(false); }, [q]);
+  const gridVisible = open && !!q && !gridOff && gridRows.length > 0;
+  // While the grid hides the slide, SlidePanel sends every key but Esc here (it focuses the field),
+  // so no slide key acts on the slide behind the grid.
+  useEffect(() => {
+    if (!gridKeyRef) return;
+    gridKeyRef.current = gridVisible ? () => searchRef.current?.focus() : null;
+    return () => { gridKeyRef.current = null; };
+  }, [gridVisible]);
+  // The grid can unmount under the mouse (Esc clears the query): then no mouseleave fires, so close as a leave does.
+  const hoverGridRef = useRef(false);
+  useEffect(() => { if (!gridVisible && hoverGridRef.current) { hoverGridRef.current = false; scheduleClose(); } }, [gridVisible]);
+  const gridPickRef = useRef(null);
+  gridPickRef.current = (i) => { const f = flat[i]; if (f) handleJump(f.g.id, f.s.slideIdx, f.detour); };
+  const gridPick = useCallback((i) => gridPickRef.current(i), []);
+  const gridPayload = useMemo(() => ({ rows: gridRows, sel: nav.sel, q, pick: gridPick }), [gridRows, nav.sel, q, gridPick]);
 
   const renderRow = (group, s, detour) => {
     const { title, slideIdx, visible, snippet, hiddenBlock } = s;
@@ -1037,10 +1064,16 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
     <>
       {!open && <div onMouseEnter={() => { setPinned(false); setOpen(true); }} style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: 12, zIndex: 50, cursor: "default" }} />}
 
+      {gridVisible && <div data-testid="present-search-grid-host" onMouseEnter={() => { hoverGridRef.current = true; clearClose(); }} onMouseLeave={() => { hoverGridRef.current = false; scheduleClose(); }}
+        style={{ position: "absolute", left: 280, right: 0, top: 0, bottom: 0, zIndex: 44, display: "flex" }}>
+        <SearchGridView grid={gridPayload} lanes={lanes} branding={branding} testid="present-search-grid" />
+      </div>}
+
       <div
         ref={panelRef}
         onMouseEnter={clearClose}
         onMouseLeave={scheduleClose}
+        onMouseDown={(e) => { if (q && e.target !== searchRef.current) e.preventDefault(); }} // keep focus in the field while a query shows results
         style={{
           position: "absolute", left: 0, top: 0, bottom: 0, width: 280, zIndex: 45,
           background: T.isDark ? "rgba(10, 15, 28, 0.92)" : "rgba(255,255,255,0.96)", backdropFilter: "blur(20px)",
@@ -1081,6 +1114,8 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
         </div>
         {q && <div data-testid="search-count" style={{ display: "flex", justifyContent: "space-between", padding: "0 14px 6px", fontFamily: FONT.mono, fontSize: 13, color: T.textDim }}>
           <span data-testid="search-count-pos">{flat.length ? nav.sel + 1 : 0} / {flat.length}</span>
+          {gridRows.length > 0 && <button data-testid="present-search-grid-toggle" aria-label={gridOff ? "Show result grid" : "Show canvas"} onMouseDown={(e) => e.preventDefault()} onClick={() => { setGridOff((v) => !v); searchRef.current?.focus(); }}
+            style={{ background: "none", border: `1px solid ${T.border}`, borderRadius: 4, color: T.accent, cursor: "pointer", fontFamily: FONT.mono, fontSize: 13, padding: "0 8px" }}>{gridOff ? "Grid" : "Canvas"}</button>}
           <span data-testid="search-count-total">{flat.length} {flat.length === 1 ? "slide" : "slides"}</span>
         </div>}
 
@@ -1153,7 +1188,7 @@ function GalleryThumb({ slide, slideIdx, total, branding, story }) {
     : "linear-gradient(90deg, rgba(0,0,0,0.03) 25%, rgba(0,0,0,0.07) 50%, rgba(0,0,0,0.03) 75%)";
   return (
     <div style={{ width: "100%", aspectRatio: "16/9", position: "relative", overflow: "hidden" }}>
-      <VirtualSlide slide={slide} index={slideIdx} total={total} branding={branding} editable={false} mode="fit-width" bordered story={story} storyAnimate={false} />
+      <ThumbNoZoomContext.Provider value={true}><VirtualSlide slide={slide} index={slideIdx} total={total} branding={branding} editable={false} mode="fit-width" bordered story={story} storyAnimate={false} /></ThumbNoZoomContext.Provider>
       {!loaded && (
         <div style={{ position: "absolute", inset: 0, zIndex: 2, background: cssColor(slide?.bg) || T.slideBg, display: "flex", alignItems: "center", justifyContent: "center", borderRadius: 6, transition: "opacity 0.3s ease" }}>
           <div style={{ width: "60%", height: 6, borderRadius: 3, backgroundImage: shimmerBg, backgroundSize: "200% 100%", animation: "velaGalleryShimmer 1.4s ease-in-out infinite" }} />

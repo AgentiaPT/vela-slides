@@ -164,8 +164,9 @@ const velaClipboardReadSlides = async () => {
   return [];
 };
 
-const VELA_VERSION = "13.97";
+const VELA_VERSION = "13.98";
 const VELA_CHANGELOG = [
+  { v: "13.98", d: ["Editor search: matched slides show as a preview grid in place of the canvas (desktop).", "Enter or a click opens the slide; the Grid / Canvas button switches back.", "Present search shows the same preview grid.", "Images, SVGs and diagrams: a click no longer opens the zoom (it reaches the slide); use the zoom badge (bottom right; keyboard and touch work). Thumbnails have no zoom badge.", "Zoom: the overlay now takes the slide background, so SVG text on a light slide stays readable."] },
   { v: "13.97", d: "Skill: the description now names the Playwright screenshot runbook for repo checkouts." },
   { v: "13.96", d: ["Security (hardening, low): deck sanitizers now run in linear time on malformed text and no longer stop on unexpected value types.", "Deck import: slide, block, list-item and branding fields are held to their real type, range and count.", "One shared rule for list items, and one for branding on import, reload and edit.", "Deck text filter: no markup opener can stay in the output; a run of '<' directly before a letter is removed whole.", "Branding: a color is checked, never cut; footer text keeps the typed characters.", "Deck validator: a file that cannot be read gives a normal error; the error report is bounded; warnings never change the result.", "Regression tests added."] },
   { v: "13.95", d: ["Security (hardening, low): Deck SVG: attributes are now judged by namespace and local name against an explicit allowlist, so alternative spellings and unknown attributes are dropped.", "Deck SVG: links follow the block-link rule (web and mail links, and links inside the same SVG); other link forms are dropped.", "Deck SVG: an external link opens in a new tab; link navigation attributes from the deck are not kept.", "Deck SVG: size and work limits keep the sanitizer time in proportion to the input; an SVG above the limits is dropped.", "Regression tests added."] },
@@ -4324,7 +4325,7 @@ function EditPlaceholder({ svg }) {
 
 // CR26: inline edit for an SVG <text> label (cycle, funnel, flow loop). SVG text
 // cannot be contentEditable, so a click opens an HTML input in a <foreignObject>
-// over the text. The click stops here, so ZoomWrap does not zoom. Enter or blur
+// over the text. The click stops here (it opens the input). Enter or blur
 // commits through the same onSave -> onChange path as EditableText; Escape
 // cancels. Read-only (present/export) renders the plain <text>.
 function SvgEditText({ text, editable, onSave, suffix, ...textProps }) {
@@ -4692,6 +4693,8 @@ function LinkBadge({ fallback, style, label, gap = 4, children, ...rest }) {
 // same patch as an edit on a wide canvas.
 // Value: the column width in virtual px (0 = a normal, wide canvas).
 const SlideNarrowContext = React.createContext(0);
+// True inside a thumbnail (gallery tile, search card): no zoom badge there, a click opens the slide.
+const ThumbNoZoomContext = React.createContext(false);
 const NARROW_SIZE_PX = { xs: 13.6, sm: 15.2, md: 16.8, lg: 19.2, xl: 24, "2xl": 32, "3xl": 41.6, "4xl": 51.2 };
 const NARROW_SIZE_ORDER = ["xs", "sm", "md", "lg", "xl", "2xl", "3xl", "4xl"];
 const NARROW_LIGHT_TYPES = new Set(["heading", "text", "badge", "metric", "icon", "spacer", "divider"]);
@@ -5073,6 +5076,9 @@ const VELA_OPEN_CHROME = { modals: new Set(), zooms: new Set(), panels: new Set(
 function ZoomWrap({ children, enabled, link, fill }) {
   const [zoomed, setZoomed] = useState(false);
   const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const keyOpenRef = useRef(false); // the zoom was opened from the keyboard (focus goes back to the badge on close)
+  const noZoom = React.useContext(ThumbNoZoomContext);
   const sourceRef = useRef(null);
 
   // The overlay is plain DOM on <body> (or on the fullscreen element, the only
@@ -5086,13 +5092,45 @@ function ZoomWrap({ children, enabled, link, fill }) {
     const overlay = document.createElement("div");
     overlay.setAttribute("data-vela-zoom", "");
     overlay.tabIndex = 0;
-    overlay.style.cssText = "position:fixed;inset:0;z-index:999999;background:#060a14;cursor:zoom-out;outline:none";
+    const cs = getComputedStyle(el);
+    // The overlay background follows the slide: the clone keeps the slide's text and
+    // theme colors, which are unreadable on a fixed dark overlay when the slide is light.
+    // Only browser-computed color strings are used (never a raw deck value).
+    // Fail closed: only an opaque rgb() color is used (a deck bg with a tiny alpha would
+    // make the overlay see-through and let deck content paint over the app chrome).
+    const rgbOf = (c) => { const m = /^rgba?\((\d+), (\d+), (\d+)(?:, ([\d.]+))?\)$/.exec(c || ""); return m ? [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : +m[4]] : null; };
+    let overlayBg = "", overlayImg = "";
+    const slideRoot = el.closest("[data-vela-slide-content]");
+    const tint = []; // see-through layers (innermost first), blended onto the first opaque color below
+    let base = null; // [r, g, b] of that opaque color
+    for (let n = el; n && !base; n = n.parentElement) {
+      const ns = getComputedStyle(n), v = rgbOf(ns.backgroundColor);
+      if (v && v[3] === 1) base = v;
+      else {
+        if (v && v[3] > 0) tint.push(v);
+        if (!overlayImg && (n === slideRoot || !slideRoot) && ns.backgroundImage && ns.backgroundImage !== "none") overlayImg = ns.backgroundImage; // gradient or image slide (already sanitized by the slide renderer)
+      }
+      if (n === slideRoot && !base && overlayImg) break;
+    }
+    // Image slide: opaque dark base under the slide's own gradient/image, tint layers ignored.
+    // Otherwise blend the see-through layers (outermost first) onto the opaque color. Numbers only.
+    if (!base && !overlayImg) base = [6, 10, 20];
+    if (base && !overlayImg) {
+      let c = base.slice(0, 3);
+      for (let i = tint.length - 1; i >= 0; i--) { const t = tint[i]; c = c.map((x, k) => Math.round(t[k] * t[3] + x * (1 - t[3]))); }
+      overlayBg = "rgb(" + c.join(", ") + ")";
+    }
+    // Otherwise an opaque dark base under the slide's own gradient/image, so the overlay is never see-through.
+    if (!overlayBg) overlayBg = "#060a14";
+    overlay.style.cssText = "position:fixed;inset:0;z-index:999999;cursor:zoom-out;outline:none";
+    overlay.style.backgroundColor = overlayBg;
+    if (overlayImg && overlayBg === "#060a14") { overlay.style.backgroundImage = overlayImg; overlay.style.backgroundSize = "cover"; overlay.style.backgroundPosition = "center"; overlay.style.backgroundRepeat = "no-repeat"; }
     const hint = document.createElement("div");
     hint.textContent = "ESC or click to close";
-    hint.style.cssText = "position:absolute;top:12px;right:16px;color:#64748b;font-size:11px;font-family:monospace;z-index:10";
+    // Fixed look (never the deck's colors): readable on any background.
+    hint.style.cssText = "position:absolute;top:12px;right:16px;font-size:11px;font-family:monospace;z-index:10;color:#e2e8f0;background:rgba(15,23,42,0.85);padding:2px 8px;border-radius:4px";
     const container = document.createElement("div");
     // Keep the inherited text color and font, which the clone loses outside the slide.
-    const cs = getComputedStyle(el);
     container.style.cssText = "position:absolute;top:40px;left:40px;right:40px;bottom:40px;cursor:default";
     container.style.color = cs.color;
     container.style.fontFamily = cs.fontFamily;
@@ -5133,21 +5171,22 @@ function ZoomWrap({ children, enabled, link, fill }) {
       const list = slide ? Array.from(slide.querySelectorAll("[data-vela-zoomable]")).filter((z) => z.getBoundingClientRect().width > 0) : [];
       const next = list[list.indexOf(el) + dir];
       close();
-      if (next && list.includes(el)) next.dispatchEvent(new Event("vela-zoom-open"));
+      if (next && list.includes(el)) next.dispatchEvent(new CustomEvent("vela-zoom-open", { detail: { key: keyOpenRef.current } }));
     });
     // SlidePanel asks an open zoom to close when the browser leaves fullscreen on Esc.
     window.addEventListener("vela-close-zoom", close);
     host.appendChild(overlay);
     VELA_OPEN_CHROME.zooms.add(overlay);
+    const prevFocus = keyOpenRef.current ? (el.querySelector(":scope > [data-zoom-badge]") || document.activeElement) : null; // a keyboard open: Esc returns focus to the badge. A mouse open leaves focus alone, so Space still steps slides in Present.
     overlay.focus();
-    return () => { window.removeEventListener("vela-close-zoom", close); VELA_OPEN_CHROME.zooms.delete(overlay); overlay.remove(); };
+    return () => { window.removeEventListener("vela-close-zoom", close); VELA_OPEN_CHROME.zooms.delete(overlay); overlay.remove(); if (prevFocus && prevFocus.isConnected && prevFocus !== document.body) prevFocus.focus?.({ preventScroll: true }); };
   }, [zoomed]);
 
   // Arrow keys in another block's zoom open this block's zoom.
   useEffect(() => {
     const el = sourceRef.current;
     if (!enabled || !el) return;
-    const open = () => setZoomed(true);
+    const open = (e) => { keyOpenRef.current = !!(e.detail && e.detail.key); setZoomed(true); };
     el.addEventListener("vela-zoom-open", open);
     return () => el.removeEventListener("vela-zoom-open", open);
   }, [enabled]);
@@ -5156,19 +5195,25 @@ function ZoomWrap({ children, enabled, link, fill }) {
 
   // When the block carries a link, the link takes precedence: a plain click
   // bubbles to the wrapper's openExternalLink handler instead of zooming. Zoom
-  // stays reachable via the explicit badge (clickable only while visible/hovered
-  // so the invisible badge never steals clicks aimed at the link).
+  // stays reachable via the explicit badge. Without a link a plain click does not
+  // zoom either: zoom opens only from the badge, so a click on a block still
+  // reaches the slide (opens it in a gallery or result grid). The badge takes
+  // clicks only while visible/hovered, so the invisible badge steals none.
   const hasLink = !!link;
   const triggerZoom = (e) => { e.stopPropagation(); setZoomed(true); };
+  // Shown on hover or keyboard focus, and always on a device without hover (touch).
+  const touch = typeof window !== "undefined" && !!window.matchMedia && window.matchMedia("(hover: none)").matches;
+  const shown = hovered || focused || touch;
 
   return <>
-    <div ref={sourceRef} data-vela-zoomable="" style={{ position: "relative", cursor: hasLink ? "pointer" : "zoom-in", ...(fill ? { display: "flex", flexDirection: "column", flex: 1, minHeight: 0, minWidth: 0, width: "100%" } : {}) }}
-      onClick={hasLink ? undefined : triggerZoom}
+    <div ref={sourceRef} data-vela-zoomable="" style={{ position: "relative", cursor: hasLink ? "pointer" : undefined, ...(fill ? { display: "flex", flexDirection: "column", flex: 1, minHeight: 0, minWidth: 0, width: "100%" } : {}) }}
       onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}>
       {children}
-      <div data-zoom-badge="" onClick={hasLink ? triggerZoom : undefined} style={{ position: "absolute", top: 4, right: 4, padding: "2px 6px", borderRadius: 4, background: "rgba(15,23,42,0.7)", color: "#e2e8f0", fontSize: 10, fontFamily: "monospace", opacity: hovered ? 0.8 : 0, transition: "opacity 0.2s", pointerEvents: (hasLink && hovered) ? "auto" : "none", cursor: "zoom-in", display: "flex", alignItems: "center", gap: 3 }}>
+      {!noZoom && <div data-zoom-badge="" role="button" tabIndex={0} aria-label="Zoom" onClick={(e) => { keyOpenRef.current = false; triggerZoom(e); }} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); keyOpenRef.current = true; triggerZoom(e); } }}
+        style={{ position: "absolute", bottom: 4, right: 4, padding: "2px 6px", borderRadius: 4, background: "rgba(15,23,42,0.7)", color: "#e2e8f0", fontSize: 10, fontFamily: "monospace", opacity: shown ? 0.8 : 0, transition: "opacity 0.2s", pointerEvents: shown ? "auto" : "none", cursor: "zoom-in", display: "flex", alignItems: "center", gap: 3 }}>
         {getIcon("Maximize2", { size: 10, color: "#e2e8f0" })} zoom
-      </div>
+      </div>}
     </div>
   </>;
 }
@@ -9988,10 +10033,11 @@ function detourReturnTitle(lanes, ret) {
   return f.raw < 0 ? f.item.title : `${f.item.title} · ${detourReturnName(lanes, ret)}`;
 }
 
-function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dispatch, onDetour }) {
+function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dispatch, onDetour, branding, gridKeyRef }) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [pinned, setPinned] = useState(false);
+  const [gridOff, setGridOff] = useState(false); // Canvas button: show the slide, not the result grid
   const panelRef = useRef(null);
   const searchRef = useRef(null);
   const closeTimer = useRef(null);
@@ -10133,6 +10179,32 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
     onEscape: () => { if (search) setSearch(""); else { setOpen(false); setPinned(false); } },
   });
   const selItem = flat[nav.sel];
+  // Result grid (same previews as the editor search): the same results, same order.
+  const gridRows = useMemo(() => {
+    if (!q) return [];
+    const slideAt = (id, i) => { for (const l of (lanes || [])) for (const it of (l.items || [])) if (it.id === id) return (it.slides || [])[i]; return null; };
+    const mk = (g, s, detour) => ({ key: g.id + ":" + s.slideIdx + (detour ? "d" : ""), sectionId: g.id, sectionTitle: g.title, slideIdx: s.slideIdx, title: s.title, snippet: s.snippet, kind: s.kind, hiddenSlide: !!slideAt(g.id, s.slideIdx)?.hidden, detour });
+    return [
+      ...grouped.flatMap((g) => g.slides.filter((s) => s.visible).map((s) => mk(g, s, false))),
+      ...detourGroups.flatMap((g) => g.slides.map((s) => mk(g, s, true))),
+    ];
+  }, [q, grouped, detourGroups, lanes]);
+  useEffect(() => { setGridOff(false); }, [q]);
+  const gridVisible = open && !!q && !gridOff && gridRows.length > 0;
+  // While the grid hides the slide, SlidePanel sends every key but Esc here (it focuses the field),
+  // so no slide key acts on the slide behind the grid.
+  useEffect(() => {
+    if (!gridKeyRef) return;
+    gridKeyRef.current = gridVisible ? () => searchRef.current?.focus() : null;
+    return () => { gridKeyRef.current = null; };
+  }, [gridVisible]);
+  // The grid can unmount under the mouse (Esc clears the query): then no mouseleave fires, so close as a leave does.
+  const hoverGridRef = useRef(false);
+  useEffect(() => { if (!gridVisible && hoverGridRef.current) { hoverGridRef.current = false; scheduleClose(); } }, [gridVisible]);
+  const gridPickRef = useRef(null);
+  gridPickRef.current = (i) => { const f = flat[i]; if (f) handleJump(f.g.id, f.s.slideIdx, f.detour); };
+  const gridPick = useCallback((i) => gridPickRef.current(i), []);
+  const gridPayload = useMemo(() => ({ rows: gridRows, sel: nav.sel, q, pick: gridPick }), [gridRows, nav.sel, q, gridPick]);
 
   const renderRow = (group, s, detour) => {
     const { title, slideIdx, visible, snippet, hiddenBlock } = s;
@@ -10156,10 +10228,16 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
     <>
       {!open && <div onMouseEnter={() => { setPinned(false); setOpen(true); }} style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: 12, zIndex: 50, cursor: "default" }} />}
 
+      {gridVisible && <div data-testid="present-search-grid-host" onMouseEnter={() => { hoverGridRef.current = true; clearClose(); }} onMouseLeave={() => { hoverGridRef.current = false; scheduleClose(); }}
+        style={{ position: "absolute", left: 280, right: 0, top: 0, bottom: 0, zIndex: 44, display: "flex" }}>
+        <SearchGridView grid={gridPayload} lanes={lanes} branding={branding} testid="present-search-grid" />
+      </div>}
+
       <div
         ref={panelRef}
         onMouseEnter={clearClose}
         onMouseLeave={scheduleClose}
+        onMouseDown={(e) => { if (q && e.target !== searchRef.current) e.preventDefault(); }} // keep focus in the field while a query shows results
         style={{
           position: "absolute", left: 0, top: 0, bottom: 0, width: 280, zIndex: 45,
           background: T.isDark ? "rgba(10, 15, 28, 0.92)" : "rgba(255,255,255,0.96)", backdropFilter: "blur(20px)",
@@ -10200,6 +10278,8 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
         </div>
         {q && <div data-testid="search-count" style={{ display: "flex", justifyContent: "space-between", padding: "0 14px 6px", fontFamily: FONT.mono, fontSize: 13, color: T.textDim }}>
           <span data-testid="search-count-pos">{flat.length ? nav.sel + 1 : 0} / {flat.length}</span>
+          {gridRows.length > 0 && <button data-testid="present-search-grid-toggle" aria-label={gridOff ? "Show result grid" : "Show canvas"} onMouseDown={(e) => e.preventDefault()} onClick={() => { setGridOff((v) => !v); searchRef.current?.focus(); }}
+            style={{ background: "none", border: `1px solid ${T.border}`, borderRadius: 4, color: T.accent, cursor: "pointer", fontFamily: FONT.mono, fontSize: 13, padding: "0 8px" }}>{gridOff ? "Grid" : "Canvas"}</button>}
           <span data-testid="search-count-total">{flat.length} {flat.length === 1 ? "slide" : "slides"}</span>
         </div>}
 
@@ -10272,7 +10352,7 @@ function GalleryThumb({ slide, slideIdx, total, branding, story }) {
     : "linear-gradient(90deg, rgba(0,0,0,0.03) 25%, rgba(0,0,0,0.07) 50%, rgba(0,0,0,0.03) 75%)";
   return (
     <div style={{ width: "100%", aspectRatio: "16/9", position: "relative", overflow: "hidden" }}>
-      <VirtualSlide slide={slide} index={slideIdx} total={total} branding={branding} editable={false} mode="fit-width" bordered story={story} storyAnimate={false} />
+      <ThumbNoZoomContext.Provider value={true}><VirtualSlide slide={slide} index={slideIdx} total={total} branding={branding} editable={false} mode="fit-width" bordered story={story} storyAnimate={false} /></ThumbNoZoomContext.Provider>
       {!loaded && (
         <div style={{ position: "absolute", inset: 0, zIndex: 2, background: cssColor(slide?.bg) || T.slideBg, display: "flex", alignItems: "center", justifyContent: "center", borderRadius: 6, transition: "opacity 0.3s ease" }}>
           <div style={{ width: "60%", height: 6, borderRadius: 3, backgroundImage: shimmerBg, backgroundSize: "200% 100%", animation: "velaGalleryShimmer 1.4s ease-in-out infinite" }} />
@@ -11321,7 +11401,11 @@ function AiEditBox({ testid, boxRef, prompt, image, running, onPrompt, onImage, 
   );
 }
 
-function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, branding, guidelines, isMobile, fontScale, actionsRef, onRibbonUpdate }) {
+function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, branding, guidelines, isMobile, fontScale, actionsRef, onRibbonUpdate, canvasHidden }) {
+  // The editor search result grid hides this panel (it stays mounted). A hidden canvas must not take slide keys.
+  const canvasHiddenRef = useRef(false);
+  const presentGridKeyRef = useRef(null); // set by PresenterTOC while its result grid hides the slide
+  canvasHiddenRef.current = !!canvasHidden;
   const deckEpochRef = useRef(state._deckEpoch);
   deckEpochRef.current = state._deckEpoch;
   const slides = concept.slides || [];
@@ -12298,6 +12382,8 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
   }, [enqueueImage, finishImageBatch, showNavToast]);
   useEffect(() => {
     const handler = (e) => {
+      if (presentGridKeyRef.current && e.key !== "Escape") { presentGridKeyRef.current(); return; }
+      if (canvasHiddenRef.current && e.key !== "f" && e.key !== "F5") return; // Present keys stay, as the Present button does
       if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.isContentEditable) return;
       // An open zoom owns Esc and the step keys, also when focus is not on its
       // overlay (for example after Tab). Esc closes only the zoom. A step key goes
@@ -12644,6 +12730,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
       if (["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName)) return;
       // A modal over the slide (session dialog, any ModalBackdrop) owns the wheel.
       if (sessionDialogOpenRef.current || e.target.closest?.("[data-vela-modal]")) return;
+      if (presentGridKeyRef.current) return; // the Present result grid scrolls; the slide behind it stays
       if (!fullscreen && e.target.closest?.("[data-scroll-container]")) return;
       // Present: a scroll area of an overlay (Presenter View column, notes)
       // scrolls when it can; elsewhere the wheel changes slides.
@@ -13044,7 +13131,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
   // visible view, so Improve can run in the background across navigation.
   const measureHarness = measureSlide ? (
     <div aria-hidden style={{ position: "fixed", left: -99999, top: 0, width: VIRTUAL_W, pointerEvents: "none", opacity: 0, zIndex: -1 }}>
-      <VirtualSlide slide={measureSlide} index={0} total={1} innerRef={measureRef} branding={branding} />
+      <ThumbNoZoomContext.Provider value={true}><VirtualSlide slide={measureSlide} index={0} total={1} innerRef={measureRef} branding={branding} /></ThumbNoZoomContext.Provider>
     </div>
   ) : null;
 
@@ -13112,7 +13199,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
             {p && <><span style={{ color: "#94a3b8" }}>{" · "}</span><span data-testid="present-clock-left" style={{ color: SESSION_PACE_COLORS[tk] }}>{rest}</span></>}
           </div>;
         })()}
-        {!isMobile && <PresenterTOC slides={presSlides} slideIndex={slideIndex} onJump={(i) => dispatch({ type: "SET_SLIDE_INDEX", index: i })} lanes={lanes} currentConceptId={concept.id} dispatch={dispatch} onDetour={onDetour} />}
+        {!isMobile && <PresenterTOC slides={presSlides} slideIndex={slideIndex} onJump={(i) => dispatch({ type: "SET_SLIDE_INDEX", index: i })} lanes={lanes} currentConceptId={concept.id} dispatch={dispatch} branding={branding} gridKeyRef={presentGridKeyRef} onDetour={onDetour} />}
                 {fontScale !== 1 && <div style={{ position: "absolute", top: 12, right: 16, fontFamily: FONT.mono, fontSize: 13, fontWeight: 700, color: T.accent, background: T.bgPanel + "e0", padding: "3px 10px", borderRadius: 4, border: `1px solid ${T.accent}40`, zIndex: 20, letterSpacing: "0.05em", pointerEvents: "none" }}>FONT {Math.round(fontScale * 100)}%</div>}
         {improving && <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, padding: "10px 20px", background: "rgba(0,0,0,0.82)", backdropFilter: "blur(6px)", display: "flex", alignItems: "center", gap: 12, zIndex: 20 }}>
           <div style={{ fontSize: 18, animation: "spin 1.5s linear infinite", display: "inline-block" }}>✨</div>
@@ -13127,7 +13214,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
         {/* Present toolbar: one group, kept faint so it does not distract the
             audience. Pointing at any button shows the whole group. The group
             itself takes no clicks, so the slide under it stays clickable. */}
-        <div className={isMobile ? undefined : "vela-fs-toolbar"} style={{ position: "absolute", top: 0, right: 0, width: "100%", height: 0 }}>
+        <div className={isMobile ? undefined : "vela-fs-toolbar"} style={{ position: "absolute", top: 0, right: 0, width: "100%", height: 0, zIndex: 46 }}>
         {!isMobile && <div className="slide-nav-btn" onClick={() => dispatch({ type: "SET_FULLSCREEN", value: false })} style={{ position: "absolute", top: 16, right: 16, padding: 8 }}><Minimize2 size={18} color="#fff" /></div>}
         {!isMobile && <div data-testid="student-toggle" className="slide-nav-btn" onClick={() => dispatch({ type: "SET_VERA_MODE", mode: isStudent ? "editor" : "student" })} title={isStudent ? "Exit student mode" : "Student mode — Vera teaches"} style={{ position: "absolute", top: 16, right: 52, padding: 8, background: isStudent ? T.accent + "30" : undefined, borderRadius: 6 }}><span style={{ fontSize: 16, color: "#fff" }}>🎓</span></div>}
         {/* Gallery is reached through the view switch (fs-view-switch), so it has no separate icon here. */}
@@ -13330,7 +13417,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
                       style={{ flex: "0 0 auto", width: isMobile ? 80 : 110, cursor: "pointer", borderRadius: 8, overflow: "hidden", border: `2px solid ${isOrig ? T.accent : "transparent"}`, background: T.bgPanel, transition: "border-color 0.2s, transform 0.2s", transform: isOrig ? "scale(1.05)" : "scale(1)" }}>
                       <div style={{ aspectRatio: "16/9", overflow: "hidden", position: "relative" }}>
                         <div style={{ transform: `scale(${(isMobile ? 80 : 110) / VIRTUAL_W})`, transformOrigin: "top left", width: VIRTUAL_W, height: VIRTUAL_H, pointerEvents: "none" }}>
-                          <SlideContent slide={origSlide} index={slideIndex} total={slides.length} branding={branding} />
+                          <ThumbNoZoomContext.Provider value={true}><SlideContent slide={origSlide} index={slideIndex} total={slides.length} branding={branding} /></ThumbNoZoomContext.Provider>
                         </div>
                       </div>
                       <div style={{ padding: "2px 4px", textAlign: "center" }}>
@@ -13352,7 +13439,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
                         <>
                           <div style={{ aspectRatio: "16/9", overflow: "hidden", position: "relative" }}>
                             <div style={{ transform: `scale(${(isMobile ? 80 : 110) / VIRTUAL_W})`, transformOrigin: "top left", width: VIRTUAL_W, height: VIRTUAL_H, pointerEvents: "none" }}>
-                              <SlideContent slide={alt.slide} index={slideIndex} total={slides.length} branding={branding} />
+                              <ThumbNoZoomContext.Provider value={true}><SlideContent slide={alt.slide} index={slideIndex} total={slides.length} branding={branding} /></ThumbNoZoomContext.Provider>
                             </div>
                           </div>
                           <div style={{ padding: "2px 4px", textAlign: "center" }}>
@@ -14290,10 +14377,15 @@ function ConceptRow({ item, selected, laneId, dispatch, maxTime, globalMaxSlideD
 // rendered only as React text (HighlightText); no deck value reaches a style,
 // URL or attribute. Not rendered in Present: the list panel stays mounted under
 // the Present overlay, and the Present field is found by its placeholder.
-function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, focusReq, focusTick, onCollapse, onOpenResult, children }) {
+function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, focusReq, focusTick, onCollapse, onOpenResult, onGrid, children }) {
   const [query, setQuery] = useState("");
   const q = query.toLowerCase().trim();
   const rows = useMemo(() => searchDeck(lanes, q, { notes: true, sections: true }), [lanes, q]);
+  // Result grid (desktop): App shows it in place of the canvas. A new query shows
+  // it again; opening a result (or the Canvas button) shows the canvas.
+  const [gridOff, setGridOff] = useState(false);
+  useEffect(() => { setGridOff(false); }, [q]);
+  useEffect(() => { if (fullscreen) setGridOff(true); }, [fullscreen]); // after Present, return to the canvas slide
   const boxRef = useRef(null);
   const inputRef = useRef(null);
   const treeRef = useRef(null);
@@ -14304,12 +14396,19 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
     const r = rows[i];
     if (!r) return;
     opened.current = true;
+    setGridOff(true);
     onOpenResult(r);
   };
   const nav = useSearchNav(rows.length, q, {
     onOpen: open,
     onEscape: () => { if (query) setQuery(""); else inputRef.current?.blur(); },
   });
+  const gridOn = !!onGrid && !!q && !fullscreen && !isMobile && !gridOff && rows.length > 0;
+  const pickRef = useRef(null);
+  pickRef.current = (i) => { nav.setSel(i); open(i); inputRef.current?.focus(); };
+  const pick = useCallback((i) => pickRef.current(i), []);
+  useEffect(() => { if (onGrid) onGrid(gridOn ? { rows, sel: nav.sel, q, pick } : null); }, [gridOn, rows, nav.sel, q]);
+  useEffect(() => () => { if (onGrid) onGrid(null); }, []);
   // App asks for focus (Ctrl+E or "/"): on mount after the list opens, or on a tick.
   useEffect(() => {
     if (!focusReq?.current || !inputRef.current) return;
@@ -14396,6 +14495,8 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
         </div>
         {q && <div data-testid="editor-search-count" style={{ display: "flex", justifyContent: "space-between", padding: "6px 4px 0", fontFamily: FONT.mono, fontSize: 13, color: T.textDim }}>
           <span data-testid="editor-search-count-pos">{rows.length ? nav.sel + 1 : 0} / {rows.length}</span>
+          {!!onGrid && !isMobile && rows.length > 0 && <button data-testid="editor-search-grid-toggle" aria-label={gridOff ? "Show result grid" : "Show canvas"} onMouseDown={(e) => e.preventDefault()} onClick={() => { setGridOff((v) => !v); inputRef.current?.focus(); }}
+            style={{ background: "none", border: `1px solid ${T.border}`, borderRadius: 4, color: T.accent, cursor: "pointer", fontFamily: FONT.mono, fontSize: 13, padding: "0 8px" }}>{gridOff ? "Grid" : "Canvas"}</button>}
           <span data-testid="editor-search-count-total">{rows.length} {rows.length === 1 ? "slide" : "slides"}</span>
         </div>}
       </div>}
@@ -14422,6 +14523,69 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
     </>
   );
 }
+
+// ━━━ Editor search result grid ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// Slide previews of the matched slides, shown by App in place of the canvas
+// while a query is active (desktop). Present search (PresenterTOC) reuses it. Reuses GalleryThumb (real slide render, not
+// editable). Deck text is rendered only as React text (HighlightText); no deck
+// value reaches a style, URL or attribute. Capped: thumbnails are costly.
+const SEARCH_GRID_PAGE = 12;
+function SearchGridView({ grid, lanes, branding, testid = "editor-search-grid" }) {
+  const { rows, sel, q, pick } = grid;
+  const [pages, setPages] = useState(1);
+  useEffect(() => { setPages(1); }, [q]);
+  const slidesOf = useMemo(() => {
+    const m = new Map();
+    for (const l of (Array.isArray(lanes) ? lanes : [])) for (const it of (Array.isArray(l?.items) ? l.items : [])) m.set(it.id, Array.isArray(it?.slides) ? it.slides : []);
+    return m;
+  }, [lanes]);
+  // Cards stay once shown: arrowing back up does not drop them (the list would shrink and jump).
+  const reach = useRef({ q, max: 0 });
+  if (reach.current.q !== q) reach.current = { q, max: 0 };
+  reach.current.max = Math.max(reach.current.max, sel);
+  const shown = rows.slice(0, Math.max(pages * SEARCH_GRID_PAGE, reach.current.max + 1));
+  const selRef = useRef(null);
+  useEffect(() => { selRef.current?.scrollIntoView?.({ block: "nearest" }); }, [sel, q]);
+  return (
+    <div data-testid={testid} role="listbox" aria-label="Search result slides" onMouseDown={(e) => e.preventDefault()}
+      style={{ flex: 1, minWidth: 0, overflowY: "auto", padding: 20, background: T.bg, display: "flex", flexDirection: "column", gap: 14 }}>
+      <div style={{ fontFamily: FONT.mono, fontSize: 14, color: T.textDim }}>
+        {rows.length} {rows.length === 1 ? "slide" : "slides"} · ↑ ↓ move · Enter opens · Esc clears
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(340px, 1fr))", gap: 20 }}>
+        {shown.map((r, i) => {
+          const slides = slidesOf.get(r.sectionId) || [];
+          const slide = slides[r.slideIdx];
+          if (!slide) return null;
+          return <SearchGridCard key={r.key} r={r} i={i} slide={slide} total={slides.length} selected={i === sel} selRef={selRef} q={q} branding={branding} pick={pick} testid={testid.replace("-grid", "-card")} />;
+        })}
+      </div>
+      {shown.length < rows.length && <button data-testid={testid + "-more"} onClick={() => setPages((n) => n + 1)}
+        style={{ alignSelf: "center", background: "none", border: `1px solid ${T.border}`, borderRadius: 6, color: T.accent, cursor: "pointer", fontFamily: FONT.body, fontSize: 14, padding: "6px 16px" }}>Show {Math.min(SEARCH_GRID_PAGE, rows.length - shown.length)} more of {rows.length - shown.length}</button>}
+    </div>
+  );
+}
+// One card. Memoized: an arrow key changes only the two cards whose `selected` changes,
+// so the other thumbnails do not render again.
+const SearchGridCard = React.memo(function SearchGridCard({ r, i, slide, total, selected, selRef, q, branding, pick, testid }) {
+  return (
+            <div ref={selected ? selRef : null} data-testid={testid} role="option" aria-selected={selected} onClick={() => pick(i)}
+              style={{ borderRadius: 8, overflow: "hidden", cursor: "pointer", background: T.bgCard, border: `1px solid ${T.border}`, outline: selected ? `3px solid ${T.accent}` : "none", outlineOffset: 2 }}>
+              <div style={{ opacity: r.hiddenSlide ? 0.45 : 1 }}><GalleryThumb slide={slide} slideIdx={r.slideIdx} total={total} branding={branding} /></div>
+              <div style={{ padding: "8px 10px", display: "flex", flexDirection: "column", gap: 2 }}>
+                <div style={{ fontFamily: FONT.display, fontSize: 16, color: T.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {r.hiddenSlide ? "Hidden · " : r.detour ? "Collapsed · " : ""}<HighlightText text={r.title} q={q} />
+                </div>
+                <div style={{ fontFamily: FONT.mono, fontSize: 14, color: T.accent, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  <HighlightText text={r.sectionTitle} q={q} /> · {r.slideIdx + 1}
+                </div>
+                {r.snippet && r.kind !== "section" && <div style={{ fontFamily: FONT.body, fontSize: 14, color: T.textDim, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {r.kind === "notes" ? "Notes · " : ""}<HighlightText text={r.snippet} q={q} />
+                </div>}
+              </div>
+            </div>
+  );
+});
 
 // ━━━ Module List (flat — no lane headers) ━━━━━━━━━━━━━━━━━━━━━━━━━
 function ModuleList({ lanes, selectedId, slideIndex, selectedSlideIndices, collapsedSections, dispatch, maxModuleTime, guidelines, reviewMode, deckEpoch }) {
@@ -18703,11 +18867,14 @@ uiSuite("Present Esc closes image zoom only", [
     document.activeElement?.blur(); await _wait(100);
     _key("f");
     await _waitFor(() => !_$("header"), 2000);
-    const zoomable = () => _$$("div").find((d) => d.style.cursor === "zoom-in" && d.getBoundingClientRect().width > 0);
+    const zoomable = () => _$$("[data-vela-zoomable]").find((d) => d.getBoundingClientRect().width > 0 && !d.closest("[data-vela-zoom]"));
+    const openZoom = (z) => _click(z.querySelector("[data-zoom-badge]"));
     for (let i = 0; i < 30 && !zoomable(); i++) { _key("ArrowRight"); await _wait(250); }
     const src = zoomable();
     if (!src) throw new Error("no zoomable block found in the demo deck");
-    _click(src);
+    _click(src); await _wait(250);
+    if (_$("[data-vela-zoom]")) throw new Error("a plain click on the block opened the zoom");
+    openZoom(src);
     const zoomed = () => document.body.textContent.includes("ESC or click to close");
     await _waitFor(zoomed, 2000);
     // The overlay must fill the window, not the scaled slide canvas.
@@ -18724,14 +18891,14 @@ uiSuite("Present Esc closes image zoom only", [
     if (_slidePos() !== before) throw new Error("ArrowRight in zoom changed the slide");
     if (isLast && zoomed()) throw new Error("ArrowRight in zoom on the last zoomable block did not close the zoom");
     if (!isLast && !zoomed()) throw new Error("ArrowRight in zoom did not step to the next zoomable block");
-    if (!zoomed()) { _click(src); await _waitFor(zoomed, 2000); }
+    if (!zoomed()) { openZoom(src); await _waitFor(zoomed, 2000); }
     _key("Escape");
     await _waitFor(() => !zoomed(), 2000);
     await _wait(200);
     if (_$("header")) throw new Error("Esc on the zoom overlay also exited Present mode");
     // Browser-fullscreen path: the browser eats Esc and only fires fullscreenchange.
     const fsExit = () => document.dispatchEvent(new Event("fullscreenchange"));
-    _click(zoomable());
+    openZoom(zoomable());
     await _waitFor(zoomed, 2000);
     fsExit();
     await _waitFor(() => !zoomed(), 2000).catch(() => { throw new Error("browser fullscreen exit did not close the zoom"); });
@@ -21880,7 +22047,7 @@ uiSuite("hunt1-fix-editor", [
       await _mrdFrame();
       for (const mode of ["editor", "present"]) {
         if (mode === "present") { document.activeElement?.blur?.(); _key("f"); await _waitFor(() => !_$("header"), 2000); }
-        const open = async () => { _click(await _waitFor(() => _hfeZoomables()[0], 2000)); await _waitFor(_hfeZoomed, 2000); document.activeElement?.blur?.(); await _mrdFrame(); };
+        const open = async () => { _click((await _waitFor(() => _hfeZoomables()[0], 2000)).querySelector("[data-zoom-badge]")); await _waitFor(_hfeZoomed, 2000); document.activeElement?.blur?.(); await _mrdFrame(); };
         await open();
         const pos = _slidePos();
         _key("ArrowRight"); await _wait(250);
@@ -22312,8 +22479,8 @@ uiSuite("wp5-story-off-unchanged", [
       await _wp5Step("ArrowRight", () => _wp5Key() !== here, "next slide");
       if (_wp5Layer()) throw new Error("story layer on a story-off slide");
       await _wp5Step("ArrowLeft", () => _wp5Key() === here, "back to the slide");
-      _click(_$$("[data-testid='image-grid-cell'] img")[0]);
-      await _waitFor(() => _$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("tile click did not open the gallery zoom"); });
+      _click(_$$("[data-testid='image-grid-cell']")[0].querySelector("[data-zoom-badge]"));
+      await _waitFor(() => _$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("the zoom badge on a tile did not open the gallery zoom"); });
       if (_$("[data-story-rail]") || _wp5Layer()) throw new Error("story rail shows on a story-off slide");
       _click(_$("[data-vela-zoom]"));
       await _waitFor(() => !_$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("gallery zoom did not close"); });
@@ -23369,6 +23536,53 @@ uiSuite("present-search-nav", [
       if (_$("header")) throw new Error("Enter left Present");
     } finally { await _exitFullscreen(); if (p) await _mrdUndoTo(p.past); }
   }},
+  { name: "PSN1G: Present search shows the same preview grid; arrows select a card; Enter opens it", fn: async () => {
+    let p = null;
+    try {
+      p = await _psnPrepare();
+      await _pdEnterPresent();
+      await _psnOpen("zqxnav");
+      const cards = () => _$$("[data-testid='present-search-card']");
+      await _waitFor(() => _$("[data-testid='present-search-grid']") && cards().length === 2, 1500).catch(() => { throw new Error("expected 2 grid cards, got " + cards().length); });
+      if (cards()[0].getAttribute("aria-selected") !== "true") throw new Error("the first card is not selected");
+      if (!cards()[0].querySelector("[data-testid='search-hit']")) throw new Error("no highlighted hit on a card");
+      _key("ArrowDown"); await _wait(80);
+      if (cards()[1].getAttribute("aria-selected") !== "true") throw new Error("ArrowDown did not select the second card");
+      _click(_$("[data-testid='present-search-grid-toggle']"));
+      await _waitFor(() => !_$("[data-testid='present-search-grid']"), 1500).catch(() => { throw new Error("Canvas button did not hide the grid"); });
+      _click(_$("[data-testid='present-search-grid-toggle']"));
+      await _waitFor(() => _$("[data-testid='present-search-grid']") && cards()[1].getAttribute("aria-selected") === "true", 1500).catch(() => { throw new Error("Grid button did not bring the grid back"); });
+      _psnInput().focus();
+      _key("Enter");
+      await _waitFor(() => !_$("[data-testid='present-search-grid']"), 1500).catch(() => { throw new Error("grid still shown after Enter"); });
+      await _waitFor(() => { const s = _pdSel(); return s && s.itemId === p.s0.itemId && s.slideIdx === p.s0.slideIdx + 1; }, 1500)
+        .catch(() => { throw new Error("Enter did not open the selected card"); });
+    } finally { await _exitFullscreen(); if (p) await _mrdUndoTo(p.past); }
+  }},
+  { name: "PSN1K: slide keys do not act on the slide behind the Present grid", fn: async () => {
+    let p = null;
+    try {
+      p = await _psnPrepare();
+      await _pdEnterPresent();
+      await _psnOpen("zqxnav");
+      await _waitFor(() => _$("[data-testid='present-search-grid']"), 1500).catch(() => { throw new Error("no Present grid"); });
+      const s0 = _pdSel(), past0 = _hooks().getHistoryCounts().past;
+      _psnInput().blur();
+      _esPress("ArrowRight"); _esPress("Delete");
+      await _wait(250);
+      if (!_pdSame(_pdSel(), s0)) throw new Error("a slide key moved the hidden slide");
+      if (_hooks().getHistoryCounts().past !== past0) throw new Error("a slide key made an undo step");
+      if (document.activeElement !== _psnInput()) throw new Error("focus did not return to the search field");
+      const g = _$("[data-testid='present-search-grid']");
+      for (let i = 0; i < 3; i++) g.dispatchEvent(new WheelEvent("wheel", { deltaY: 400, bubbles: true, cancelable: true }));
+      await _wait(300);
+      if (!_pdSame(_pdSel(), s0)) throw new Error("the wheel moved the hidden slide");
+      const tb = _$(".vela-fs-toolbar button");
+      if (!tb) throw new Error("no Present toolbar button");
+      const r = tb.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      if (!hit || !tb.closest(".vela-fs-toolbar").contains(hit)) throw new Error("the grid covers the Present toolbar");
+    } finally { await _exitFullscreen(); if (p) await _mrdUndoTo(p.past); }
+  }},
   { name: "PSN2: no matches; Enter does nothing; Esc clears, then closes; Present stays", fn: async () => {
     try {
       await _pdEnterPresent();
@@ -23400,7 +23614,7 @@ uiSuite("present-search-nav", [
       _key("ArrowDown"); await _wait(60);
       if (_psnSelIdx() !== 1) throw new Error("ArrowDown did not reach the detour row");
       _key("Enter");
-      await _waitFor(() => _pdOnSlide("PDBACKUP"), 1500).catch(() => { throw new Error("Enter on the detour row did not show the hidden slide"); });
+      await _waitFor(() => !_$("[data-testid='present-search-grid']") && _pdOnSlide("PDBACKUP"), 1500).catch(() => { throw new Error("Enter on the detour row did not show the hidden slide"); });
       if (_slideCounterEl()) throw new Error("the detour slide shows a slide number");
     } finally { await _exitFullscreen(); if (past != null) await _mrdUndoTo(past); }
   }},
@@ -23743,6 +23957,233 @@ const _esfOpen = async (q, want) => {
   _key("Enter");
   await _waitFor(() => _pdSame(_pdSel(), want), 1500).catch(() => { throw new Error(`Enter did not open ${q}`); });
 };
+// v13.98 zoom overlay: takes the slide background, so a light slide's SVG text stays readable.
+uiSuite("zoom-overlay-bg", [
+  { name: "ZB1: the zoom overlay background follows a light slide; the badge opens it; Esc closes it", fn: async () => {
+    const past = _hooks().getHistoryCounts().past;
+    try {
+      await _exitFullscreen(); await _selectFirstModule();
+      _hooks().injectBlocks([{ type: "svg", markup: '<svg viewBox="0 0 100 40" xmlns="http://www.w3.org/2000/svg"><text x="5" y="25" fill="{{color}}">zqxzoom</text></svg>' }], { bg: "#f5f5f0", bgGradient: "" });
+      await _wait(300);
+      const z = await _waitFor(() => _$("[data-vela-zoomable]"), 2000).catch(() => { throw new Error("no zoomable block: " + document.querySelectorAll("[data-vela-zoomable]").length + " in DOM, svg text " + document.body.textContent.includes("zqxzoom")); });
+      _click(z.querySelector("[data-zoom-badge]"));
+      const ov = await _waitFor(() => _$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("the badge did not open the zoom"); });
+      const bg = getComputedStyle(ov).backgroundColor;
+      if (bg !== "rgb(245, 245, 240)") throw new Error("overlay background is " + bg + ", not the light slide color");
+      _key("Escape");
+      await _waitFor(() => !_$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("Esc did not close the zoom"); });
+    } finally { if (_$("[data-vela-zoom]")) { _key("Escape"); await _wait(200); } await _mrdUndoTo(past); await _selectFirstModule(); }
+  }},
+  { name: "ZB3: a dark gradient slide gets a dark opaque overlay with the slide gradient, and Esc returns focus to the badge", fn: async () => {
+    const past = _hooks().getHistoryCounts().past;
+    try {
+      await _exitFullscreen(); await _selectFirstModule();
+      _hooks().injectBlocks([{ type: "svg", markup: '<svg viewBox="0 0 100 40" xmlns="http://www.w3.org/2000/svg"><text x="5" y="25" fill="#f8fafc">zqxzoom</text></svg>' }], { bg: "", bgGradient: "linear-gradient(135deg, #0f172a, #1e293b)" });
+      await _wait(300);
+      const z = await _waitFor(() => _$("[data-vela-zoomable]"), 2000).catch(() => { throw new Error("no zoomable block"); });
+      const badge = z.querySelector("[data-zoom-badge]");
+      badge.focus();
+      badge.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      const ov = await _waitFor(() => _$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("the badge did not open the zoom"); });
+      const cs = getComputedStyle(ov);
+      if (!/^rgb\((\d+), (\d+), (\d+)\)$/.test(cs.backgroundColor)) throw new Error("overlay color is not opaque: " + cs.backgroundColor);
+      const m = cs.backgroundColor.match(/\d+/g).map(Number);
+      if (0.299 * m[0] + 0.587 * m[1] + 0.114 * m[2] > 128) throw new Error("a dark slide got a light overlay: " + cs.backgroundColor);
+      _key("Escape");
+      await _waitFor(() => !_$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("Esc did not close the zoom"); });
+      if (document.activeElement !== badge) throw new Error("focus did not return to the badge");
+    } finally { if (_$("[data-vela-zoom]")) { _key("Escape"); await _wait(200); } await _mrdUndoTo(past); await _selectFirstModule(); }
+  }},
+  { name: "ZB4: a slide with no color of its own gets the canvas color behind it; a mouse open leaves focus alone", fn: async () => {
+    const past = _hooks().getHistoryCounts().past;
+    try {
+      await _exitFullscreen(); await _selectFirstModule();
+      _hooks().injectBlocks([{ type: "svg", markup: '<svg viewBox="0 0 100 40" xmlns="http://www.w3.org/2000/svg"><text x="5" y="25" fill="{{color}}">zqxzoom</text></svg>' }], { bg: "", bgGradient: "" });
+      await _wait(300);
+      const z = await _waitFor(() => _$("[data-vela-zoomable]"), 2000).catch(() => { throw new Error("no zoomable block"); });
+      const root = z.closest("[data-vela-slide-content]");
+      let want = "";
+      for (let n = root && root.parentElement; n && !want; n = n.parentElement) { const c = getComputedStyle(n).backgroundColor; if (/^rgb\(\d+, \d+, \d+\)$/.test(c)) want = c; }
+      const badge = z.querySelector("[data-zoom-badge]");
+      document.activeElement?.blur?.();
+      _click(badge);
+      const ov = await _waitFor(() => _$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("the badge did not open the zoom"); });
+      const got = getComputedStyle(ov).backgroundColor;
+      if (want && got !== want) throw new Error("overlay " + got + ", canvas behind the slide " + want);
+      _key("Escape");
+      await _waitFor(() => !_$("[data-vela-zoom]"), 2000);
+      if (document.activeElement === badge) throw new Error("a mouse open put focus on the badge (Space would reopen the zoom)");
+    } finally { if (_$("[data-vela-zoom]")) { _key("Escape"); await _wait(200); } await _mrdUndoTo(past); await _selectFirstModule(); }
+  }},
+  { name: "ZB2: a see-through slide background never gives a see-through overlay; the hint color is fixed", fn: async () => {
+    const past = _hooks().getHistoryCounts().past;
+    try {
+      await _exitFullscreen(); await _selectFirstModule();
+      _hooks().injectBlocks([{ type: "svg", markup: '<svg viewBox="0 0 100 40" xmlns="http://www.w3.org/2000/svg"><text x="5" y="25" fill="{{color}}">zqxzoom</text></svg>' }], { bg: "rgba(255,255,255,0.01)", bgGradient: "" });
+      await _wait(300);
+      const z = await _waitFor(() => _$("[data-vela-zoomable]"), 2000).catch(() => { throw new Error("no zoomable block"); });
+      _click(z.querySelector("[data-zoom-badge]"));
+      const ov = await _waitFor(() => _$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("the badge did not open the zoom"); });
+      const bg = getComputedStyle(ov).backgroundColor;
+      if (!/^rgb\(\d+, \d+, \d+\)$/.test(bg)) throw new Error("overlay background is not opaque: " + bg);
+      const hint = Array.from(ov.querySelectorAll("div")).find((d) => d.textContent === "ESC or click to close");
+      if (!hint || !/^rgb\(\d+, \d+, \d+\)$/.test(getComputedStyle(hint).color)) throw new Error("the hint color is not an opaque fixed color");
+      _key("Escape");
+      await _waitFor(() => !_$("[data-vela-zoom]"), 2000);
+    } finally { if (_$("[data-vela-zoom]")) { _key("Escape"); await _wait(200); } await _mrdUndoTo(past); await _selectFirstModule(); }
+  }},
+  { name: "ZB5: a half-transparent dark slide tints the overlay darker than the canvas, still opaque", fn: async () => {
+    const past = _hooks().getHistoryCounts().past;
+    try {
+      await _exitFullscreen(); await _selectFirstModule();
+      _hooks().injectBlocks([{ type: "svg", markup: '<svg viewBox="0 0 100 40" xmlns="http://www.w3.org/2000/svg"><text x="5" y="25" fill="{{color}}">zqxzoom</text></svg>' }], { bg: "rgba(0,0,0,0.5)", bgGradient: "" });
+      await _wait(300);
+      const z = await _waitFor(() => _$("[data-vela-zoomable]"), 2000).catch(() => { throw new Error("no zoomable block"); });
+      const root = z.closest("[data-vela-slide-content]");
+      let canvas = null;
+      for (let n = root && root.parentElement; n && !canvas; n = n.parentElement) { const c = getComputedStyle(n).backgroundColor; if (/^rgb\(\d+, \d+, \d+\)$/.test(c)) canvas = c.match(/\d+/g).map(Number); }
+      _click(z.querySelector("[data-zoom-badge]"));
+      const ov = await _waitFor(() => _$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("the badge did not open the zoom"); });
+      const bg = getComputedStyle(ov).backgroundColor;
+      if (!/^rgb\(\d+, \d+, \d+\)$/.test(bg)) throw new Error("overlay background is not opaque: " + bg);
+      const m = bg.match(/\d+/g).map(Number);
+      if (!canvas) throw new Error("no opaque canvas color found");
+      for (let k = 0; k < 3; k++) if (m[k] > Math.round(canvas[k] * 0.5) + 1) throw new Error("overlay " + bg + " lost the slide tint (canvas " + canvas.join(",") + ")"); // the slide color may be painted on nested layers, so darker than one 50% layer is fine
+      _key("Escape");
+      await _waitFor(() => !_$("[data-vela-zoom]"), 2000);
+    } finally { if (_$("[data-vela-zoom]")) { _key("Escape"); await _wait(200); } await _mrdUndoTo(past); await _selectFirstModule(); }
+  }},
+  { name: "ZB7: an image on a see-through layer between the block and the slide never becomes the overlay image", fn: async () => {
+    const past = _hooks().getHistoryCounts().past;
+    let strayEl = null, strayPrev = "";
+    try {
+      await _exitFullscreen(); await _selectFirstModule();
+      _hooks().injectBlocks([{ type: "svg", markup: '<svg viewBox="0 0 100 40" xmlns="http://www.w3.org/2000/svg"><text x="5" y="25" fill="{{color}}">zqxzoom</text></svg>' }], { bg: "rgba(0,0,0,0.5)", bgGradient: "" });
+      await _wait(300);
+      const z = await _waitFor(() => _$("[data-vela-zoomable]"), 2000).catch(() => { throw new Error("no zoomable block"); });
+      strayEl = z.parentElement; strayPrev = strayEl.style.backgroundImage;
+      strayEl.style.backgroundImage = "linear-gradient(red, red)";
+      _click(z.querySelector("[data-zoom-badge]"));
+      const ov = await _waitFor(() => _$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("the badge did not open the zoom"); });
+      const cs = getComputedStyle(ov);
+      if (cs.backgroundImage !== "none") throw new Error("a stray inner image became the overlay image: " + cs.backgroundImage);
+      if (cs.backgroundColor === "rgb(6, 10, 20)") throw new Error("overlay fell back to the default dark base");
+      _key("Escape");
+      await _waitFor(() => !_$("[data-vela-zoom]"), 2000);
+    } finally { if (strayEl) strayEl.style.backgroundImage = strayPrev; if (_$("[data-vela-zoom]")) { _key("Escape"); await _wait(200); } await _mrdUndoTo(past); await _selectFirstModule(); }
+  }},
+  { name: "ZB6: after an arrow step between zooms, Esc returns focus to a badge (keyboard open)", fn: async () => {
+    const past = _hooks().getHistoryCounts().past;
+    try {
+      await _exitFullscreen(); await _selectFirstModule();
+      await _mrdInject([{ type: "image", src: _rfiSrc(320, 200, 0) }, { type: "image", src: _rfiSrc(200, 320, 1) }], { imageCols: undefined }, (v) => _tlLoaded(v) === 2 ? v : null);
+      await _mrdFrame();
+      await _wait(300);
+      const zs = await _waitFor(() => { const l = _$$("[data-vela-zoomable]").filter((z) => z.getBoundingClientRect().width > 0); return l.length >= 2 ? l : null; }, 2000).catch(() => { throw new Error("need two zoomable blocks"); });
+      const badge = zs[0].querySelector("[data-zoom-badge]");
+      badge.focus();
+      badge.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      const ov = await _waitFor(() => _$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("the badge did not open the zoom"); });
+      await _wait(100);
+      _key("ArrowRight");
+      await _wait(300);
+      if (!_$("[data-vela-zoom]")) throw new Error("the arrow key did not open the next zoom (zoomables " + zs.length + ", widths " + zs.map((z) => Math.round(z.getBoundingClientRect().width)).join("/") + ", active " + (document.activeElement && document.activeElement.tagName) + ")");
+      _key("Escape");
+      await _waitFor(() => !_$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("Esc did not close the zoom"); });
+      if (document.activeElement !== zs[1].querySelector("[data-zoom-badge]")) throw new Error("focus did not return to the badge of the block that was zoomed last");
+    } finally { if (_$("[data-vela-zoom]")) { _key("Escape"); await _wait(200); } await _mrdUndoTo(past); await _selectFirstModule(); }
+  }},
+]);
+
+// v13.98 editor search result grid: matched slides as previews in place of the canvas.
+const _esgGrid = () => _$("[data-testid='editor-search-grid']");
+const _esgCards = () => _$$("[data-testid='editor-search-card']");
+uiSuite("editor-search-grid", [
+  { name: "ESG1: a query shows a preview grid with one card per result, highlighted hits, readable text", fn: async () => {
+    try {
+      await _esStart();
+      await _esType("the");
+      await _waitFor(() => _esgGrid(), 1500).catch(() => { throw new Error("no result grid"); });
+      const rows = _esRows().length;
+      if (!rows) throw new Error("no results for the test query");
+      if (_esgCards().length !== Math.min(rows, SEARCH_GRID_PAGE)) throw new Error(`cards ${_esgCards().length} vs rows ${rows}`);
+      if (!_esgCards()[0].querySelector("[data-testid='search-hit']")) throw new Error("no highlighted hit on a card");
+      if (_esgGrid().querySelector("[data-zoom-badge]")) throw new Error("a zoom badge shows inside a result card");
+      if (parseFloat(getComputedStyle(_esgCards()[0].querySelector("div:last-child")).fontSize) < 13) throw new Error("card text under 13 px");
+    } finally { await _esEnd(); }
+  }},
+  { name: "ESG2: Enter opens the slide and shows the canvas; the Grid button brings the grid back; Esc clears", fn: async () => {
+    try {
+      await _esStart();
+      await _esType("the");
+      await _waitFor(() => _esgGrid(), 1500).catch(() => { throw new Error("no result grid"); });
+      _key("Enter");
+      await _waitFor(() => !_esgGrid(), 1500).catch(() => { throw new Error("grid still shown after Enter"); });
+      const t = _$("[data-testid='editor-search-grid-toggle']");
+      if (!t) throw new Error("no Grid button");
+      _click(t);
+      await _waitFor(() => _esgGrid(), 1500).catch(() => { throw new Error("Grid button did not show the grid"); });
+      _esPress("Escape");
+      await _waitFor(() => !_esgGrid(), 1500).catch(() => { throw new Error("grid still shown after Escape"); });
+    } finally { await _esEnd(); }
+  }},
+  { name: "ESG5: F starts Present while the grid shows; the canvas is shown after Present", fn: async () => {
+    try {
+      await _esStart();
+      await _esType("the");
+      await _waitFor(() => _esgGrid(), 1500).catch(() => { throw new Error("no result grid"); });
+      document.activeElement?.blur?.();
+      _esPress("f");
+      await _waitFor(() => !_$("header"), 2000).catch(() => { throw new Error("F did not start Present"); });
+      await _exitFullscreen();
+      await _waitFor(() => _$("header"), 2000).catch(() => { throw new Error("Present did not end"); });
+      if (_esgGrid()) throw new Error("grid shown after Present instead of the presented slide");
+    } finally { await _exitFullscreen(); await _esEnd(); }
+  }},
+  { name: "ESG4: a card click opens that slide and shows the canvas; the Gallery view hides the grid", fn: async () => {
+    try {
+      await _esStart();
+      await _esType("the");
+      await _waitFor(() => _esgGrid(), 1500).catch(() => { throw new Error("no result grid"); });
+      _click(_$("[data-testid='view-switch-gallery']"));
+      await _waitFor(() => !_esgGrid() && _$("[data-testid='gallery-close']"), 1500).catch(() => { throw new Error("grid still covers the gallery view"); });
+      _click(_$("[data-testid='gallery-close']"));
+      await _waitFor(() => _esgGrid(), 1500).catch(() => { throw new Error("grid did not return after the gallery"); });
+      _click(_esgCards()[1]);
+      await _waitFor(() => !_esgGrid(), 1500).catch(() => { throw new Error("grid still shown after a card click"); });
+    } finally { await _esEnd(); }
+  }},
+  { name: "ESG6: arrowing past the first page adds a card; arrowing back up keeps it", fn: async () => {
+    try {
+      await _esStart();
+      await _esType("e");
+      await _waitFor(() => _esgGrid(), 1500).catch(() => { throw new Error("no result grid"); });
+      const total = _esRows().length;
+      if (total <= SEARCH_GRID_PAGE) return; // the demo deck gives fewer results: nothing to page
+      for (let i = 0; i < SEARCH_GRID_PAGE; i++) { _key("ArrowDown"); await _wait(40); }
+      const n = _esgCards().length;
+      if (n <= SEARCH_GRID_PAGE) throw new Error("no card added past the first page");
+      _key("ArrowUp"); await _wait(80);
+      if (_esgCards().length !== n) throw new Error("cards dropped after ArrowUp");
+    } finally { await _esEnd(); }
+  }},
+  { name: "ESG3: slide keys do not act on the hidden canvas while the grid shows", fn: async () => {
+    const mark = _esPast();
+    try {
+      await _esStart();
+      await _esType("the");
+      await _waitFor(() => _esgGrid(), 1500).catch(() => { throw new Error("no result grid"); });
+      const slide0 = JSON.stringify(_hooks().getCurrentSlideForTest()), n0 = _esRows().length, past0 = _esPast();
+      document.activeElement?.blur?.();
+      _esPress("Delete"); _esPress("ArrowRight");
+      await _wait(250);
+      if (!_esgGrid()) throw new Error("grid closed");
+      if (_esPast() !== past0) throw new Error("a slide key made an undo step on the hidden canvas");
+      if (JSON.stringify(_hooks().getCurrentSlideForTest()) !== slide0) throw new Error("a slide key moved or changed the hidden slide");
+      if (_esRows().length !== n0) throw new Error("result count changed");
+    } finally { await _esEnd(mark); }
+  }},
+]);
 uiSuite("editor-search-flash", [
   { name: "ESF1: Enter on a block match outlines that block; the outline goes within 2.5 s; no undo step, no deck change", fn: async () => {
     let p = null;
@@ -35077,6 +35518,7 @@ export default function App() {
   // Editor search focus request (Ctrl+E or "/"): EditorSearch reads the ref when
   // it mounts (list opened) or when the tick changes (list already open).
   const searchFocusReq = useRef(false);
+  const [searchGrid, setSearchGrid] = useState(null); // editor search result grid payload (EditorSearch -> App)
   const [searchFocusTick, setSearchFocusTick] = useState(0);
 
   // Auto-switch tabs on select/deselect
@@ -35508,6 +35950,7 @@ export default function App() {
   const maxModuleTime = React.useMemo(() => { let m = 0; for (const l of state.lanes) for (const i of l.items) { const t = i.slides.reduce((a, s) => a + (s.duration || 0), 0); if (t > m) m = t; } return m || 1; }, [state.lanes]);
 
   // ━━━ Mobile helpers ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  const gridOn = !!searchGrid && !isMobile && !state.fullscreen && slideActionsRef.current?.viewMode !== "gallery"; // editor search result grid replaces the canvas (not over the gallery view)
   const showList = isMobile ? mobileTab === "list" : !(tocCollapsed && selectedConcept);
   const showSlides = !isMobile || mobileTab === "slides";
   const showChat = !isMobile ? state.chatOpen : mobileTab === "chat";
@@ -35737,7 +36180,7 @@ export default function App() {
               </div>
             </div>
           )}
-          {total > 0 && <EditorSearch lanes={state.lanes} selectedId={state.selectedId} slideIndex={state.slideIndex} fullscreen={state.fullscreen} isMobile={isMobile} focusReq={searchFocusReq} focusTick={searchFocusTick} onCollapse={() => setTocCollapsed(true)} onOpenResult={openSearchResult}>
+          {total > 0 && <EditorSearch lanes={state.lanes} selectedId={state.selectedId} slideIndex={state.slideIndex} fullscreen={state.fullscreen} isMobile={isMobile} focusReq={searchFocusReq} focusTick={searchFocusTick} onCollapse={() => setTocCollapsed(true)} onOpenResult={openSearchResult} onGrid={setSearchGrid}>
             <ModuleList lanes={state.lanes} selectedId={state.selectedId} slideIndex={state.slideIndex} selectedSlideIndices={state.selectedSlideIndices} collapsedSections={state.collapsedSections} dispatch={dispatch} maxModuleTime={maxModuleTime} guidelines={state.guidelines} reviewMode={state.reviewMode} deckEpoch={state._deckEpoch} />
           </EditorSearch>}
         </div>}
@@ -35774,7 +36217,8 @@ export default function App() {
         />}
 
         {/* Slides panel */}
-        {showSlides && selectedConcept && <SlidePanel state={state} concept={selectedConcept} slideIndex={state.slideIndex} fullscreen={state.fullscreen} dispatch={dispatch} lanes={state.lanes} branding={state.branding} guidelines={state.guidelines} isMobile={isMobile} fontScale={state.fontScale} actionsRef={slideActionsRef} onRibbonUpdate={forceRibbon} />}
+        {gridOn && <SearchGridView grid={searchGrid} lanes={state.lanes} branding={state.branding} />}
+        {showSlides && selectedConcept && <div style={{ display: gridOn ? "none" : "contents" }}><SlidePanel state={state} concept={selectedConcept} slideIndex={state.slideIndex} fullscreen={state.fullscreen} dispatch={dispatch} lanes={state.lanes} branding={state.branding} guidelines={state.guidelines} isMobile={isMobile} fontScale={state.fontScale} actionsRef={slideActionsRef} onRibbonUpdate={forceRibbon} canvasHidden={gridOn} /></div>}
         {showSlides && !selectedConcept && isMobile && (
           <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 8, padding: 20 }}>
             <span style={{ fontSize: 32, opacity: 0.15 }}>🎬</span>

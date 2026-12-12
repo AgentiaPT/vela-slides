@@ -187,7 +187,11 @@ function AiEditBox({ testid, boxRef, prompt, image, running, onPrompt, onImage, 
   );
 }
 
-function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, branding, guidelines, isMobile, fontScale, actionsRef, onRibbonUpdate }) {
+function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, branding, guidelines, isMobile, fontScale, actionsRef, onRibbonUpdate, canvasHidden }) {
+  // The editor search result grid hides this panel (it stays mounted). A hidden canvas must not take slide keys.
+  const canvasHiddenRef = useRef(false);
+  const presentGridKeyRef = useRef(null); // set by PresenterTOC while its result grid hides the slide
+  canvasHiddenRef.current = !!canvasHidden;
   const deckEpochRef = useRef(state._deckEpoch);
   deckEpochRef.current = state._deckEpoch;
   const slides = concept.slides || [];
@@ -1164,6 +1168,8 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
   }, [enqueueImage, finishImageBatch, showNavToast]);
   useEffect(() => {
     const handler = (e) => {
+      if (presentGridKeyRef.current && e.key !== "Escape") { presentGridKeyRef.current(); return; }
+      if (canvasHiddenRef.current && e.key !== "f" && e.key !== "F5") return; // Present keys stay, as the Present button does
       if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.isContentEditable) return;
       // An open zoom owns Esc and the step keys, also when focus is not on its
       // overlay (for example after Tab). Esc closes only the zoom. A step key goes
@@ -1510,6 +1516,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
       if (["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName)) return;
       // A modal over the slide (session dialog, any ModalBackdrop) owns the wheel.
       if (sessionDialogOpenRef.current || e.target.closest?.("[data-vela-modal]")) return;
+      if (presentGridKeyRef.current) return; // the Present result grid scrolls; the slide behind it stays
       if (!fullscreen && e.target.closest?.("[data-scroll-container]")) return;
       // Present: a scroll area of an overlay (Presenter View column, notes)
       // scrolls when it can; elsewhere the wheel changes slides.
@@ -1910,7 +1917,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
   // visible view, so Improve can run in the background across navigation.
   const measureHarness = measureSlide ? (
     <div aria-hidden style={{ position: "fixed", left: -99999, top: 0, width: VIRTUAL_W, pointerEvents: "none", opacity: 0, zIndex: -1 }}>
-      <VirtualSlide slide={measureSlide} index={0} total={1} innerRef={measureRef} branding={branding} />
+      <ThumbNoZoomContext.Provider value={true}><VirtualSlide slide={measureSlide} index={0} total={1} innerRef={measureRef} branding={branding} /></ThumbNoZoomContext.Provider>
     </div>
   ) : null;
 
@@ -1978,7 +1985,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
             {p && <><span style={{ color: "#94a3b8" }}>{" · "}</span><span data-testid="present-clock-left" style={{ color: SESSION_PACE_COLORS[tk] }}>{rest}</span></>}
           </div>;
         })()}
-        {!isMobile && <PresenterTOC slides={presSlides} slideIndex={slideIndex} onJump={(i) => dispatch({ type: "SET_SLIDE_INDEX", index: i })} lanes={lanes} currentConceptId={concept.id} dispatch={dispatch} onDetour={onDetour} />}
+        {!isMobile && <PresenterTOC slides={presSlides} slideIndex={slideIndex} onJump={(i) => dispatch({ type: "SET_SLIDE_INDEX", index: i })} lanes={lanes} currentConceptId={concept.id} dispatch={dispatch} branding={branding} gridKeyRef={presentGridKeyRef} onDetour={onDetour} />}
                 {fontScale !== 1 && <div style={{ position: "absolute", top: 12, right: 16, fontFamily: FONT.mono, fontSize: 13, fontWeight: 700, color: T.accent, background: T.bgPanel + "e0", padding: "3px 10px", borderRadius: 4, border: `1px solid ${T.accent}40`, zIndex: 20, letterSpacing: "0.05em", pointerEvents: "none" }}>FONT {Math.round(fontScale * 100)}%</div>}
         {improving && <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, padding: "10px 20px", background: "rgba(0,0,0,0.82)", backdropFilter: "blur(6px)", display: "flex", alignItems: "center", gap: 12, zIndex: 20 }}>
           <div style={{ fontSize: 18, animation: "spin 1.5s linear infinite", display: "inline-block" }}>✨</div>
@@ -1993,7 +2000,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
         {/* Present toolbar: one group, kept faint so it does not distract the
             audience. Pointing at any button shows the whole group. The group
             itself takes no clicks, so the slide under it stays clickable. */}
-        <div className={isMobile ? undefined : "vela-fs-toolbar"} style={{ position: "absolute", top: 0, right: 0, width: "100%", height: 0 }}>
+        <div className={isMobile ? undefined : "vela-fs-toolbar"} style={{ position: "absolute", top: 0, right: 0, width: "100%", height: 0, zIndex: 46 }}>
         {!isMobile && <div className="slide-nav-btn" onClick={() => dispatch({ type: "SET_FULLSCREEN", value: false })} style={{ position: "absolute", top: 16, right: 16, padding: 8 }}><Minimize2 size={18} color="#fff" /></div>}
         {!isMobile && <div data-testid="student-toggle" className="slide-nav-btn" onClick={() => dispatch({ type: "SET_VERA_MODE", mode: isStudent ? "editor" : "student" })} title={isStudent ? "Exit student mode" : "Student mode — Vera teaches"} style={{ position: "absolute", top: 16, right: 52, padding: 8, background: isStudent ? T.accent + "30" : undefined, borderRadius: 6 }}><span style={{ fontSize: 16, color: "#fff" }}>🎓</span></div>}
         {/* Gallery is reached through the view switch (fs-view-switch), so it has no separate icon here. */}
@@ -2196,7 +2203,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
                       style={{ flex: "0 0 auto", width: isMobile ? 80 : 110, cursor: "pointer", borderRadius: 8, overflow: "hidden", border: `2px solid ${isOrig ? T.accent : "transparent"}`, background: T.bgPanel, transition: "border-color 0.2s, transform 0.2s", transform: isOrig ? "scale(1.05)" : "scale(1)" }}>
                       <div style={{ aspectRatio: "16/9", overflow: "hidden", position: "relative" }}>
                         <div style={{ transform: `scale(${(isMobile ? 80 : 110) / VIRTUAL_W})`, transformOrigin: "top left", width: VIRTUAL_W, height: VIRTUAL_H, pointerEvents: "none" }}>
-                          <SlideContent slide={origSlide} index={slideIndex} total={slides.length} branding={branding} />
+                          <ThumbNoZoomContext.Provider value={true}><SlideContent slide={origSlide} index={slideIndex} total={slides.length} branding={branding} /></ThumbNoZoomContext.Provider>
                         </div>
                       </div>
                       <div style={{ padding: "2px 4px", textAlign: "center" }}>
@@ -2218,7 +2225,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
                         <>
                           <div style={{ aspectRatio: "16/9", overflow: "hidden", position: "relative" }}>
                             <div style={{ transform: `scale(${(isMobile ? 80 : 110) / VIRTUAL_W})`, transformOrigin: "top left", width: VIRTUAL_W, height: VIRTUAL_H, pointerEvents: "none" }}>
-                              <SlideContent slide={alt.slide} index={slideIndex} total={slides.length} branding={branding} />
+                              <ThumbNoZoomContext.Provider value={true}><SlideContent slide={alt.slide} index={slideIndex} total={slides.length} branding={branding} /></ThumbNoZoomContext.Provider>
                             </div>
                           </div>
                           <div style={{ padding: "2px 4px", textAlign: "center" }}>
