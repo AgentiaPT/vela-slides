@@ -25,7 +25,7 @@ validated, and how each screen reads and writes them.
 
 - Deck-supplied CSS, SVG, shader code, font files or font URLs.
 - Token references inside individual blocks (for example `block.accent: "$accent2"`).
-  See open question Q3.
+  Planned for v2 (phase 7, §10).
 - Generating a theme from a logo image (the "New theme from logo" card on the
   Theme screen). Planned later; it only writes the keys below.
 - Compact and Turbo formats. Like `branding` today, `theme` is a Full-format
@@ -557,6 +557,13 @@ bullets.
 4. **Present + motion**: ambient motion, reduced-motion stop, progress.
 5. **Vera tools**: `set_theme`, `set_background`, `check_contrast`, one-step undo.
 6. **Exporters**: PDF vector/image, PPTX, HTML, Markdown save JSON.
+7. **Token links in blocks (v2)**: a block colour field may hold a token link,
+   `"$accent"`, matching exactly `^\$(bg|fg|muted|accent|accent2|line)$`.
+   One resolver, `resolveColorRef(value, tokens)`, runs before `cssColor` at
+   every colour sink (a CI lint lists the sinks and fails on one that skips
+   it); an unknown link resolves to nothing, never passes through. Vera writes
+   links instead of hex once this ships. Old builds stay safe: today's
+   `cssColor` rejects `$`, so a link is dropped, not rendered.
 
 ## 11. Rendering requirements from the first slice (PR 209 review)
 
@@ -587,6 +594,9 @@ phase:
 - **Per-slide theme:** a slide may carry a partial `slide.theme` (tokens and
   fonts, any subset), merged per key over the deck theme (§3.4). Decided by
   the product owner, 2026-12-12.
+- **Block colours and themes:** blocks follow theme changes through token
+  links, shipped after v1 (phase 7). v1 blocks keep hex. Decided by the
+  product owner, 2026-12-12.
 - **Font delivery:** web fonts in the Claude.ai artifact; bundled files in the
   desktop app and the standalone HTML export (§4.3). Decided by the product
   owner, 2026-12-12.
@@ -596,9 +606,6 @@ phase:
 
 ## 13. Open questions
 
-- **Q3 — Token references in blocks.** Allow `"$accent"`-style values in block
-  colour fields so a theme change also restyles blocks that set colours? Out
-  of v1; needs its own resolver at every colour sink.
 - **Q4 — Legacy fill + motif.** §3.8 turns the motif off on slides with a
   legacy fill. Alternative: draw it with that slide's text colour. Current
   choice keeps old slides exactly as they were.
