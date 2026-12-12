@@ -95,7 +95,7 @@ the previous layer, never to an empty string.
     "motif": "orbits",
     "colors": { "stroke": "line", "dot": "accent" },
     "progress": true,
-    "motion": { "type": "orbit", "speed": 0.3, "presentOnly": true },
+    "motion": { "type": "orbit", "speed": 0.3 },
     "roles": {
       "title":   { "anchor": [790, 190], "scale": 1,    "safeX": 620 },
       "section": { "anchor": [760, 300], "scale": 1.15, "safeX": 560 },
@@ -113,7 +113,6 @@ the previous layer, never to an empty string.
 | `progress` | boolean | motif phase follows slide position (§5.3) | `false` |
 | `motion.type` | enum | `none` `orbit` `drift` `scroll` `pulse` | `none` |
 | `motion.speed` | number | clamp `[0, 1]` (0 = still) | `0.3` |
-| `motion.presentOnly` | boolean | v1 accepts `true` only; any other value is coerced to `true` | `true` |
 | `roles.<role>` | object | `<role>` from `title` `section` `content` `closing`; other keys dropped | per-motif default |
 | `roles.<role>.anchor` | `[x, y]` | numbers, `x` clamp `[0, 960]`, `y` clamp `[0, 540]` | per-motif |
 | `roles.<role>.scale` | number | clamp `[0.25, 2]` | `1` |
@@ -386,13 +385,20 @@ screen draws the line dashed while the tab is open.
   visible slides. The motif uses `t` for a fixed offset (for example the orbit
   dot angle). It is a still value per slide, so it renders in thumbnails,
   gallery and every export exactly as shown.
-- **Ambient motion** (`motion.type` ≠ `none`, `speed` > 0): runs only on the
-  main stage of Present and of presenter view (the current slide). The
+- **Ambient motion** (`motion.type` ≠ `none`, `speed` > 0): runs on the
+  main stage of Present and of presenter view (the current slide), and in the
+  editor only with the per-user toggle below. The
   presenter view's next-slide preview, thumbnails and strip draw the still
   frame (§6.6). It stops when
   `prefers-reduced-motion: reduce` matches (reuse the existing check in
-  `part-canvas.jsx`), when the tab is hidden, and in every export. Editor,
-  thumbnails, gallery and exports always draw the still frame at phase `t`.
+  `part-canvas.jsx`), when the tab is hidden, and in every export.
+  Thumbnails, gallery and exports always draw the still frame at phase `t`.
+- **Editor motion toggle** (per user, not per deck): "Play motion while
+  editing", default off, stored with the user's local app preferences and
+  never in the deck, so a deck cannot turn it on. When on, only the main
+  canvas of the slide being edited moves. The same stop rules apply, plus:
+  paused while a block is being edited or dragged. Without the toggle the
+  editor shows the still frame.
 
 ## 6. How each screen uses the config
 
@@ -604,6 +610,9 @@ phase:
 - **Per-slide theme:** a slide may carry a partial `slide.theme` (tokens and
   fonts, any subset), merged per key over the deck theme (§3.4). Decided by
   the product owner, 2026-12-12.
+- **Motion while editing:** optional per-user toggle, default off (§5.3).
+  The deck key `motion.presentOnly` is dropped. Decided by the product
+  owner, 2026-12-12.
 - **Old slides with their own fill:** keep their look, no motif, and the
   user is asked once when a theme is first applied (§6.2 migration dialog).
   Decided by the product owner, 2026-12-12.
@@ -619,8 +628,6 @@ phase:
 
 ## 13. Open questions
 
-- **Q5 — `presentOnly: false`.** Is ambient motion in the editor ever wanted?
-  v1 forces `true`.
 - **Q6 — Compact / Turbo.** Resolved as a tech choice: `theme` stays
   Full-only like `branding` (§1). `slide.role`, `slide.background` and
   `slide.theme` travel in all three formats.
