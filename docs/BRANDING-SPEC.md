@@ -54,7 +54,7 @@ All new keys are optional. Absent key = today's behaviour.
 
 ```jsonc
 "theme": {
-  "id": "agentia",            // preset id or "custom"
+  "id": "agentia",            // base preset id
   "tokens": {
     "bg": "#0a0f1c", "fg": "#e3e8ff", "muted": "#8b9bc4",
     "accent": "#3b82f6", "accent2": "#a78bfa", "line": "#2a3756"
@@ -66,7 +66,7 @@ All new keys are optional. Absent key = today's behaviour.
 
 | Key | Type | Rule | Default |
 |---|---|---|---|
-| `id` | string | `^[a-z0-9][a-z0-9-]{0,31}$`; a known preset id or `"custom"` | `"custom"` |
+| `id` | string | a known preset id (exact match); the base that tokens, fonts and the default motif come from | `"dark"` |
 | `tokens` | object | exactly the six names below; any other key is dropped | preset tokens |
 | `tokens.bg` | colour | slide background | preset / `dark` |
 | `tokens.fg` | colour | primary text | preset / `dark` |
@@ -118,7 +118,7 @@ the previous layer, never to an empty string.
 | `roles.<role>.anchor` | `[x, y]` | numbers, `x` clamp `[0, 960]`, `y` clamp `[0, 540]` | per-motif |
 | `roles.<role>.scale` | number | clamp `[0.25, 2]` | `1` |
 | `roles.<role>.opacity` | number | clamp `[0, 1]` | `1` (`content`: `0.6`) |
-| `roles.<role>.safeX` | number | clamp `[0, 960]`; dense motif parts stop at this x (§5.2) | none |
+| `roles.<role>.safeX` | number | clamp `[0, 960]`; boundary between text (left) and dense motif (right), §5.2 | none |
 
 `background` sits inside `branding` because it is chrome drawn behind the
 slide, like the accent bar and footer, and it is stored, reloaded and exported
@@ -128,9 +128,20 @@ draws it whether or not the footer overlay is on.
 
 ### 3.3 Existing `branding` keys
 
-Unchanged. One coupling: when `theme` is present and the deck does not set
-`branding.accentColor`, the accent bar uses `tokens.accent`. An explicit
-`accentColor` still wins.
+Unchanged, except for one coupling: the accent bar can follow `tokens.accent`.
+
+Today `sanitizeBranding(raw, true)` fills every missing key from
+`defaultBranding`, so after import an omitted `accentColor` cannot be told
+apart from an explicit one, and a save writes the filled value back. To keep
+the difference through import, save and reload:
+
+- `accentColor` becomes **optional** in the sanitized branding object: import
+  no longer fills it, and a missing or rejected value stays absent on every
+  door. `SET_BRANDING` with `accentColor: null` removes it ("Follow theme").
+- At render time the accent bar uses `branding.accentColor` if present, else
+  `tokens.accent` if a `theme` is present, else `defaultBranding.accentColor`.
+- Decks saved before this change carry an explicit `accentColor` and keep it.
+  The Logo & footer tab shows a "Follow theme accent" toggle, which clears it.
 
 ### 3.4 Per-slide keys (new, on the slide object)
 
@@ -171,14 +182,16 @@ From strongest to weakest:
 | Concern | 1 (wins) | 2 | 3 | 4 |
 |---|---|---|---|---|
 | Slide background fill | `slide.bgImage` / `bgGradient` / `bg` (legacy) | `tokens.bg` | app default `T.*` | — |
-| Text colours | `slide.color` / `mutedColor` / `accent` | `tokens.fg` / `muted` / `accent` | `T.*` | — |
+| Text colours | `slide.color` / `mutedColor` / `accent` | `T.*`, if the slide has a legacy fill (row 1) | `tokens.fg` / `muted` / `accent` | `T.*` |
 | Block colours | block's own colour fields | slide colours (row above) | — | — |
 | Motif | `slide.background.motif` | none, if the slide has a legacy fill (row 1) | `branding.background.motif` | `none` |
 | Motif placement | `slide.background` placement keys | `background.roles[role]` | per-motif default for that role | — |
 
-A slide with a legacy `bg` / `bgGradient` / `bgImage` therefore keeps its exact
-old look and gets no motif, unless the author also sets
-`slide.background.motif` on it. The Theme screen counts these slides ("1 slide
+A slide with a legacy `bg` / `bgGradient` / `bgImage` therefore keeps its old
+fill, its old text colours (theme tokens never apply to it, so contrast
+against that fill is unchanged) and gets no motif, unless the author also sets
+`slide.background.motif` on it. Theme fonts do apply to it: fonts carry no
+contrast risk, and one deck in two font sets reads as a bug. The Theme screen counts these slides ("1 slide
 keeps its own background") and the slide list marks them with a `custom` chip.
 
 ## 4. Validation
@@ -282,9 +295,16 @@ numbers. Only the sanitizer rules in §4.1 can reject a value.
 
 ### 5.2 Text-safe zone
 
-`safeX` marks where text may start on wide-text roles. Dense motif parts
-(rings, grid lines, contour fills) are clipped to `x ≥ safeX` with a Vela
-`clipPath`; a sparse element (one dot) may cross. `content` slides default to
+`safeX` splits the canvas on roles that set it: text lives at `x < safeX`,
+the dense motif at `x ≥ safeX`. Both sides are enforced:
+
+- **Motif:** dense parts (rings, grid lines, contour fills) are clipped to
+  `x ≥ safeX` with a Vela `clipPath`; a sparse element (one dot) may cross.
+- **Text:** `SlideContent` reserves the right side by adding
+  `960 − safeX` to the slide's right padding on that role, so blocks lay out
+  to the left of the line. The existing fit/shrink logic handles overflow.
+
+A role without `safeX` reserves nothing. `content` slides default to
 a small, low-opacity motif in a corner instead of a safe line. The Background
 screen draws the line dashed while the tab is open.
 
@@ -294,8 +314,10 @@ screen draws the line dashed while the tab is open.
   visible slides. The motif uses `t` for a fixed offset (for example the orbit
   dot angle). It is a still value per slide, so it renders in thumbnails,
   gallery and every export exactly as shown.
-- **Ambient motion** (`motion.type` ≠ `none`, `speed` > 0): runs only in
-  Present and presenter view, on the current slide only. It stops when
+- **Ambient motion** (`motion.type` ≠ `none`, `speed` > 0): runs only on the
+  main stage of Present and of presenter view (the current slide). The
+  presenter view's next-slide preview, thumbnails and strip draw the still
+  frame (§6.6). It stops when
   `prefers-reduced-motion: reduce` matches (reuse the existing check in
   `part-canvas.jsx`), when the tab is hidden, and in every export. Editor,
   thumbnails, gallery and exports always draw the still frame at phase `t`.
@@ -312,7 +334,9 @@ The schema in §3. All keys optional; the canvas's six annotations map to
 
 - Reads: `theme` (resolved), count of slides with a legacy fill.
 - Preset cards write `theme.id` plus the preset's tokens and fonts in one
-  `SET_THEME`. Editing one token switches `id` to `"custom"`.
+  `SET_THEME`. Editing one token keeps `id` (the base preset, which still supplies the
+  default motif and any token not set) and stores the edited token; the card
+  then shows "agentIA (edited)". There is no `"custom"` id.
 - Token rows: colour picker (hex), value, contrast chip (§4.4).
 - Font dropdowns list only ids from `THEME_FONTS` valid for that slot.
 - Banner: "Theme applies to all N slides. M slides keep their own background."
@@ -363,7 +387,8 @@ prompt's tool contract change together:
 
 - Draws the motif with ambient motion on the current slide only (§5.3);
   progress-driven offsets step per slide.
-- Presenter view: the current and next-slide previews show the still frame.
+- Presenter view: the main current-slide stage moves as in Present; the
+  next-slide preview and the slide strip show the still frame.
 - No change to navigation, clock or session code.
 
 ### 6.7 Export
@@ -374,7 +399,7 @@ prompt's tool contract change together:
 | Mesh (blur) | image, 2× | in the image | picture | live SVG |
 | Ambient motion | still frame | still frame | still frame | plays in Present |
 | Progress position | kept | kept | kept | kept |
-| Theme fonts | embedded | in the image | mapped + warning | bundled |
+| Theme fonts | embedded | in the image | mapped + warning | same as the app (Q1): web font where the runtime allows it, else system fallback |
 | Text-safe zone | kept | kept | kept | kept |
 
 - PDF vector: `MotifLayer` output is plain SVG geometry, so `extractBoxes` /
@@ -394,8 +419,11 @@ prompt's tool contract change together:
 
 ## 7. Security rules (from the Config screen)
 
-1. **Hex values live only in `theme.tokens`.** Blocks, footer and motifs read
-   token names. Every token passes the hex grammar and `cssColor`.
+1. **New colour values live only in `theme.tokens`.** The new keys
+   (motif colour slots) hold token names, never colours. Existing colour
+   fields (slide, block, `branding.footer*` / `accentColor`) keep accepting
+   colours as today, through `cssColor`. Every token passes the hex grammar
+   and `cssColor`.
 2. **Fonts are allowlist ids.** No URL, family string or `@font-face` from the
    deck; artifact mode and both exporters keep working.
 3. **Motif is an enum drawn by Vela.** The deck sends names, clamped numbers
@@ -431,7 +459,10 @@ follow the security-fix disclosure rules in `CLAUDE.md`.
   `motif-roles` (inference §3.5, safe zone), `motif-motion` (reduced motion
   stops it; never moves outside Present), `theme-doors` (the same malformed
   input through import, reload, `SET_THEME` / `SET_BRANDING` and a Vera tool
-  result gives the same sanitized state).
+  result: every door rejects the same fields and applies the same clamps;
+  then each door's own fallback from §4.1 is asserted separately: import
+  fills defaults, reload and reducer drop the field or keep the previous
+  value).
 - Browser-truth check (`vela-browser-test` skill): no network request when a
   deck carries hostile values in every new field.
 - Export checks: one motif deck through PDF vector, PDF image, PPTX and HTML;
@@ -458,7 +489,8 @@ bullets.
   today, and `serve.py` allows it. Options: (a) keep the `@import` and accept
   system fallback on desktop; (b) bundle woff2 subsets as `data:` fonts in the
   monolith (size cost per font); (c) bundle only in desktop and HTML export.
-  Recommendation: (a) for v1, (c) later.
+  Recommendation: (a) for v1, (c) later. The export table (§6.7) follows
+  this choice: v1 HTML export does not bundle fonts.
 - **Q2 — Preset list.** Which presets ship in v1: the four on the Theme screen
   (`agentia`, `editorial`, `health`, `pop`), the directions in
   `references/themes.md` (`dark`, `midnight`, `light`, …), or both?
