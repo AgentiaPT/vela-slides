@@ -164,8 +164,9 @@ const velaClipboardReadSlides = async () => {
   return [];
 };
 
-const VELA_VERSION = "13.98";
+const VELA_VERSION = "13.100";
 const VELA_CHANGELOG = [
+  { v: "13.100", d: ["Search: an exact phrase ranks first (also through bold, italic or hyphens), then words close together, then words in one field; title before body.", "Search: common words count less than rare words (deck-level weighting).", "Search: accents are optional — \"codigo\" finds \"código\" and the other way round; highlights keep the original text.", "Search: much faster on large decks (search text is prepared once per slide).", "Present search and the result grids use the same relevance order; the Present footer stays in slide order."] },
   { v: "13.98", d: ["Editor search: matched slides show as a preview grid in place of the canvas (desktop).", "Enter or a click opens the slide; the Grid / Canvas button switches back.", "Present search shows the same preview grid.", "Images, SVGs and diagrams: a click no longer opens the zoom (it reaches the slide); use the zoom badge (bottom right; keyboard and touch work). Thumbnails have no zoom badge.", "Zoom: the overlay now takes the slide background, so SVG text on a light slide stays readable."] },
   { v: "13.97", d: "Skill: the description now names the Playwright screenshot runbook for repo checkouts." },
   { v: "13.96", d: ["Security (hardening, low): deck sanitizers now run in linear time on malformed text and no longer stop on unexpected value types.", "Deck import: slide, block, list-item and branding fields are held to their real type, range and count.", "One shared rule for list items, and one for branding on import, reload and edit.", "Deck text filter: no markup opener can stay in the output; a run of '<' directly before a letter is removed whole.", "Branding: a color is checked, never cut; footer text keeps the typed characters.", "Deck validator: a file that cannot be read gives a normal error; the error report is bounded; warnings never change the result.", "Regression tests added."] },
@@ -9703,6 +9704,136 @@ function slideSearchTexts(slide) {
   }
   return out;
 }
+// Search fold: lower case, then accents removed, so "codigo" matches "código"
+// and "código" matches "codigo" (query and text are folded the same way).
+// Per non-ASCII run (most deck text is ASCII with a few accented letters):
+// NFD, then drop combining diacritics (U+0300-036F and the other combining
+// diacritic blocks) that follow a letter, then NFC; a run that starts with
+// such diacritics right after an ASCII letter drops them too. Only these
+// Latin-style diacritics fold: marks of other scripts (Devanagari vowel signs,
+// the Japanese voiced mark, ...) change the word, so they stay. Runs are short
+// and repeat, so each distinct run is folded once and cached (bounded). Static
+// RegExps only (one-character lookbehind + one character class: linear).
+const _searchNonAscii = /[^\x00-\x7f]/;
+const _searchNonAsciiRun = /[^\x00-\x7f]+/g;
+const _searchDiacritic = /(?<=\p{L})[\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f]+/gu;
+const _searchLeadDiacritic = /^[\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f]+/;
+const _searchIsDiacritic = /^[\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f]$/;
+const _searchIsLetter = /^\p{L}$/u;
+const _searchAsciiLetter = /[a-z]/;
+const SEARCH_FOLD_CACHE_MAX = 10000;
+const _searchFoldRuns = new Map();
+function searchFoldRun(run) {
+  let f = _searchFoldRuns.get(run);
+  if (f === undefined) {
+    f = run.normalize("NFD").replace(_searchDiacritic, "").normalize("NFC");
+    if (_searchFoldRuns.size >= SEARCH_FOLD_CACHE_MAX) _searchFoldRuns.clear();
+    if (run.length <= 256) _searchFoldRuns.set(run, f);
+  }
+  return f;
+}
+// Fold once per text, across keystrokes: folded texts are cached by value (a
+// value cache is never stale), within a total size budget; cleared when full.
+// searchFoldText: the fold, no cache (slide text is folded once into the
+// per-slide cache, searchSlideData). searchFold: the same with a value cache,
+// for the short strings folded on every keystroke (slide titles, section
+// names, queries). A value cache is never stale. Its budget counts input +
+// output units (a fold can grow a string, U+FB2C -> 3 units); cleared when full.
+function searchFoldText(raw) {
+  if (!_searchNonAscii.test(raw)) return raw.toLowerCase(); // ASCII: nothing to fold
+  return raw.toLowerCase().replace(_searchNonAsciiRun, (run, at, all) => {
+    const r = at > 0 && _searchAsciiLetter.test(all[at - 1]) ? run.replace(_searchLeadDiacritic, "") : run;
+    return r ? searchFoldRun(r) : "";
+  });
+}
+const SEARCH_FOLD_TEXT_BUDGET = 8000000; // UTF-16 units: cached input + output
+const _searchFoldTexts = new Map();
+let _searchFoldTextSize = 0;
+function searchFold(text) {
+  const raw = typeof text === "string" ? text : String(text ?? "");
+  if (!_searchNonAscii.test(raw)) return raw.toLowerCase(); // ASCII: no cache needed
+  let f = _searchFoldTexts.get(raw);
+  if (f !== undefined) return f;
+  f = searchFoldText(raw);
+  const size = raw.length + f.length;
+  if (raw.length > 16 && size <= 131072) {
+    if (_searchFoldTextSize + size > SEARCH_FOLD_TEXT_BUDGET) { _searchFoldTexts.clear(); _searchFoldTextSize = 0; }
+    _searchFoldTexts.set(raw, f);
+    _searchFoldTextSize += size;
+  }
+  return f;
+}
+// The fold of a text with, for each folded UTF-16 unit, the offset in the text
+// it came from (map[f.length] = text.length). Used to place a hit back in the
+// original text when folding changed the length (NFD text, "İ"). Folded one
+// code point at a time; a diacritic right after a letter (or after such a
+// diacritic) folds to nothing.
+// minUnits: stop once the fold holds that many units (a prefix map; the end
+// sentinel is then the offset where it stopped, and full is false).
+// Per-character facts (fold, letter, diacritic) are cached by character.
+const _searchCharInfo = new Map();
+function searchCharInfo(ch) {
+  let c = _searchCharInfo.get(ch);
+  if (c === undefined) {
+    c = { g: searchFoldText(ch), letter: _searchIsLetter.test(ch), dia: _searchIsDiacritic.test(ch) };
+    if (_searchCharInfo.size >= SEARCH_FOLD_CACHE_MAX) _searchCharInfo.clear();
+    _searchCharInfo.set(ch, c);
+  }
+  return c;
+}
+// Σ at o: ς when a cased letter comes before it and none after it, skipping
+// case-ignorable characters (the Unicode Final_Sigma rule toLowerCase uses),
+// else σ. Scans at most 16 units each way with no allocation for ASCII and
+// Greek letters. Limit: more than 16 case-ignorable units next to a Σ can give
+// a different fold than the whole text; the hit is then not highlighted (the
+// map never misplaces a hit).
+const _searchSigmaIgnorable = /\p{Case_Ignorable}/u;
+const _searchCased = /\p{Cased}/u;
+// 1 cased, 0 case-ignorable, -1 other; i is a UTF-16 index (a pair half reads
+// the whole code point).
+function _sigmaCasedAt(text, i) {
+  const c = text.charCodeAt(i);
+  if (c < 0x80) return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ? 1 : c === 39 || c === 46 || c === 58 || c === 94 || c === 96 ? 0 : -1;
+  if ((c >= 0x391 && c <= 0x3a9 && c !== 0x3a2) || (c >= 0x3ac && c <= 0x3ce)) return 1; // Greek letters
+  const lowHalf = (c & 0xfc00) === 0xdc00 && i > 0 && (text.charCodeAt(i - 1) & 0xfc00) === 0xd800;
+  const ch = String.fromCodePoint(text.codePointAt(lowHalf ? i - 1 : i));
+  return _searchSigmaIgnorable.test(ch) ? 0 : _searchCased.test(ch) ? 1 : -1;
+}
+function searchSigmaFold(text, o) {
+  let j = o - 1, r = -1;
+  for (let k = 0; j >= 0 && k < 16; j--, k++) { r = _sigmaCasedAt(text, j); if (r !== 0) break; }
+  if (r !== 1) return "σ";
+  for (let j2 = o + 1, k = 0; j2 < text.length && k < 16; j2++, k++) {
+    const f = _sigmaCasedAt(text, j2);
+    if (f === 1) return "σ";
+    if (f === -1) break;
+  }
+  return "ς";
+}
+function searchFoldMap(text, minUnits = Infinity) {
+  let f = "", prevLetter = false, o = 0;
+  const map = [];
+  while (o < text.length && f.length < minUnits) {
+    const cp = text.codePointAt(o), n = cp > 0xffff ? 2 : 1;
+    if (cp < 0x80) { // ASCII: 1:1, a letter when a-z / A-Z
+      f += n === 1 && cp >= 65 && cp <= 90 ? String.fromCharCode(cp + 32) : text[o];
+      map.push(o); prevLetter = (cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122); o += 1; continue;
+    }
+    const c = searchCharInfo(text.slice(o, o + n));
+    if (!(prevLetter && c.dia)) {
+      // Σ lower-cases by context (ς at a word end, else σ), as in the
+      // whole-text fold: searchSigmaFold applies the Final_Sigma rule with a
+      // bounded scan over Cased / Case_Ignorable characters.
+      const g = cp === 0x3a3 ? searchSigmaFold(text, o) : c.g;
+      for (let k = 0; k < g.length; k++) map.push(o);
+      f += g;
+      prevLetter = c.letter;
+    }
+    o += n;
+  }
+  map.push(o);
+  return { f, map, full: o >= text.length };
+}
 // Query terms (q is lower case + trimmed). A query in double quotes is one
 // exact phrase. Else each word is a term, and a slide matches when it holds
 // every term, in any field. One word gives [q], so it acts as before. Max 8
@@ -9710,7 +9841,7 @@ function slideSearchTexts(slide) {
 const SEARCH_MAX_TERMS = 8;
 function searchTerms(q) {
   if (typeof q !== "string") return [];
-  const s = q.trim();
+  const s = searchFold(q).trim();
   if (s.length > 2 && s.startsWith("\"") && s.endsWith("\"")) {
     const p = s.slice(1, -1).trim().replace(/\s+/g, " ");
     if (p) return [p];
@@ -9720,20 +9851,21 @@ function searchTerms(q) {
 // The exact phrase of a query (quotes removed, single spaces).
 function searchPhrase(q) {
   const t = searchTerms(q);
-  return t.length === 1 ? t[0] : t.length ? String(q).trim().replace(/\s+/g, " ") : "";
+  return t.length === 1 ? t[0] : t.length ? searchFold(String(q)).trim().replace(/\s+/g, " ") : "";
 }
 // True when the text holds every term (case-insensitive).
 function searchHasAll(text, terms) {
   if (typeof text !== "string" || !terms.length) return false;
-  const lower = text.toLowerCase();
+  const lower = searchFold(text);
   return terms.every((t) => lower.includes(t));
 }
 // Relevance of one text: each hit (max 10 per text, indexOf only) counts 1,
 // x1.5 when it starts a word, x2 when it is a whole word.
 const _searchWordCh = /[\p{L}\p{N}_]/u;
-function searchHitScore(text, q) {
+// lower: the folded text when the caller has it (searchSlideData), else folded here.
+function searchHitScore(text, q, lower) {
   if (!q || typeof text !== "string") return 0;
-  const lower = text.toLowerCase();
+  if (lower === undefined) lower = searchFold(text);
   let s = 0, from = 0;
   for (let n = 0; n < 10; n++) {
     const at = lower.indexOf(q, from);
@@ -9746,34 +9878,191 @@ function searchHitScore(text, q) {
   }
   return s;
 }
-// Slide relevance for the editor result order. Slide title: 10 per hit, +20
-// when it is the whole title, +8 when it starts with the query. Block text by
-// field weight (heading 6, title / label 3, other 1); hidden block text x0.3;
-// notes (opts.notes) 0.4. Hits are summed over the terms. A query of 2+ terms
-// adds a tier bonus from the title and visible block text: +1000 when one
-// field holds the exact phrase, else +500 when one field holds all terms
-// (terms spread over fields: no bonus).
-function searchScore(slide, idx, q, opts) {
+// Phrase form of a text for the tier test: lower case; sentence and clause
+// marks (. , ; : ! ? …) become a "|" word, so a phrase does not run over them;
+// each other run of characters that are not letters or digits (markdown marks,
+// hyphens, quotes, line breaks) becomes one space; padded with one space at
+// each end. So "**Code** mode" and "code-mode" hold the phrase "code mode",
+// "code. Mode" does not, and " code mode " matches whole words only. Static
+// RegExps (one character class each, linear); the query never becomes a RegExp.
+// Tiers read the first SEARCH_TIER_CHARS of a field (all of their tests use
+// the same cut, so a long field gets one consistent tier; hits still count the
+// whole field).
+const SEARCH_TIER_CHARS = 20000;
+const _searchStop = /[.,;:!?\u2026|]+/g;
+// Spaces are left out of _searchNonWord and runs of spaces are collapsed after:
+// the same result, but plain prose (one space between words) makes no
+// replacement, which is about 10x faster on long fields. \p{M} keeps combining
+// marks (NFD accents) inside their word.
+// A mark with no letter, mark or digit before it (an emoji variation
+// selector, a stray accent) is a non-word character too. Two disjoint branches
+// under one "+" and a one-character lookbehind: linear.
+const _searchNonWord = /(?:[^\p{L}\p{M}\p{N}| ]|(?<![\p{L}\p{M}\p{N}])\p{M})+/gu;
+const _searchSpaces = / {2,}/g;
+function searchNorm(text) { return searchNormFolded(searchFold(String(text))); }
+// searchNorm of a text that is already folded (no second fold, no cache entry).
+function searchNormFolded(low) {
+  return " " + low.slice(0, SEARCH_TIER_CHARS).replace(_searchStop, " | ").replace(_searchNonWord, " ").replace(_searchSpaces, " ").trim() + " ";
+}
+// True when the words of norm (searchNorm form) hold every term inside a
+// window of at most terms + SEARCH_NEAR words, in any order. Each term must
+// be one word (else false). A word holds a term when it contains it. A "|"
+// word (a sentence or clause mark, see searchNorm) ends the window, so near
+// words never run over a stop mark (as the phrase tier). One pass over the
+// words with a sliding window: O(words x terms).
+const SEARCH_NEAR = 3;
+function searchNear(norm, terms) {
+  const ts = terms.map((t) => searchNorm(t).trim());
+  if (ts.some((t) => !t || t.includes(" "))) return false;
+  // Hot loop (runs per field per keystroke): no allocation per word; the
+  // terms a word holds are a bit mask (searchTerms caps terms at 8).
+  const n = ts.length, words = norm.trim().split(" ");
+  let hi = [], hm = [], have = 0, lo = 0;
+  const cnt = new Array(n).fill(0);
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    if (w === "|") { hi = []; hm = []; cnt.fill(0); have = 0; lo = 0; continue; }
+    let m = 0;
+    for (let k = 0; k < n; k++) if (w.includes(ts[k])) m |= 1 << k;
+    if (!m) continue;
+    hi.push(i); hm.push(m);
+    for (let k = 0; k < n; k++) if ((m >> k) & 1 && cnt[k]++ === 0) have++;
+    while (have === n) {
+      if (i - hi[lo] + 1 <= n + SEARCH_NEAR) return true;
+      const f = hm[lo++];
+      for (let k = 0; k < n; k++) if ((f >> k) & 1 && --cnt[k] === 0) have--;
+    }
+  }
+  return false;
+}
+// Match tier of one field for a query of 2+ terms (low = field text in lower
+// case). 5: the exact phrase as whole words; 4: the phrase inside words
+// ("code modes"); 3: all terms near each other (searchNear, any order); 2: all
+// terms; 0: not all terms. Tiers 3-5 also need every raw term in the field.
+// norm: the field's searchNormFolded form when the caller has it cached.
+function searchFieldTier(low, terms, phraseNorm, norm) {
+  low = low.slice(0, SEARCH_TIER_CHARS);
+  if (!terms.every((t) => low.includes(t))) return 0;
+  if (norm === undefined) norm = searchNormFolded(low);
+  if (phraseNorm.trim() && norm.includes(phraseNorm)) return 5;
+  if (phraseNorm.trim() && norm.includes(phraseNorm.trim())) return 4;
+  return searchNear(norm, terms) ? 3 : 2;
+}
+// Per-slide search cache: the slideSearchTexts entries of a slide, each with
+// its fold (low) and, on first use, its phrase form (norm), plus the folded
+// notes. Keyed by the slide OBJECT in a WeakMap, so it is built once per slide
+// and dropped with it. Sound because no production path edits a slide object
+// in place: the reducer and the Vera engine always make new slide objects (the
+// engine works on a deep copy). tests/test_reducer.cjs (every action type) and
+// tests/test_engine_tools.cjs (C4, every editing tool) fail if that changes.
+// The one exception is the dev-only test hook mutateBlocksInPlaceForTest
+// (part-app.jsx), which no search test uses.
+// A non-object slide is not cached.
+// Memory: entries point at the slide's own strings (no copy) and add the
+// folded, collapsed and phrase forms, about 1-4x the slide text for text that
+// is searched. Old slide objects kept by undo history (MAX_HISTORY) keep their
+// entries while history holds them. _searchSlideCacheSize counts the UTF-16
+// units the cache adds; above the budget the cache starts again as a new
+// WeakMap (slides are prepared again on the next search: slower once, never
+// stale). The count only grows (GC is not observed), so a reset can come early.
+const SEARCH_SLIDE_CACHE_BUDGET = 96e6;
+// A reset within 5 s of the previous one doubles the budget, so a deck larger
+// than the budget does not reset on every keystroke.
+let _searchSlideCacheBudget = SEARCH_SLIDE_CACHE_BUDGET;
+let _searchSlideCache = new WeakMap();
+let _searchSlideCacheSize = 0;
+let _searchSlideCacheLastReset = -Infinity;
+function searchSlideCacheAdd(n) {
+  _searchSlideCacheSize += n;
+  if (_searchSlideCacheSize > _searchSlideCacheBudget) {
+    const now = Date.now();
+    if (now - _searchSlideCacheLastReset < 5000) _searchSlideCacheBudget *= 2;
+    _searchSlideCacheLastReset = now;
+    _searchSlideCache = new WeakMap(); _searchSlideCacheSize = 0;
+  }
+}
+function searchSlideData(slide) {
+  let d = slide && typeof slide === "object" ? _searchSlideCache.get(slide) : undefined;
+  if (d) return d;
+  const texts = slideSearchTexts(slide);
+  let size = 0;
+  for (const t of texts) { t.low = searchFoldText(t.text); size += t.low.length; }
+  const notes = typeof slide?.notes === "string" ? { text: slide.notes, low: searchFoldText(slide.notes), notes: true } : null;
+  if (notes) size += notes.low.length;
+  d = { texts, notes, notesLow: notes ? notes.low : null };
+  if (slide && typeof slide === "object") { searchSlideCacheAdd(size); _searchSlideCache.set(slide, d); }
+  return d;
+}
+function searchTextNorm(t) {
+  if (t.norm === undefined) { t.norm = searchNormFolded(t.low); searchSlideCacheAdd(t.norm.length); }
+  return t.norm;
+}
+// Whitespace-collapsed text of an entry (and its fold, for ASCII text), made on
+// first use and kept on the entry: the snippet of a later keystroke runs no
+// regex over the field.
+function searchTextFlat(t) {
+  if (t.flat === undefined) {
+    t.flat = t.text.replace(/\s+/g, " ");
+    t.flatLow = _searchNonAscii.test(t.flat) ? null : t.flat.toLowerCase();
+    searchSlideCacheAdd(t.flat.length + (t.flatLow ? t.flatLow.length : 0));
+  }
+  return t;
+}
+// Deck-level term weight (BM25 IDF, the Lucene form, always > 0): a term that
+// is on few slides counts more than a term that is on most slides. slides:
+// [[slide, idx]]. Returns Map term -> idf.
+function searchIdf(slides, terms, opts) {
+  const df = terms.map(() => 0);
+  for (const [s, i] of slides) {
+    const d = searchSlideData(s), title = searchFold(getSlideTitle(s, i));
+    const notes = opts?.notes ? d.notesLow : null;
+    terms.forEach((t, k) => {
+      if (title.includes(t) || (notes && notes.includes(t)) || d.texts.some((x) => x.w && x.low.includes(t))) df[k]++;
+    });
+  }
+  const n = slides.length;
+  return new Map(terms.map((t, k) => [t, Math.log(1 + (n - df[k] + 0.5) / (df[k] + 0.5))]));
+}
+// Slide relevance for the result order, one number (higher first), compared
+// as three keys in order (tie-break ranking):
+// 1. tier x 1e6 (2+ terms only): the best searchFieldTier over the slide title
+//    and visible block text (hidden text and notes give no tier);
+// 2. field x 1e4: weight of the best field with that tier (slide title 10,
+//    heading 6, title / label 3, other 1), so title > heading > body;
+// 3. text score (max 9999): per term, the hits (searchHitScore) by field:
+//    slide title 10 per hit, block text by field weight, hidden block text x0.3,
+//    notes (opts.notes) 0.4; each term sum saturates (BM25 tf, k = SEARCH_SAT_K)
+//    and is multiplied by its idf (searchIdf; 1 when not given). Then +20 when
+//    the title is the whole query, else +8 when it starts with it.
+const SEARCH_SAT_K = 12;
+function searchScore(slide, idx, q, opts, idf) {
   const terms = searchTerms(q);
   if (!terms.length) return 0;
   const phrase = searchPhrase(q);
-  const sum = (text) => terms.reduce((a, t) => a + searchHitScore(text, t), 0);
-  const title = getSlideTitle(slide, idx).toLowerCase().trim();
-  let s = sum(title) * 10;
+  const title = searchFold(getSlideTitle(slide, idx)).trim();
+  const d = searchSlideData(slide), texts = d.texts;
+  let s = 0;
+  for (const t of terms) {
+    let tf = searchHitScore(title, t, title) * 10;
+    for (const f of texts) if (f.w) tf += searchHitScore(f.text, t, f.low) * f.w * (f.hidden ? 0.3 : 1);
+    if (opts?.notes && d.notesLow !== null) tf += searchHitScore(slide.notes, t, d.notesLow) * 0.4;
+    s += (idf?.get(t) ?? 1) * tf * (SEARCH_SAT_K + 1) / (tf + SEARCH_SAT_K);
+  }
   if (title === phrase) s += 20; else if (title.startsWith(phrase)) s += 8;
-  const texts = slideSearchTexts(slide);
-  for (const t of texts) {
-    if (!t.w) continue;
-    const h = sum(t.text);
-    if (h) s += h * t.w * (t.hidden ? 0.3 : 1);
-  }
-  if (opts?.notes && typeof slide?.notes === "string") s += sum(slide.notes) * 0.4;
+  let tier = 0, fw = 0;
   if (terms.length > 1) {
-    const fields = [title, ...texts.filter((t) => t.w && !t.hidden).map((t) => t.text.toLowerCase())];
-    if (fields.some((f) => f.replace(/\s+/g, " ").includes(phrase))) s += 1000;
-    else if (fields.some((f) => searchHasAll(f, terms))) s += 500;
+    const pn = searchNorm(phrase);
+    // Heaviest field first (stable): the first field with the top tier has the
+    // top weight, so stop there.
+    const fields = [{ low: title, w: 10 }, ...texts.filter((t) => t.w && !t.hidden)]
+      .sort((a, b) => b.w - a.w);
+    for (const f of fields) {
+      const ft = searchFieldTier(f.low, terms, pn, f.text === undefined ? undefined : searchTextNorm(f));
+      if (ft > tier) { tier = ft; fw = f.w; }
+      if (tier === 5) break;
+    }
   }
-  return s;
+  return tier * 1e6 + fw * 1e4 + Math.min(9999, s);
 }
 // Render index of a matched top-level block: the `i` that the editor canvas
 // (SlideContent → renderBlockItem) gives it. blocks → i; column L → after the
@@ -9788,31 +10077,30 @@ function searchRenderIndex(slide, area, idx) {
   const nL = Array.isArray(slide.L) ? slide.L.length : 0;
   return area === "L" ? nB + idx : nB + nL + idx;
 }
-// Snippet around the first hit (indexOf on lower-case text; no regex from the
-// query). A UTF-16 surrogate pair (emoji) is never cut at either end.
-// toLowerCase() can change the length (U+0130 "İ" -> 2 units): then an offset
-// in the lower-case text is not an offset in `flat`. In that case map the hit
-// [at, at + q.length) back to `flat` one code point at a time (per code point
-// the lower-case length is the same as in the whole string), start rounded
-// down and end rounded up to a code-point boundary, so the cut holds the hit.
-function searchSnippet(text, q) {
-  const flat = text.replace(/\s+/g, " ");
-  const lower = flat.toLowerCase();
+// Snippet around the first hit (indexOf on the folded text, see searchFold;
+// no regex from the query). A UTF-16 surrogate pair (emoji) is never cut at
+// either end. ASCII text folds 1:1 (low: the cached fold of text, when given).
+// Non-ASCII text is searched in searchFoldMap's own fold, so every offset maps
+// back to `flat` (code-point boundaries, so the cut holds the hit); a fold can
+// change the length, and changes can cancel out, so 1:1 is never assumed there.
+// Only the prefix up to just past the first hit is mapped (the hit position
+// is found in the cached fold first, then confirmed in the map's own fold).
+// entry: a cached searchSlideData entry for text (or omitted): its fold and
+// collapsed forms are reused.
+function searchSnippet(text, q, folded, entry) {
+  const e = entry ? searchTextFlat(entry) : null;
+  const flat = e ? e.flat : text.replace(/\s+/g, " ");
+  let lower, map = null;
+  if (e && e.flatLow !== null) lower = e.flatLow;
+  else if (_searchNonAscii.test(flat)) {
+    const guess = (folded !== undefined ? folded : searchFoldText(text)).indexOf(q);
+    let m = searchFoldMap(flat, guess < 0 ? Infinity : guess + q.length + 64);
+    if (!m.full && m.f.indexOf(q) < 0) m = searchFoldMap(flat);
+    ({ f: lower, map } = m);
+  } else lower = folded !== undefined && folded.length === text.length ? folded.replace(/\s+/g, " ") : flat.toLowerCase();
   const at = lower.indexOf(q);
   let hitFrom = at, hitTo = at + q.length;
-  if (at >= 0 && lower.length !== flat.length) {
-    let o = 0, lo = 0;
-    hitFrom = -1;
-    while (o < flat.length) {
-      const ch = String.fromCodePoint(flat.codePointAt(o));
-      const n = ch.toLowerCase().length;
-      if (hitFrom < 0 && lo + n > at) hitFrom = o;
-      lo += n; o += ch.length;
-      if (lo >= at + q.length) break;
-    }
-    if (hitFrom < 0) hitFrom = o;
-    hitTo = o;
-  }
+  if (at >= 0 && map) { hitFrom = map[at]; hitTo = map[at + q.length]; }
   const low = (i) => { const c = flat.charCodeAt(i); return c >= 0xDC00 && c <= 0xDFFF; };
   let from = Math.max(0, hitFrom - 24), to = Math.min(flat.length, hitTo + 36);
   if (from > 0 && low(from)) from--;
@@ -9832,13 +10120,13 @@ function matchSlide(slide, idx, q, opts) {
   const title = getSlideTitle(slide, idx);
   const terms = searchTerms(q);
   if (!terms.length || searchHasAll(title, terms)) return { title, snippet: null, kind: "title", area: null, block: -1, hiddenBlock: false };
-  const texts = slideSearchTexts(slide).map((t) => ({ ...t, low: t.text.toLowerCase() }));
-  const notes = opts?.notes && typeof slide?.notes === "string" ? { text: slide.notes, low: slide.notes.toLowerCase(), notes: true } : null;
+  const d = searchSlideData(slide), texts = d.texts;
+  const notes = opts?.notes ? d.notes : null;
   // Snippet at the first term hit in the field.
   const snip = (f) => {
     let at = -1, term = terms[0];
     for (const t of terms) { const i = f.low.indexOf(t); if (i >= 0 && (at < 0 || i < at)) { at = i; term = t; } }
-    return searchSnippet(f.text, term);
+    return searchSnippet(f.text, term, f.low, f);
   };
   const out = (f) => f.notes
     ? { title, snippet: snip(f), kind: "notes", area: null, block: -1, hiddenBlock: false }
@@ -9847,7 +10135,7 @@ function matchSlide(slide, idx, q, opts) {
   const one = texts.find((t) => !t.hidden && all(t)) || texts.find((t) => t.hidden && all(t)) || (notes && all(notes) ? notes : null);
   if (one) return out(one);
   if (terms.length < 2) return null;
-  const titleLow = title.toLowerCase();
+  const titleLow = searchFold(title);
   const groups = [texts.filter((t) => !t.hidden), texts.filter((t) => t.hidden), notes ? [notes] : []];
   const pool = [];
   for (const g of groups) {
@@ -9866,18 +10154,29 @@ function matchSlide(slide, idx, q, opts) {
 }
 // Present scope: no notes.
 function matchPresentSlide(slide, idx, q) { return matchSlide(slide, idx, q, null); }
+// Score of a section-name row (a fallback): below every slide row (slide
+// scores are >= 0), and among section rows by tier, then by hits.
+function searchSectionScore(title, terms, phraseNorm) {
+  const tier = terms.length > 1 ? searchFieldTier(searchFold(title), terms, phraseNorm) : 0;
+  return -1e6 + tier * 1e4 + Math.min(9999, terms.reduce((a, t) => a + searchHitScore(title, t), 0) * 2);
+}
 // Flat result list over all lanes (editor). One row per matching slide, most
-// relevant first by section, then by slide (score, see searchScore); equal scores in tree order (lane
+// relevant first by section, then by slide (score: searchScore with the deck
+// idf of each term, see searchIdf); equal scores in tree order (lane
 // order, then item `order`, as ModuleList). opts.notes: also search
 // slide notes. opts.sections: a section whose NAME matches with no matching
 // slide gives one row for its first slide (kind "section"); an empty section
 // gives no row. renderIdx: canvas render index of the matched block, or -1.
 function searchDeck(lanes, query, opts) {
-  const q = String(query || "").toLowerCase().trim();
+  const q = searchFold(String(query || "")).trim();
   const terms = searchTerms(q);
   if (!terms.length) return [];
+  const laneList = Array.isArray(lanes) ? lanes : [];
+  const idf = terms.length > 1 ? searchIdf(laneList.flatMap((l) => (Array.isArray(l?.items) ? l.items : [])
+    .flatMap((it) => (Array.isArray(it?.slides) ? it.slides.map((s, i) => [s, i]) : []))), terms, opts) : null;
+  const phraseNorm = searchNorm(searchPhrase(q));
   const rows = [];
-  for (const lane of (Array.isArray(lanes) ? lanes : [])) {
+  for (const lane of laneList) {
     const items = [...(Array.isArray(lane?.items) ? lane.items : [])].sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
     for (const item of items) {
       const slides = Array.isArray(item?.slides) ? item.slides : [];
@@ -9886,33 +10185,37 @@ function searchDeck(lanes, query, opts) {
         const m = matchSlide(s, i, q, opts);
         if (m) rows.push({ key: item.id + ":" + i, sectionId: item.id, sectionTitle: item.title, laneId: lane.id, slideIdx: i,
           title: m.title, snippet: m.snippet, kind: m.kind, block: m.block, renderIdx: m.area ? searchRenderIndex(s, m.area, m.block) : -1,
-          hiddenSlide: !!s?.hidden, collapsedLane: !!lane.collapsed, score: searchScore(s, i, q, opts) });
+          hiddenSlide: !!s?.hidden, collapsedLane: !!lane.collapsed, score: searchScore(s, i, q, opts, idf) });
       });
       if (opts?.sections && rows.length === before && slides.length && searchHasAll(item.title, terms))
         rows.push({ key: item.id + ":0", sectionId: item.id, sectionTitle: item.title, laneId: lane.id, slideIdx: 0,
           title: getSlideTitle(slides[0], 0), snippet: searchSnippet(item.title, terms[0]), kind: "section", block: -1, renderIdx: -1,
-          hiddenSlide: !!slides[0]?.hidden, collapsedLane: !!lane.collapsed, score: terms.reduce((a, t) => a + searchHitScore(item.title, t), 0) * 2 });
+          hiddenSlide: !!slides[0]?.hidden, collapsedLane: !!lane.collapsed, score: searchSectionScore(item.title, terms, phraseNorm) });
     }
   }
   // Most relevant first, grouped so each section header shows once: sections by
   // their best slide score, slides in a section by score. Ties keep tree order
   // (stable sort).
   const best = new Map(), first = new Map();
-  rows.forEach((r, i) => { best.set(r.sectionId, Math.max(best.get(r.sectionId) ?? 0, r.score)); if (!first.has(r.sectionId)) first.set(r.sectionId, i); });
+  rows.forEach((r, i) => { best.set(r.sectionId, Math.max(best.get(r.sectionId) ?? -Infinity, r.score)); if (!first.has(r.sectionId)) first.set(r.sectionId, i); });
   return rows.sort((a, b) => (best.get(b.sectionId) - best.get(a.sectionId)) || (first.get(a.sectionId) - first.get(b.sectionId)) || (b.score - a.score));
 }
-// Split text into [{ t, hit }] at each case-insensitive occurrence of a term of
-// q (searchTerms; q already lower-case + trimmed). indexOf only, never a RegExp from the query.
-// Non-overlapping, left to right, at most maxHits hits. toLowerCase() can change
-// the length of a string (for example U+0130): then lower-case offsets do not
-// map to the original, so that string gets no highlight (the match still
-// counts). A hit that would cut a surrogate pair is not highlighted.
+// Split text into [{ t, hit }] at each occurrence of a term of q (searchTerms)
+// in the folded text (searchFold: case and accents ignored). indexOf only,
+// never a RegExp from the query. Non-overlapping, left to right, at most
+// maxHits hits. ASCII text folds 1:1. Non-ASCII text is searched in
+// searchFoldMap's own fold, so each hit maps back to the original exactly, even
+// where length changes cancel out (a hit may be missed there, never misplaced).
+// A hit that would cut a surrogate pair is not highlighted. The parts are
+// original text only.
 function splitHighlight(text, q, maxHits = 50) {
   const s = typeof text === "string" ? text : "";
   const terms = searchTerms(q);
   if (!terms.length || !s) return [{ t: s, hit: false }];
-  const lower = s.toLowerCase();
-  if (lower.length !== s.length) return [{ t: s, hit: false }];
+  let lower, map = null;
+  if (_searchNonAscii.test(s)) ({ f: lower, map } = searchFoldMap(s));
+  else lower = s.toLowerCase();
+  const orig = (i) => (map ? map[i] : i); // folded offset -> offset in s
   const hi = (i) => { const c = s.charCodeAt(i); return c >= 0xD800 && c <= 0xDBFF; };
   const lo = (i) => { const c = s.charCodeAt(i); return c >= 0xDC00 && c <= 0xDFFF; };
   const out = [];
@@ -9922,11 +10225,15 @@ function splitHighlight(text, q, maxHits = 50) {
     let at = -1, len = 0;
     for (const t of terms) { const i = lower.indexOf(t, from); if (i >= 0 && (at < 0 || i < at || (i === at && t.length > len))) { at = i; len = t.length; } }
     if (at < 0) break;
-    const end = at + len;
-    if ((at > 0 && lo(at) && hi(at - 1)) || (end < s.length && lo(end) && hi(end - 1))) { from = at + 1; continue; }
-    if (at > pos) out.push({ t: s.slice(pos, at), hit: false });
-    out.push({ t: s.slice(at, end), hit: true });
-    pos = from = end; n++;
+    const a = orig(at), end = orig(at + len);
+    // On the map path a hit must start and end on a character's fold boundary
+    // (a fold of one character can be 2+ units: an emoji, U+FB2C); a part of
+    // one character's fold is not a hit.
+    const inside = map && ((at > 0 && map[at] === map[at - 1]) || (at + len < lower.length && map[at + len] === map[at + len - 1]));
+    if (inside || end <= a || a < pos || (a > 0 && lo(a) && hi(a - 1)) || (end < s.length && lo(end) && hi(end - 1))) { from = at + 1; continue; }
+    if (a > pos) out.push({ t: s.slice(pos, a), hit: false });
+    out.push({ t: s.slice(a, end), hit: true });
+    pos = end; from = at + len; n++;
   }
   if (pos < s.length || !out.length) out.push({ t: s.slice(pos), hit: false });
   return out;
@@ -10082,8 +10389,33 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
     return () => window.removeEventListener("keydown", handler);
   }, []);
 
-  // Build grouped structure: all modules with their slides
-  const grouped = useMemo(() => {
+  // Search order (a query is typed): most relevant first, as the editor search
+  // (searchScore + searchIdf over the deck): sections by their best slide, the
+  // matched slides of a section by score; a section that matches by name only
+  // ranks below every slide match (searchSectionScore); ties keep tree order
+  // (stable sort). No query: tree order. rankGroups returns ranked copies; the
+  // tree-order groups stay as they are (the footer counts in tree order).
+  // presIdf: the deck idf of each term, once per query (shared by both lists).
+  const presIdf = useMemo(() => {
+    const terms = searchTerms(search.toLowerCase().trim());
+    if (terms.length < 2) return null;
+    return searchIdf((lanes || []).flatMap((l) => (l.items || []).flatMap((it) => (it.slides || []).map((s, i) => [s, i]))), terms, null);
+  }, [lanes, search]);
+  const rankGroups = (groups, q) => {
+    if (!q || !groups.length) return groups;
+    const terms = searchTerms(q), pn = searchNorm(searchPhrase(q));
+    const best = new Map();
+    const out = groups.map((g) => {
+      const slides = g.slides.map((sl) => ({ ...sl, rank: sl.visible ? searchScore(sl.slide, sl.slideIdx, q, null, presIdf) : -1e9 }))
+        .sort((a, b) => b.rank - a.rank);
+      const r = { ...g, slides };
+      best.set(r, slides.length && slides[0].visible ? slides[0].rank : searchSectionScore(String(g.title ?? ""), terms, pn));
+      return r;
+    });
+    return out.sort((a, b) => best.get(b) - best.get(a));
+  };
+  // Build grouped structure: all modules with their slides (tree order)
+  const treeGrouped = useMemo(() => {
     const q = search.toLowerCase().trim();
     const groups = [];
     for (const lane of (lanes || [])) {
@@ -10094,7 +10426,7 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
         const itemSlides = (item.slides || []).map((s, i) => {
           if (s.hidden) return null;
           const m = matchPresentSlide(s, i, q);
-          return { title: m ? m.title : getSlideTitle(s, i), snippet: m?.snippet, hiddenBlock: !!m?.hiddenBlock, slideIdx: i, visible: !!m };
+          return { title: m ? m.title : getSlideTitle(s, i), snippet: m?.snippet, hiddenBlock: !!m?.hiddenBlock, slideIdx: i, visible: !!m, slide: s };
         }).filter(Boolean);
         if (q && !itemSlides.some((s) => s.visible) && !searchHasAll(item.title, searchTerms(q))) continue;
         groups.push({ id: item.id, title: item.title, laneTitle: lane.title, slides: itemSlides, isCurrent: item.id === currentConceptId });
@@ -10102,6 +10434,8 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
     }
     return groups;
   }, [lanes, search, currentConceptId]);
+  // Shown order: ranked while a query is typed.
+  const grouped = useMemo(() => rankGroups(treeGrouped, search.toLowerCase().trim()), [treeGrouped, presIdf]);
   // Detour results: while a query is typed, matching hidden slides and slides
   // in collapsed lanes, listed after the presentation's own matches.
   const detourGroups = useMemo(() => {
@@ -10114,13 +10448,13 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
         (item.slides || []).forEach((s, i) => {
           if (!s.hidden && !lane.collapsed) return;
           const m = matchPresentSlide(s, i, q);
-          if (m) hits.push({ ...m, slideIdx: i, visible: true });
+          if (m) hits.push({ ...m, slideIdx: i, visible: true, slide: s });
         });
         if (hits.length) groups.push({ id: item.id, title: item.title, slides: hits, isCurrent: item.id === currentConceptId });
       }
     }
-    return groups;
-  }, [lanes, search, currentConceptId]);
+    return rankGroups(groups, q);
+  }, [lanes, search, currentConceptId, presIdf]);
 
   // A module with a title card shows a virtual card at presSlides[0] in
   // fullscreen, so raw slide index i maps to presSlides[i+1]. The TOC is
@@ -10128,11 +10462,11 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
   const presentCardOf = (id) => { for (const l of (lanes || [])) { const it = (l.items || []).find((i) => i.id === id); if (it) return !!it.presentCard; } return false; };
   const currentOffset = presentCardOf(currentConceptId) ? 1 : 0;
 
-  // Count total visible slides for footer
-  const totalSlides = useMemo(() => grouped.reduce((sum, g) => sum + g.slides.length, 0), [grouped]);
+  // Count total visible slides for footer (tree order, not the ranked order)
+  const totalSlides = useMemo(() => treeGrouped.reduce((sum, g) => sum + g.slides.length, 0), [treeGrouped]);
   const globalIndex = useMemo(() => {
     let idx = 0;
-    for (const g of grouped) {
+    for (const g of treeGrouped) {
       if (g.isCurrent) {
         // `grouped` excludes hidden slides, so map the raw slideIndex (minus any
         // title-card offset) to its position among VISIBLE slides.
@@ -10141,7 +10475,7 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
       idx += g.slides.length;
     }
     return idx;
-  }, [grouped, slideIndex, currentOffset]);
+  }, [treeGrouped, slideIndex, currentOffset]);
 
   const activeRef = useRef(null);
   useEffect(() => { if (open) requestAnimationFrame(() => { activeRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }); }); }, [slideIndex, open, currentConceptId]);
@@ -14377,10 +14711,22 @@ function ConceptRow({ item, selected, laneId, dispatch, maxTime, globalMaxSlideD
 // rendered only as React text (HighlightText); no deck value reaches a style,
 // URL or attribute. Not rendered in Present: the list panel stays mounted under
 // the Present overlay, and the Present field is found by its placeholder.
+// View state of the editor search list, which follows a deferred query dq
+// that can lag the field's query q. pending: the list still shows an older
+// query, so it shows no "No matches" and no count (no flash on a keystroke).
+// staleRows: the rows are not the field's query; Enter then searches q itself.
+function editorSearchView(q, dq, n) {
+  const pending = dq !== q;
+  return { pending, noMatches: !pending && !!q && n === 0, staleRows: pending };
+}
 function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, focusReq, focusTick, onCollapse, onOpenResult, onGrid, children }) {
   const [query, setQuery] = useState("");
   const q = query.toLowerCase().trim();
-  const rows = useMemo(() => searchDeck(lanes, q, { notes: true, sections: true }), [lanes, q]);
+  // The result list (and the result grid) follow a deferred copy of the query:
+  // typing stays responsive on a large deck while React computes the results
+  // at lower priority. The field, the count area and the open/close logic use q.
+  const dq = React.useDeferredValue ? React.useDeferredValue(q) : q;
+  const rows = useMemo(() => searchDeck(lanes, dq, { notes: true, sections: true }), [lanes, dq]);
   // Result grid (desktop): App shows it in place of the canvas. A new query shows
   // it again; opening a result (or the Canvas button) shows the canvas.
   const [gridOff, setGridOff] = useState(false);
@@ -14392,14 +14738,18 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
   const savedTop = useRef(0);   // tree scroll position when the query started
   const opened = useRef(false); // a result was opened during this query
   const scroller = () => boxRef.current?.parentElement || null;
-  const open = (i) => {
-    const r = rows[i];
+  const view = editorSearchView(q, dq, rows.length);
+  // fresh: Enter typed before the list caught up opens the top result of the
+  // field's own query (a fresh search), never a row of an older query. A click
+  // opens the row the user clicked.
+  const open = (i, fresh) => {
+    const r = fresh ? searchDeck(lanes, q, { notes: true, sections: true })[0] : rows[i];
     if (!r) return;
     opened.current = true;
     setGridOff(true);
     onOpenResult(r);
   };
-  const nav = useSearchNav(rows.length, q, {
+  const nav = useSearchNav(rows.length, dq, {
     onOpen: open,
     onEscape: () => { if (query) setQuery(""); else inputRef.current?.blur(); },
   });
@@ -14407,7 +14757,8 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
   const pickRef = useRef(null);
   pickRef.current = (i) => { nav.setSel(i); open(i); inputRef.current?.focus(); };
   const pick = useCallback((i) => pickRef.current(i), []);
-  useEffect(() => { if (onGrid) onGrid(gridOn ? { rows, sel: nav.sel, q, pick } : null); }, [gridOn, rows, nav.sel, q]);
+  // The grid shows the list's rows, so it highlights with the list's query (dq).
+  useEffect(() => { if (onGrid) onGrid(gridOn ? { rows, sel: nav.sel, q: dq, pick } : null); }, [gridOn, rows, nav.sel, dq]);
   useEffect(() => () => { if (onGrid) onGrid(null); }, []);
   // App asks for focus (Ctrl+E or "/"): on mount after the list opens, or on a tick.
   useEffect(() => {
@@ -14460,6 +14811,7 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
     // copy/paste, undo, arrows, f, e, n, g ...) may fire while the user types.
     e.stopPropagation();
     if (e.nativeEvent?.isComposing) return; // IME: Enter confirms the text
+    if (e.key === "Enter" && view.staleRows) { e.preventDefault(); if (q) open(0, true); return; }
     nav.onKey(e);
   };
   const clear = () => { setQuery(""); inputRef.current?.focus(); };
@@ -14494,10 +14846,12 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
             style={{ position: "absolute", right: 4, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", cursor: "pointer", color: T.textDim, fontSize: 13, lineHeight: 1, padding: "4px 6px" }}>✕</button>}
         </div>
         {q && <div data-testid="editor-search-count" style={{ display: "flex", justifyContent: "space-between", padding: "6px 4px 0", fontFamily: FONT.mono, fontSize: 13, color: T.textDim }}>
-          <span data-testid="editor-search-count-pos">{rows.length ? nav.sel + 1 : 0} / {rows.length}</span>
+          {view.pending
+            ? <span data-testid="editor-search-count-pending">…</span>
+            : <span data-testid="editor-search-count-pos">{rows.length ? nav.sel + 1 : 0} / {rows.length}</span>}
           {!!onGrid && !isMobile && rows.length > 0 && <button data-testid="editor-search-grid-toggle" aria-label={gridOff ? "Show result grid" : "Show canvas"} onMouseDown={(e) => e.preventDefault()} onClick={() => { setGridOff((v) => !v); inputRef.current?.focus(); }}
             style={{ background: "none", border: `1px solid ${T.border}`, borderRadius: 4, color: T.accent, cursor: "pointer", fontFamily: FONT.mono, fontSize: 13, padding: "0 8px" }}>{gridOff ? "Grid" : "Canvas"}</button>}
-          <span data-testid="editor-search-count-total">{rows.length} {rows.length === 1 ? "slide" : "slides"}</span>
+          {!view.pending && <span data-testid="editor-search-count-total">{rows.length} {rows.length === 1 ? "slide" : "slides"}</span>}
         </div>}
       </div>}
       <div ref={treeRef} style={{ display: show ? "none" : undefined }}>{children}</div>
@@ -14507,18 +14861,18 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
           prevSection = r.sectionId;
           const selected = i === nav.sel;
           return <React.Fragment key={r.key}>
-            {head && <div data-testid="editor-search-section" style={{ padding: "8px 16px 2px", fontFamily: FONT.mono, fontSize: 13, fontWeight: 700, letterSpacing: "0.04em", textTransform: "uppercase", color: r.sectionId === selectedId ? T.accent : T.textDim, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}><HighlightText text={r.sectionTitle} q={q} /></div>}
+            {head && <div data-testid="editor-search-section" style={{ padding: "8px 16px 2px", fontFamily: FONT.mono, fontSize: 13, fontWeight: 700, letterSpacing: "0.04em", textTransform: "uppercase", color: r.sectionId === selectedId ? T.accent : T.textDim, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}><HighlightText text={r.sectionTitle} q={dq} /></div>}
             <SearchResultRow
               rowRef={(el) => { if (selected) nav.selRef.current = el; }}
               testid="editor-search-row"
               onClick={() => { nav.setSel(i); open(i); inputRef.current?.focus(); }}
-              title={r.title} snippet={r.snippet} kind={r.kind} hiddenBlock={r.kind === "hidden-block"} hiddenSlide={r.hiddenSlide} q={q}
+              title={r.title} snippet={r.snippet} kind={r.kind} hiddenBlock={r.kind === "hidden-block"} hiddenSlide={r.hiddenSlide} q={dq}
               selected={selected} active={r.sectionId === selectedId && r.slideIdx === slideIndex} muted
               num={r.slideIdx + 1} size="editor"
             />
           </React.Fragment>;
         })}
-        {!rows.length && <div data-testid="editor-search-no-matches" style={{ padding: "20px 16px", fontFamily: FONT.body, fontSize: 13, color: T.textDim, textAlign: "center" }}>No matches</div>}
+        {view.noMatches && <div data-testid="editor-search-no-matches" style={{ padding: "20px 16px", fontFamily: FONT.body, fontSize: 13, color: T.textDim, textAlign: "center" }}>No matches</div>}
       </div>}
     </>
   );
@@ -23278,7 +23632,7 @@ uiSuite("search-engine", [
     const media = { blocks: [_seH("H"), { type: "image", src: "zqxsrc", alt: "data:zqxdata", color: "zqxcolor", href: "zqxhref", style: { color: "zqxstyle" }, comments: [{ text: "zqxcomment" }] }] };
     for (const q of ["zqxsrc", "zqxdata", "zqxcolor", "zqxhref", "zqxstyle", "zqxcomment"]) if (matchSlide(media, 0, q, null) !== null) throw new Error(`skip key matched: ${q}`);
   }},
-  { name: "SE6: splitHighlight keeps the text and case; length change (U+0130) and surrogate cuts give no highlight", fn: async () => {
+  { name: "SE6: splitHighlight keeps the text and case; a length change (U+0130) maps back to the original; surrogate cuts give no highlight", fn: async () => {
     const chk = (text, q, want, what) => {
       const parts = splitHighlight(text, q);
       _seEq(parts.map((p) => (p.hit ? "[" + p.t + "]" : p.t)).join(""), want, what);
@@ -23293,7 +23647,8 @@ uiSuite("search-engine", [
     chk("", "x", "", "empty text");
     chk(null, "x", "", "non-string text");
     chk("abc", "", "abc", "empty query");
-    chk("İstanbul İzmir", "stanbul", "İstanbul İzmir", "U+0130 length change: no highlight");
+    chk("İstanbul İzmir", "stanbul", "İ[stanbul] İzmir", "U+0130 length change: hit placed in the original");
+    chk("İstanbul İzmir", "istanbul", "[İstanbul] İzmir", "U+0130 folds to i: whole word");
     if (!matchSlide({ blocks: [_seH("H"), _seT("İstanbul trip")] }, 0, "stanbul", null)) throw new Error("U+0130 text: the match must still count");
     chk("😀😁", "\uDE00", "😀😁", "lone low surrogate query");
     chk("x😀y", "😀", "x[😀]y", "emoji hit");
@@ -23415,6 +23770,18 @@ uiSuite("search-engine", [
       { id: "z", title: "Z", order: 3, slides: [{ blocks: [_seH("Z0"), _seT("zqxg zqxg zqxg zqxg zqxg")] }] },
     ];
     _seEq(searchDeck([{ id: "l", items: two }], "zqxg", null).map((r) => r.key), ["x:1", "x:0", "y:1", "y:0", "z:0"], "grouped by section, equal sections in tree order");
+    const cm = [
+      { id: "far", title: "F", order: 0, slides: [{ blocks: [_seH("Mode and code"), _seT("Pick a mode. Code, code, code.")] }] },
+      { id: "md", title: "M", order: 1, slides: [{ blocks: [_seH("Other"), _seT("Try **Code**-mode today")] }] },
+    ];
+    _seEq(searchDeck([{ id: "l", items: cm }], "code mode", null).map((r) => r.sectionId), ["md", "far"], "exact phrase through markdown first; a stop mark breaks a phrase");
+    const pt = [
+      { id: "acc", title: "A", order: 0, slides: [{ blocks: [_seH("Código fonte"), _seT("INFORMAÇÃO")] }] },
+      { id: "nfd", title: "N", order: 1, slides: [{ blocks: [_seH("Outro"), _seT("o código")] }] },
+    ];
+    _seEq(searchDeck([{ id: "l", items: pt }], "CODIGO", null).map((r) => r.sectionId), ["acc", "nfd"], "accents fold both ways (NFC and NFD text)");
+    _seEq(searchDeck([{ id: "l", items: pt }], "informacao", null).map((r) => r.sectionId), ["acc"], "accent-free query finds accented text");
+    _seEq(splitHighlight("o código", "código").map((p) => (p.hit ? "[" + p.t + "]" : p.t)).join(""), "o [código]", "highlight keeps the original NFD text");
   }},
   { name: "SE10d: several words match a slide that holds every word in any field; quotes keep the exact phrase; rank phrase > one field > spread", fn: async () => {
     const spread = { blocks: [_seH("Skill library"), _seT("intro"), { type: "bullets", items: ["Agent runtime"] }] };
@@ -23475,17 +23842,17 @@ const _psnRows = () => _$$("[data-search-row='1']").filter((r) => _hfeTocPanel()
 const _psnSelIdx = () => _psnRows().findIndex((r) => r.getAttribute("aria-selected") === "true");
 const _psnCount = () => { const a = _$("[data-testid='search-count-pos']"), b = _$("[data-testid='search-count-total']"); return a && b ? `${a.textContent}|${b.textContent}` : null; };
 // Give the first two slides of the first module a known word, then return to slide 1.
-const _psnPrepare = async () => {
+const _psnPrepare = async (t0 = "alpha zqxnav first", t1 = "beta ZQXNAV second") => {
   const past = _hooks().getHistoryCounts().past;
   const s0 = _pdSel();
   if (!s0) throw new Error("no module selected");
-  _hooks().injectBlocks([_seH("PSN one"), _seT("alpha zqxnav first")]);
+  _hooks().injectBlocks([_seH("PSN one"), _seT(t0)]);
   await _wait(120);
   document.activeElement?.blur?.();
   _key("ArrowRight");
   await _waitFor(() => { const s = _pdSel(); return s && s.itemId === s0.itemId && s.slideIdx === s0.slideIdx + 1; }, 1500)
     .catch(() => { throw new Error("the first module needs 2 or more slides"); });
-  _hooks().injectBlocks([_seH("PSN two"), _seT("beta ZQXNAV second")]);
+  _hooks().injectBlocks([_seH("PSN two"), _seT(t1)]);
   await _wait(120);
   document.activeElement?.blur?.();
   _key("ArrowLeft");
@@ -23581,6 +23948,17 @@ uiSuite("present-search-nav", [
       if (!tb) throw new Error("no Present toolbar button");
       const r = tb.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
       if (!hit || !tb.closest(".vela-fs-toolbar").contains(hit)) throw new Error("the grid covers the Present toolbar");
+    } finally { await _exitFullscreen(); if (p) await _mrdUndoTo(p.past); }
+  }},
+  { name: "PSN1b: results in rank order, not tree order (exact phrase before spread words)", fn: async () => {
+    let p = null;
+    try {
+      p = await _psnPrepare("zqxra and other words then zqxrb", "the zqxra zqxrb phrase");
+      await _pdEnterPresent();
+      await _psnOpen("zqxra zqxrb");
+      await _waitFor(() => _psnRows().length === 2, 1500).catch(() => { throw new Error("expected 2 result rows, got " + _psnRows().length); });
+      const r = _psnRows().map((x) => /PSN two/.test(x.textContent) ? "two" : /PSN one/.test(x.textContent) ? "one" : "?");
+      _seEq(r.join(","), "two,one", "Present result order");
     } finally { await _exitFullscreen(); if (p) await _mrdUndoTo(p.past); }
   }},
   { name: "PSN2: no matches; Enter does nothing; Esc clears, then closes; Present stays", fn: async () => {
@@ -24182,6 +24560,126 @@ uiSuite("editor-search-grid", [
       if (JSON.stringify(_hooks().getCurrentSlideForTest()) !== slide0) throw new Error("a slide key moved or changed the hidden slide");
       if (_esRows().length !== n0) throw new Error("result count changed");
     } finally { await _esEnd(mark); }
+  }},
+]);
+// The editor result list follows a deferred query (React.useDeferredValue).
+// While it lags the field: no "No matches" / "0 / 0" flash, and an Enter
+// typed in the same tick opens the CURRENT query's top result.
+uiSuite("editor-search-deferred", [
+  { name: "ESD1: no 'No matches' or '0 / 0' flash on the first keystroke of a matching query", fn: async () => {
+    let obs = null;
+    try {
+      await _esStart();
+      const seen = [];
+      const check = () => {
+        if (_$("[data-testid='editor-search-no-matches']")) seen.push("no-matches");
+        const c = _esCount(); if (c && c.startsWith("0 / 0")) seen.push("count " + c);
+      };
+      obs = new MutationObserver(check);
+      obs.observe(document.body, { subtree: true, childList: true, characterData: true });
+      _type(_esInput(), "e"); check(); // one keystroke; "e" matches the demo deck
+      await _waitFor(() => _esRows().length > 0, 2000).catch(() => { throw new Error("no rows for 'e'"); });
+      await _wait(100);
+      if (seen.length) throw new Error("flashed while the list caught up: " + [...new Set(seen)].join(", "));
+    } finally { obs?.disconnect(); await _esEnd(null); }
+  }},
+  { name: "ESD2: Enter in the same tick as the last keystroke opens the current query's top result", fn: async () => {
+    let past = null;
+    try {
+      await _esStart();
+      past = _esPast();
+      _hooks().injectBlocks([_seH("zqxdq alpha")]); await _wait(150);
+      const s0 = _pdSel();
+      _key("ArrowRight"); await _wait(150);
+      _hooks().injectBlocks([_seH("zqxdqzz beta")]); await _wait(150);
+      const s1 = _pdSel();
+      _key("ArrowLeft"); await _wait(150);
+      _type(_esInput(), "zqxdq");
+      await _waitFor(() => _esRows().length === 2, 1500).catch(() => { throw new Error("no 2 rows for zqxdq"); });
+      if (!_pdSame(_pdSel(), s0)) throw new Error("setup: not on the first slide");
+      // Same tick: the deferred list still shows "zqxdq" (top row = slide 0).
+      _type(_esInput(), "zqxdqz"); _type(_esInput(), "zqxdqzz"); _key("Enter");
+      await _waitFor(() => _pdSame(_pdSel(), s1), 1500).catch(() => { throw new Error("Enter opened a stale row, not the zqxdqzz slide"); });
+    } finally { await _esEnd(past); }
+  }},
+  { name: "ESD3: a click on a row while the list is pending opens the clicked row", fn: async () => {
+    let past = null;
+    try {
+      await _esStart();
+      past = _esPast();
+      _hooks().injectBlocks([_seH("zqxdq alpha")]); await _wait(150);
+      const s0 = _pdSel();
+      _key("ArrowRight"); await _wait(150);
+      _hooks().injectBlocks([_seH("zqxdqzz beta")]); await _wait(150);
+      const s1 = _pdSel();
+      _type(_esInput(), "zqxdq");
+      await _waitFor(() => _esRows().length === 2, 1500).catch(() => { throw new Error("no 2 rows for zqxdq"); });
+      if (!_pdSame(_pdSel(), s1)) throw new Error("setup: not on the second slide");
+      const row0 = _esRows()[0];
+      if (!(row0.textContent || "").includes("alpha")) throw new Error("setup: first row is not the alpha slide");
+      // Same tick: the field says "zqxdqzz" (top result = beta) while the list
+      // still shows "zqxdq"; the user clicks the alpha row they see.
+      _type(_esInput(), "zqxdqzz"); row0.click();
+      await _waitFor(() => _pdSame(_pdSel(), s0), 1500).catch(() => { throw new Error("the click did not open the clicked (alpha) row"); });
+    } finally { await _esEnd(past); }
+  }},
+]);
+// The result grids (editor and Present) are fed by the search engine: they
+// show the ranked results with accent folding, highlight the original text,
+// and a card clicked while the list is pending opens that card.
+const _sgePrep = async () => {
+  const past = _esPast();
+  _hooks().injectBlocks([_seH("Código zqxsgefonte")]); await _wait(150);
+  const s0 = _pdSel();
+  _key("ArrowRight"); await _wait(150);
+  _hooks().injectBlocks([_seH("zqxsgefonte com codigo")]); await _wait(150);
+  const s1 = _pdSel();
+  _key("ArrowLeft"); await _wait(150);
+  return { past, s0, s1 };
+};
+const _sgeCardText = (c) => (c.textContent || "").replace(/\s+/g, " ");
+uiSuite("search-grid-engine", [
+  { name: "SGE1: editor grid: 'codigo zqxsgefonte' finds 'Código' first (phrase), cards in list order, hit on the accented original", fn: async () => {
+    let p = null;
+    try {
+      await _esStart();
+      p = await _sgePrep();
+      await _esType("codigo zqxsgefonte");
+      await _waitFor(() => _esgGrid() && _esgCards().length === 2, 1500).catch(() => { throw new Error("expected 2 grid cards, got " + _esgCards().length); });
+      const cards = _esgCards().map(_sgeCardText), rows = _esRows().map(_sgeCardText);
+      if (!/Código zqxsgefonte/.test(cards[0])) throw new Error("first card is not the phrase slide: " + cards[0]);
+      if (!/com codigo/.test(cards[1])) throw new Error("second card is not the spread slide: " + cards[1]);
+      if (!/Código/.test(rows[0]) || !/com codigo/.test(rows[1])) throw new Error("grid order differs from the list order");
+      const hits = [..._esgCards()[0].querySelectorAll("[data-testid='search-hit']")].map((h) => h.textContent);
+      if (!hits.includes("Código")) throw new Error("no hit on the accented original in the card: " + JSON.stringify(hits));
+    } finally { await _esEnd(p && p.past); }
+  }},
+  { name: "SGE2: Present grid: the same query, the same order, the accented hit", fn: async () => {
+    let p = null;
+    try {
+      await _esStart();
+      p = await _sgePrep();
+      await _pdEnterPresent();
+      await _psnOpen("codigo zqxsgefonte");
+      const cards = () => _$$("[data-testid='present-search-card']");
+      await _waitFor(() => _$("[data-testid='present-search-grid']") && cards().length === 2, 1500).catch(() => { throw new Error("expected 2 Present grid cards, got " + cards().length); });
+      if (!/Código zqxsgefonte/.test(_sgeCardText(cards()[0]))) throw new Error("first Present card is not the phrase slide");
+      const hits = [...cards()[0].querySelectorAll("[data-testid='search-hit']")].map((h) => h.textContent);
+      if (!hits.includes("Código")) throw new Error("no accented hit on the Present card: " + JSON.stringify(hits));
+    } finally { await _exitFullscreen(); await _esEnd(p && p.past); }
+  }},
+  { name: "SGE3: a grid card clicked while the list is pending opens that card", fn: async () => {
+    let p = null;
+    try {
+      await _esStart();
+      p = await _sgePrep();
+      await _esType("codigo zqxsgefonte");
+      await _waitFor(() => _esgGrid() && _esgCards().length === 2, 1500).catch(() => { throw new Error("no 2 grid cards"); });
+      const card1 = _esgCards()[1];
+      // Same tick: the field changes (the list is still the old query), then the user clicks the card they see.
+      _type(_esInput(), "codigo zqxsgefontezz"); card1.click();
+      await _waitFor(() => _pdSame(_pdSel(), p.s1), 1500).catch(() => { throw new Error("the card click did not open the clicked slide"); });
+    } finally { await _esEnd(p && p.past); }
   }},
 ]);
 uiSuite("editor-search-flash", [
@@ -35119,8 +35617,12 @@ export default function App() {
       // Replace the current slide's blocks (Editor UX / alignment suites: place
       // a known centered heading and assert the editor path renders it centered).
       injectBlocks: (blocks, extra) => _patchCurrent({ blocks, ...(extra || {}) }),
-      // Keep the slide object identity while its block arrangement changes. This
-      // reproduces storage/live-update renders that must not reuse old image caps.
+      // Test-only: change the block arrangement while keeping the slide object
+      // identity, to prove render caches do not reuse old image caps. No
+      // production path edits a slide in place (the reducer and the Vera engine
+      // always make new slide objects; see searchSlideData in part-slides.jsx,
+      // whose per-slide search cache relies on this). This hook does not
+      // refresh that search cache, so do not search after using it.
       mutateBlocksInPlaceForTest: (blocks, extra) => {
         const s = _localSyncState.current;
         if (!s?.selectedId) return false;

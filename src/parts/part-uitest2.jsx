@@ -5227,7 +5227,7 @@ uiSuite("search-engine", [
     const media = { blocks: [_seH("H"), { type: "image", src: "zqxsrc", alt: "data:zqxdata", color: "zqxcolor", href: "zqxhref", style: { color: "zqxstyle" }, comments: [{ text: "zqxcomment" }] }] };
     for (const q of ["zqxsrc", "zqxdata", "zqxcolor", "zqxhref", "zqxstyle", "zqxcomment"]) if (matchSlide(media, 0, q, null) !== null) throw new Error(`skip key matched: ${q}`);
   }},
-  { name: "SE6: splitHighlight keeps the text and case; length change (U+0130) and surrogate cuts give no highlight", fn: async () => {
+  { name: "SE6: splitHighlight keeps the text and case; a length change (U+0130) maps back to the original; surrogate cuts give no highlight", fn: async () => {
     const chk = (text, q, want, what) => {
       const parts = splitHighlight(text, q);
       _seEq(parts.map((p) => (p.hit ? "[" + p.t + "]" : p.t)).join(""), want, what);
@@ -5242,7 +5242,8 @@ uiSuite("search-engine", [
     chk("", "x", "", "empty text");
     chk(null, "x", "", "non-string text");
     chk("abc", "", "abc", "empty query");
-    chk("İstanbul İzmir", "stanbul", "İstanbul İzmir", "U+0130 length change: no highlight");
+    chk("İstanbul İzmir", "stanbul", "İ[stanbul] İzmir", "U+0130 length change: hit placed in the original");
+    chk("İstanbul İzmir", "istanbul", "[İstanbul] İzmir", "U+0130 folds to i: whole word");
     if (!matchSlide({ blocks: [_seH("H"), _seT("İstanbul trip")] }, 0, "stanbul", null)) throw new Error("U+0130 text: the match must still count");
     chk("😀😁", "\uDE00", "😀😁", "lone low surrogate query");
     chk("x😀y", "😀", "x[😀]y", "emoji hit");
@@ -5364,6 +5365,18 @@ uiSuite("search-engine", [
       { id: "z", title: "Z", order: 3, slides: [{ blocks: [_seH("Z0"), _seT("zqxg zqxg zqxg zqxg zqxg")] }] },
     ];
     _seEq(searchDeck([{ id: "l", items: two }], "zqxg", null).map((r) => r.key), ["x:1", "x:0", "y:1", "y:0", "z:0"], "grouped by section, equal sections in tree order");
+    const cm = [
+      { id: "far", title: "F", order: 0, slides: [{ blocks: [_seH("Mode and code"), _seT("Pick a mode. Code, code, code.")] }] },
+      { id: "md", title: "M", order: 1, slides: [{ blocks: [_seH("Other"), _seT("Try **Code**-mode today")] }] },
+    ];
+    _seEq(searchDeck([{ id: "l", items: cm }], "code mode", null).map((r) => r.sectionId), ["md", "far"], "exact phrase through markdown first; a stop mark breaks a phrase");
+    const pt = [
+      { id: "acc", title: "A", order: 0, slides: [{ blocks: [_seH("Código fonte"), _seT("INFORMAÇÃO")] }] },
+      { id: "nfd", title: "N", order: 1, slides: [{ blocks: [_seH("Outro"), _seT("o código")] }] },
+    ];
+    _seEq(searchDeck([{ id: "l", items: pt }], "CODIGO", null).map((r) => r.sectionId), ["acc", "nfd"], "accents fold both ways (NFC and NFD text)");
+    _seEq(searchDeck([{ id: "l", items: pt }], "informacao", null).map((r) => r.sectionId), ["acc"], "accent-free query finds accented text");
+    _seEq(splitHighlight("o código", "código").map((p) => (p.hit ? "[" + p.t + "]" : p.t)).join(""), "o [código]", "highlight keeps the original NFD text");
   }},
   { name: "SE10d: several words match a slide that holds every word in any field; quotes keep the exact phrase; rank phrase > one field > spread", fn: async () => {
     const spread = { blocks: [_seH("Skill library"), _seT("intro"), { type: "bullets", items: ["Agent runtime"] }] };
@@ -5424,17 +5437,17 @@ const _psnRows = () => _$$("[data-search-row='1']").filter((r) => _hfeTocPanel()
 const _psnSelIdx = () => _psnRows().findIndex((r) => r.getAttribute("aria-selected") === "true");
 const _psnCount = () => { const a = _$("[data-testid='search-count-pos']"), b = _$("[data-testid='search-count-total']"); return a && b ? `${a.textContent}|${b.textContent}` : null; };
 // Give the first two slides of the first module a known word, then return to slide 1.
-const _psnPrepare = async () => {
+const _psnPrepare = async (t0 = "alpha zqxnav first", t1 = "beta ZQXNAV second") => {
   const past = _hooks().getHistoryCounts().past;
   const s0 = _pdSel();
   if (!s0) throw new Error("no module selected");
-  _hooks().injectBlocks([_seH("PSN one"), _seT("alpha zqxnav first")]);
+  _hooks().injectBlocks([_seH("PSN one"), _seT(t0)]);
   await _wait(120);
   document.activeElement?.blur?.();
   _key("ArrowRight");
   await _waitFor(() => { const s = _pdSel(); return s && s.itemId === s0.itemId && s.slideIdx === s0.slideIdx + 1; }, 1500)
     .catch(() => { throw new Error("the first module needs 2 or more slides"); });
-  _hooks().injectBlocks([_seH("PSN two"), _seT("beta ZQXNAV second")]);
+  _hooks().injectBlocks([_seH("PSN two"), _seT(t1)]);
   await _wait(120);
   document.activeElement?.blur?.();
   _key("ArrowLeft");
@@ -5530,6 +5543,17 @@ uiSuite("present-search-nav", [
       if (!tb) throw new Error("no Present toolbar button");
       const r = tb.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
       if (!hit || !tb.closest(".vela-fs-toolbar").contains(hit)) throw new Error("the grid covers the Present toolbar");
+    } finally { await _exitFullscreen(); if (p) await _mrdUndoTo(p.past); }
+  }},
+  { name: "PSN1b: results in rank order, not tree order (exact phrase before spread words)", fn: async () => {
+    let p = null;
+    try {
+      p = await _psnPrepare("zqxra and other words then zqxrb", "the zqxra zqxrb phrase");
+      await _pdEnterPresent();
+      await _psnOpen("zqxra zqxrb");
+      await _waitFor(() => _psnRows().length === 2, 1500).catch(() => { throw new Error("expected 2 result rows, got " + _psnRows().length); });
+      const r = _psnRows().map((x) => /PSN two/.test(x.textContent) ? "two" : /PSN one/.test(x.textContent) ? "one" : "?");
+      _seEq(r.join(","), "two,one", "Present result order");
     } finally { await _exitFullscreen(); if (p) await _mrdUndoTo(p.past); }
   }},
   { name: "PSN2: no matches; Enter does nothing; Esc clears, then closes; Present stays", fn: async () => {
@@ -6131,6 +6155,126 @@ uiSuite("editor-search-grid", [
       if (JSON.stringify(_hooks().getCurrentSlideForTest()) !== slide0) throw new Error("a slide key moved or changed the hidden slide");
       if (_esRows().length !== n0) throw new Error("result count changed");
     } finally { await _esEnd(mark); }
+  }},
+]);
+// The editor result list follows a deferred query (React.useDeferredValue).
+// While it lags the field: no "No matches" / "0 / 0" flash, and an Enter
+// typed in the same tick opens the CURRENT query's top result.
+uiSuite("editor-search-deferred", [
+  { name: "ESD1: no 'No matches' or '0 / 0' flash on the first keystroke of a matching query", fn: async () => {
+    let obs = null;
+    try {
+      await _esStart();
+      const seen = [];
+      const check = () => {
+        if (_$("[data-testid='editor-search-no-matches']")) seen.push("no-matches");
+        const c = _esCount(); if (c && c.startsWith("0 / 0")) seen.push("count " + c);
+      };
+      obs = new MutationObserver(check);
+      obs.observe(document.body, { subtree: true, childList: true, characterData: true });
+      _type(_esInput(), "e"); check(); // one keystroke; "e" matches the demo deck
+      await _waitFor(() => _esRows().length > 0, 2000).catch(() => { throw new Error("no rows for 'e'"); });
+      await _wait(100);
+      if (seen.length) throw new Error("flashed while the list caught up: " + [...new Set(seen)].join(", "));
+    } finally { obs?.disconnect(); await _esEnd(null); }
+  }},
+  { name: "ESD2: Enter in the same tick as the last keystroke opens the current query's top result", fn: async () => {
+    let past = null;
+    try {
+      await _esStart();
+      past = _esPast();
+      _hooks().injectBlocks([_seH("zqxdq alpha")]); await _wait(150);
+      const s0 = _pdSel();
+      _key("ArrowRight"); await _wait(150);
+      _hooks().injectBlocks([_seH("zqxdqzz beta")]); await _wait(150);
+      const s1 = _pdSel();
+      _key("ArrowLeft"); await _wait(150);
+      _type(_esInput(), "zqxdq");
+      await _waitFor(() => _esRows().length === 2, 1500).catch(() => { throw new Error("no 2 rows for zqxdq"); });
+      if (!_pdSame(_pdSel(), s0)) throw new Error("setup: not on the first slide");
+      // Same tick: the deferred list still shows "zqxdq" (top row = slide 0).
+      _type(_esInput(), "zqxdqz"); _type(_esInput(), "zqxdqzz"); _key("Enter");
+      await _waitFor(() => _pdSame(_pdSel(), s1), 1500).catch(() => { throw new Error("Enter opened a stale row, not the zqxdqzz slide"); });
+    } finally { await _esEnd(past); }
+  }},
+  { name: "ESD3: a click on a row while the list is pending opens the clicked row", fn: async () => {
+    let past = null;
+    try {
+      await _esStart();
+      past = _esPast();
+      _hooks().injectBlocks([_seH("zqxdq alpha")]); await _wait(150);
+      const s0 = _pdSel();
+      _key("ArrowRight"); await _wait(150);
+      _hooks().injectBlocks([_seH("zqxdqzz beta")]); await _wait(150);
+      const s1 = _pdSel();
+      _type(_esInput(), "zqxdq");
+      await _waitFor(() => _esRows().length === 2, 1500).catch(() => { throw new Error("no 2 rows for zqxdq"); });
+      if (!_pdSame(_pdSel(), s1)) throw new Error("setup: not on the second slide");
+      const row0 = _esRows()[0];
+      if (!(row0.textContent || "").includes("alpha")) throw new Error("setup: first row is not the alpha slide");
+      // Same tick: the field says "zqxdqzz" (top result = beta) while the list
+      // still shows "zqxdq"; the user clicks the alpha row they see.
+      _type(_esInput(), "zqxdqzz"); row0.click();
+      await _waitFor(() => _pdSame(_pdSel(), s0), 1500).catch(() => { throw new Error("the click did not open the clicked (alpha) row"); });
+    } finally { await _esEnd(past); }
+  }},
+]);
+// The result grids (editor and Present) are fed by the search engine: they
+// show the ranked results with accent folding, highlight the original text,
+// and a card clicked while the list is pending opens that card.
+const _sgePrep = async () => {
+  const past = _esPast();
+  _hooks().injectBlocks([_seH("Código zqxsgefonte")]); await _wait(150);
+  const s0 = _pdSel();
+  _key("ArrowRight"); await _wait(150);
+  _hooks().injectBlocks([_seH("zqxsgefonte com codigo")]); await _wait(150);
+  const s1 = _pdSel();
+  _key("ArrowLeft"); await _wait(150);
+  return { past, s0, s1 };
+};
+const _sgeCardText = (c) => (c.textContent || "").replace(/\s+/g, " ");
+uiSuite("search-grid-engine", [
+  { name: "SGE1: editor grid: 'codigo zqxsgefonte' finds 'Código' first (phrase), cards in list order, hit on the accented original", fn: async () => {
+    let p = null;
+    try {
+      await _esStart();
+      p = await _sgePrep();
+      await _esType("codigo zqxsgefonte");
+      await _waitFor(() => _esgGrid() && _esgCards().length === 2, 1500).catch(() => { throw new Error("expected 2 grid cards, got " + _esgCards().length); });
+      const cards = _esgCards().map(_sgeCardText), rows = _esRows().map(_sgeCardText);
+      if (!/Código zqxsgefonte/.test(cards[0])) throw new Error("first card is not the phrase slide: " + cards[0]);
+      if (!/com codigo/.test(cards[1])) throw new Error("second card is not the spread slide: " + cards[1]);
+      if (!/Código/.test(rows[0]) || !/com codigo/.test(rows[1])) throw new Error("grid order differs from the list order");
+      const hits = [..._esgCards()[0].querySelectorAll("[data-testid='search-hit']")].map((h) => h.textContent);
+      if (!hits.includes("Código")) throw new Error("no hit on the accented original in the card: " + JSON.stringify(hits));
+    } finally { await _esEnd(p && p.past); }
+  }},
+  { name: "SGE2: Present grid: the same query, the same order, the accented hit", fn: async () => {
+    let p = null;
+    try {
+      await _esStart();
+      p = await _sgePrep();
+      await _pdEnterPresent();
+      await _psnOpen("codigo zqxsgefonte");
+      const cards = () => _$$("[data-testid='present-search-card']");
+      await _waitFor(() => _$("[data-testid='present-search-grid']") && cards().length === 2, 1500).catch(() => { throw new Error("expected 2 Present grid cards, got " + cards().length); });
+      if (!/Código zqxsgefonte/.test(_sgeCardText(cards()[0]))) throw new Error("first Present card is not the phrase slide");
+      const hits = [...cards()[0].querySelectorAll("[data-testid='search-hit']")].map((h) => h.textContent);
+      if (!hits.includes("Código")) throw new Error("no accented hit on the Present card: " + JSON.stringify(hits));
+    } finally { await _exitFullscreen(); await _esEnd(p && p.past); }
+  }},
+  { name: "SGE3: a grid card clicked while the list is pending opens that card", fn: async () => {
+    let p = null;
+    try {
+      await _esStart();
+      p = await _sgePrep();
+      await _esType("codigo zqxsgefonte");
+      await _waitFor(() => _esgGrid() && _esgCards().length === 2, 1500).catch(() => { throw new Error("no 2 grid cards"); });
+      const card1 = _esgCards()[1];
+      // Same tick: the field changes (the list is still the old query), then the user clicks the card they see.
+      _type(_esInput(), "codigo zqxsgefontezz"); card1.click();
+      await _waitFor(() => _pdSame(_pdSel(), p.s1), 1500).catch(() => { throw new Error("the card click did not open the clicked slide"); });
+    } finally { await _esEnd(p && p.past); }
   }},
 ]);
 uiSuite("editor-search-flash", [
