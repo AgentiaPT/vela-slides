@@ -536,7 +536,8 @@ phase:
 
 - **Every font sink reads the resolved theme fonts.** No renderer may keep a
   hard-coded `font-family` stack for deck content (SVG text in diagram blocks
-  included). A lint check lists `font-family` / `fontFamily` literals in the
+  included). The fallback when no `theme` is set stays the stack each block uses
+  today (Inter for funnel and cycle, §12). A lint check lists `font-family` / `fontFamily` literals in the
   block renderers and fails on a new one outside `THEME_FONTS` and `FONT`.
 - **Secondary text follows `muted`.** The renderer's dim text colour
   (`textDim`) uses `slide.mutedColor`, else `tokens.muted`, else `T.textDim`.
@@ -550,6 +551,9 @@ phase:
 
 - **Presets (v1):** `agentia`, `editorial`, `health`, `pop`, `light`, `dark`.
   Decided by the product owner, 2026-12-12.
+- **Diagram fonts:** funnel and cycle diagrams follow the theme fonts. Decks
+  without a `theme` keep Inter there, as today. Decided by the product
+  owner, 2026-12-12.
 
 ## 13. Open questions
 
