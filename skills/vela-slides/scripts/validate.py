@@ -154,6 +154,26 @@ def _is_number(v):
 # first MAX_REPORTED are kept and one line gives the number of the others.
 MAX_REPORTED = 200
 
+# Claude.ai artifact storage keeps the whole deck in one value. Its cap is a
+# platform limit; 5 MB is the documented value (not measured). The app uses the
+# same number (VELA_ARTIFACT_SAVE_MAX_BYTES in part-imports.jsx). A deck over it
+# opens, but edits made in a Claude.ai artifact cannot be saved.
+ARTIFACT_SAVE_MAX_BYTES = 5_000_000
+
+
+def deck_size_warning(deck):
+    """Return a warning string when the deck's saved size passes the Claude.ai
+    artifact cap, else None. Size = compact JSON in UTF-8, as the app saves it."""
+    try:
+        size = len(json.dumps(deck, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    except (TypeError, ValueError, RecursionError):
+        return None
+    if size <= ARTIFACT_SAVE_MAX_BYTES:
+        return None
+    return (f"Deck is {size / 1e6:.1f} MB, over the 5 MB Claude.ai artifact save limit: "
+            f"it opens, but edits made in a Claude.ai artifact will not be saved. "
+            f"Remove or shrink large images (local preview and desktop accept up to 20 MiB).")
+
 
 class _ReportLimit(Exception):
     pass
@@ -236,6 +256,9 @@ def _validate(path, errors, warnings, stats):
 
     if not isinstance(deck, dict):
         return ["Deck must be a JSON object"], warnings, stats
+    size_warning = deck_size_warning(deck)
+    if size_warning:
+        warnings.append(size_warning)
     if not deck.get("deckTitle"):
         errors.append("Missing 'deckTitle' — every deck needs a title")
     _check_session(deck, warnings)

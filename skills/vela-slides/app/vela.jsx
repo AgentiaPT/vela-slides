@@ -164,8 +164,9 @@ const velaClipboardReadSlides = async () => {
   return [];
 };
 
-const VELA_VERSION = "13.100";
+const VELA_VERSION = "13.101";
 const VELA_CHANGELOG = [
+  { v: "13.101", d: ["Pasted or dropped animated GIF, WebP and APNG images now keep their animation in the editor and in Present.", "Animated images up to about 2 MB and 2000×2000 px are kept as they are; a larger one, or one past the deck's image limit, is added as a still image, with a notice.", "A deck save the host refuses (for example, a deck that is too large) now shows a Save failed notice until a save succeeds.", "PPTX export: GIF images get the image/gif content type.", "validate and assemble warn when a deck is over the 5 MB Claude.ai save limit."] },
   { v: "13.100", d: ["Search: an exact phrase ranks first (also through bold, italic or hyphens), then words close together, then words in one field; title before body.", "Search: common words count less than rare words (deck-level weighting).", "Search: accents are optional — \"codigo\" finds \"código\" and the other way round; highlights keep the original text.", "Search: much faster on large decks (search text is prepared once per slide).", "Present search and the result grids use the same relevance order; the Present footer stays in slide order."] },
   { v: "13.98", d: ["Editor search: matched slides show as a preview grid in place of the canvas (desktop).", "Enter or a click opens the slide; the Grid / Canvas button switches back.", "Present search shows the same preview grid.", "Images, SVGs and diagrams: a click no longer opens the zoom (it reaches the slide); use the zoom badge (bottom right; keyboard and touch work). Thumbnails have no zoom badge.", "Zoom: the overlay now takes the slide background, so SVG text on a light slide stays readable."] },
   { v: "13.97", d: "Skill: the description now names the Playwright screenshot runbook for repo checkouts." },
@@ -2579,12 +2580,28 @@ const PNG_KEEP_MAX = 400000; // max data-URL length of a kept (transparent) PNG
 // image cannot be decoded or exceeds IMAGE_MAX_PIXELS, so an undecodable or
 // decompression-bomb file is rejected instead of stored raw. Without it the
 // behaviour is unchanged (chat keeps the fail-open default).
+// `opts.keepAnimation` (drop + paste): an animated GIF / WebP / APNG is kept as
+// its original bytes (a canvas re-encode keeps only the first frame), when it
+// passes animatedImageKeep (`opts.onKeep()` is then called). Otherwise it is
+// re-encoded as a still image and `opts.onStill()` is called, so the caller can
+// tell the user. A kept APNG labelled image/apng is stored as image/png (same
+// bytes): the deck raster allowlist names png only.
 function compressImage(dataUrl, maxWidth = 800, quality = 0.7, opts) {
   const strict = !!(opts && opts.strict);
+  const anim = opts && opts.keepAnimation ? animatedImageInfo(dataUrl) : null;
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
       if (strict && !((img.naturalWidth || 0) * (img.naturalHeight || 0) <= IMAGE_MAX_PIXELS)) { resolve(null); return; }
+      if (anim) {
+        // The browser decoded it (onload) and it is under the pixel cap: keep the
+        // original bytes. No resize: the slide scales it with CSS.
+        if (anim.url && animatedImageKeep(anim.url, anim, img.naturalWidth || 0, img.naturalHeight || 0)) {
+          if (typeof opts.onKeep === "function") opts.onKeep();
+          resolve(anim.url); return;
+        }
+        if (typeof opts.onStill === "function") opts.onStill();
+      }
       let w = img.width, h = img.height;
       if (w > maxWidth) { h = Math.round(h * maxWidth / w); w = maxWidth; }
       const c = document.createElement("canvas");
@@ -2614,6 +2631,141 @@ function compressImage(dataUrl, maxWidth = 800, quality = 0.7, opts) {
   });
 }
 
+// ━━━ Animated images (GIF / WebP / APNG) ━━━
+// Max data-URL length of a kept animated image (~2.2 MB of file). The bytes are
+// stored in the deck as they are, so this bounds how much one paste can grow it.
+const ANIMATED_KEEP_MAX = 3000000;
+// Max frame count of a kept animated image (bounds decode work per loop).
+const ANIMATED_MAX_FRAMES = 1000;
+// Max frame size and total pixels (size x frames) of a kept animated image. The
+// browser can hold a decoded RGBA buffer per frame; a still image is scaled down,
+// a kept animation is not, so a small file with a huge canvas is stored still.
+const ANIMATED_MAX_FRAME_PIXELS = 4e6;
+const ANIMATED_MAX_TOTAL_PIXELS = 400e6;
+// Base64 chars the walk reads from a data URL over ANIMATED_KEEP_MAX (multiple of
+// 4). Such an image is never kept; the walk only finds out whether it is animated
+// (for the "added as still" notice) without decoding the whole file.
+const ANIMATED_PREFIX_CHARS = 1000000;
+// Deck save size cap per host. Kept animations are not compressed, so without a
+// deck budget a few of them pass the host's cap and every later save fails.
+// - serve.py (local preview) and the desktop app: 20 MiB. serve.py refuses a
+//   larger body (SAVE_MAX_BYTES, parity-tested); the desktop reads up to 50 MiB.
+// - Claude.ai artifact: the whole deck is ONE window.storage key (MASTER_KEY).
+//   Its cap is a platform limit we cannot read or raise; 5 MB is the documented
+//   value, not measured. It is also the default for any host we cannot identify.
+const VELA_DECK_SAVE_MAX_BYTES = 20 * 1024 * 1024;
+const VELA_ARTIFACT_SAVE_MAX_BYTES = 5000000;
+const velaDeckSaveLimit = () => {
+  const desktop = velaHostValue("__velaAgentReady", "boolean") !== undefined || !!velaHostValue("__velaAgentInfo", "object");
+  return (VELA_LOCAL_MODE || desktop) ? VELA_DECK_SAVE_MAX_BYTES : VELA_ARTIFACT_SAVE_MAX_BYTES;
+};
+// Embedded images may fill at most 75% of the cap when a kept animation is
+// added; the rest is room for slide text, other fields and the JSON around them.
+// Past the budget a new animation is stored as a still image instead.
+const animatedDeckBudget = (limit = velaDeckSaveLimit()) => Math.floor(limit * 0.75);
+// Read-only structure walk of the image bytes. Returns { mime, frames, url } for
+// an animated image (2+ frames; frames stops counting at ANIMATED_MAX_FRAMES + 1;
+// url = canonical data URL, absent when the input is over ANIMATED_KEEP_MAX),
+// or null (still, unknown, malformed, too large to read).
+// It never decodes pixels and never trusts the declared MIME type: the format
+// comes from the magic bytes and must equal the data URL's type (fail closed).
+// Every read is bounds-checked; the walk stops at the first malformed or
+// truncated structure and counts only the frames read before it.
+function animatedImageInfo(dataUrl) {
+  if (typeof dataUrl !== "string") return null;
+  const m = /^data:image\/(gif|webp|png|apng);base64,/i.exec(dataUrl);
+  if (!m) return null;
+  const payload = dataUrl.length > ANIMATED_KEEP_MAX
+    ? dataUrl.slice(m[0].length, m[0].length + ANIMATED_PREFIX_CHARS)
+    : dataUrl.slice(m[0].length);
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(payload)) return null;
+  let bin;
+  try { bin = atob(payload); } catch (_) { return null; }
+  const n = bin.length, u8 = (i) => bin.charCodeAt(i) & 255;
+  const tag = (i) => bin.slice(i, i + 4);
+  const type = m[1].toLowerCase() === "apng" ? "png" : m[1].toLowerCase();
+  let frames = 0;
+  if (type === "gif") {
+    if (!/^GIF8[79]a/.test(bin.slice(0, 6)) || n < 13) return null;
+    let p = 13;
+    if (u8(10) & 0x80) p += 3 * (1 << ((u8(10) & 7) + 1));
+    const skipSub = () => { while (p < n) { const s = u8(p); p += 1 + s; if (s === 0) return true; } return false; };
+    for (;;) {
+      if (p >= n) break; // no trailer: browsers still play the frames read so far
+      const b = u8(p);
+      if (b === 0x3B) break;
+      if (b === 0x21) { p += 2; if (!skipSub()) break; continue; }
+      if (b !== 0x2C || p + 10 > n) break;
+      const f = u8(p + 9);
+      p += 10;
+      if (f & 0x80) p += 3 * (1 << ((f & 7) + 1));
+      p += 1; // LZW minimum code size
+      if (!skipSub()) break;
+      if (++frames > ANIMATED_MAX_FRAMES) break;
+    }
+  } else if (type === "webp") {
+    if (n < 12 || tag(0) !== "RIFF" || tag(8) !== "WEBP") return null;
+    let p = 12, anim = false;
+    while (p + 8 <= n) {
+      const t = tag(p), len = (u8(p + 4) | (u8(p + 5) << 8) | (u8(p + 6) << 16) | (u8(p + 7) << 24)) >>> 0;
+      if (t === "ANIM") anim = true;
+      else if (t === "ANMF" && ++frames > ANIMATED_MAX_FRAMES) break;
+      p += 8 + len + (len & 1);
+    }
+    if (!anim) return null;
+  } else {
+    if (bin.slice(0, 8) !== "\x89PNG\r\n\x1a\n") return null;
+    // acTL must come before the first IDAT. A frame is counted only when its
+    // fcTL is followed by image data (IDAT, or fdAT), as a decoder counts it;
+    // the count is never more than acTL declares.
+    let p = 8, declared = -1, seenIdat = false, open = false, real = 0;
+    while (p + 12 <= n) {
+      const len = ((u8(p) << 24) | (u8(p + 1) << 16) | (u8(p + 2) << 8) | u8(p + 3)) >>> 0, t = tag(p + 4);
+      if (t === "IEND") break;
+      if (t === "IDAT" || t === "fdAT") {
+        if (t === "IDAT") seenIdat = true;
+        if (open) { open = false; if (++real > ANIMATED_MAX_FRAMES) break; }
+      } else if (t === "acTL" && !seenIdat && declared < 0) {
+        if (len < 8 || p + 16 > n) return null;
+        declared = ((u8(p + 8) << 24) | (u8(p + 9) << 16) | (u8(p + 10) << 8) | u8(p + 11)) >>> 0;
+      } else if (t === "fcTL" && declared >= 0) open = true;
+      p += 12 + len;
+    }
+    frames = declared < 0 ? 0 : Math.min(declared, real);
+  }
+  if (frames < 2) return null;
+  const out = { mime: "image/" + type, frames };
+  if (dataUrl.length <= ANIMATED_KEEP_MAX) out.url = "data:" + out.mime + ";base64," + payload;
+  return out;
+}
+// Keep the original bytes only when the size, frame and pixel caps hold and
+// they also pass the deck's own raster check
+// (the same allowlist the reducer applies), so the kept value is never changed
+// or dropped later.
+function animatedImageKeep(dataUrl, anim, w, h) {
+  const px = (w > 0 && h > 0) ? w * h : Infinity;
+  return !!anim && anim.frames >= 2 && anim.frames <= ANIMATED_MAX_FRAMES
+    && px <= ANIMATED_MAX_FRAME_PIXELS && px * anim.frames <= ANIMATED_MAX_TOTAL_PIXELS
+    && typeof dataUrl === "string" && dataUrl.length <= ANIMATED_KEEP_MAX
+    && sanitizeImageDataUri(dataUrl) === dataUrl;
+}
+// Total length of the data-URL image strings in a deck value (lanes or a slide).
+// A plain bounded walk: depth-capped, and it only reads strings. Used for the
+// animatedDeckBudget check before a kept animation is added.
+// The cap clears the deepest sanitized deck: lanes → item → slide → block is 8
+// hops, then up to MAX_SUBOBJECT_DEPTH (32) hops of nested grids (MAX_BLOCK_DEPTH
+// block levels); 64 adds headroom and still bounds the recursion.
+function deckEmbeddedImageChars(v, depth = 0) {
+  if (typeof v === "string") return /^data:image\//i.test(v) ? v.length : 0;
+  if (!v || typeof v !== "object" || depth > 64) return 0;
+  let t = 0;
+  for (const k in v) if (Object.prototype.hasOwnProperty.call(v, k)) t += deckEmbeddedImageChars(v[k], depth + 1);
+  return t;
+}
+// True when a kept animation of `len` chars still fits the deck budget.
+const animatedFitsDeck = (lanes, len, budget = animatedDeckBudget()) => deckEmbeddedImageChars(lanes) + len <= budget;
+
+// ━━━ Image settings & paste helpers ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 let IMG_SETTINGS = { maxWidth: defaultBranding.imgMaxWidth, quality: defaultBranding.imgQuality };
 const compressSlideImage = (dataUrl) => compressImage(dataUrl, IMG_SETTINGS.maxWidth, IMG_SETTINGS.quality);
 
@@ -2878,8 +3030,10 @@ function bestImageGridCols(aspects, boxW, boxH, gap, fallback) {
 // visited (0 = overview grid), zoomed = that image is shown full size.
 const PASTE_MAX_IMAGES = 10;
 // Raster types accepted from an OS file drop. SVG is deliberately absent: an
-// SVG file is active markup, and the drop path only ever stores re-encoded JPEG.
-const IMAGE_DROP_MIME = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp"]);
+// SVG file is active markup. The drop path stores a re-encoded image, or the
+// original bytes of an animated GIF / WebP / APNG that passes animatedImageKeep
+// (never SVG: the format comes from the magic bytes).
+const IMAGE_DROP_MIME = new Set(["image/png", "image/apng", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp"]);
 const IMAGE_DROP_MAX_BYTES = 25 * 1024 * 1024;
 const IMAGE_DROP_MAX_FILES = 20;
 const IMAGE_MAX_PIXELS = 40e6;
@@ -3080,8 +3234,28 @@ function VelaIcon({ size = 18, color }) {
 const BASE_SIZES = { xs: "0.85rem", sm: "0.95rem", md: "1.05rem", lg: "1.2rem", xl: "1.5rem", "2xl": "2rem", "3xl": "2.6rem", "4xl": "3.2rem" };
 
 // ━━━ Style Factories & Helpers ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-const saveKV = (k, v) => window.storage.set(k, JSON.stringify(v)).catch((e) => { dbg("Storage error:", e); });
-const delKV = (k) => window.storage.delete(k).catch((e) => { dbg("Storage delete error:", e); });
+// saveKV resolves true when the host stored the value, false when it refused it
+// (for example a deck over the host's size cap). A refusal is never silent: it
+// fires "vela-save-failed" (detail.key), a later good write of that key fires
+// "vela-save-ok", and App shows a notice until then.
+const velaSaveEvent = (ok, key) => { try { window.dispatchEvent(new CustomEvent(ok ? "vela-save-ok" : "vela-save-failed", { detail: { key } })); } catch (_) { /* no window: nothing to tell */ } };
+const VELA_SAVE_SEQ = new Map(); // storage key → number of its newest write
+const saveKV = (k, v) => {
+  // No host storage (offline harness, exported page): nothing to save, so not
+  // a refusal and no notice.
+  if (typeof window === "undefined" || !window.storage || typeof window.storage.set !== "function") return Promise.resolve(false);
+  // Writes of one key can finish out of order (debounced saves overlap). Only
+  // the newest write of a key reports: an older result must neither clear the
+  // notice for a newer refusal nor raise one after a newer success.
+  const seq = (VELA_SAVE_SEQ.get(k) || 0) + 1;
+  VELA_SAVE_SEQ.set(k, seq);
+  const latest = () => VELA_SAVE_SEQ.get(k) === seq;
+  let write;
+  try { write = Promise.resolve(window.storage.set(k, JSON.stringify(v))); } catch (e) { write = Promise.reject(e); }
+  return write.then(() => { if (latest()) velaSaveEvent(true, k); return true; }, (e) => { dbg("Storage error:", e); if (latest()) velaSaveEvent(false, k); return false; });
+};
+// A deleted key cannot fail to save any more: clear its failure.
+const delKV = (k) => window.storage.delete(k).then(() => { velaSaveEvent(true, k); }, (e) => { dbg("Storage delete error:", e); });
 const extractSave = (s) => { const { chatLoading, fullscreen, lastDebug, _bootstrap, _deckEpoch, veraMode, teacherHistory, teacherLoading, reviewMode, commentsPanelOpen, ...rest } = s; if (rest.chatMessages) rest.chatMessages = rest.chatMessages.filter((m) => !m._system); return rest; };
 
 // Distributed storage: master has items with metadata only (no slides)
@@ -12492,11 +12666,18 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
   // ── Image intake: clipboard paste and OS file drop share one pipeline ──
   // Strict re-encode: an image that cannot be decoded, or is over the pixel cap,
   // resolves null and is skipped (never stored as the original bytes).
-  const compressImageStrict = (dataUrl) => compressImage(dataUrl, IMG_SETTINGS.maxWidth, IMG_SETTINGS.quality, { strict: true });
+  // An animated GIF / WebP / APNG keeps its frames (keepAnimation); one over the
+  // size or frame cap is stored still. `item` records what happened to this one
+  // image; the batch counts it only when the image is really added.
+  // item.raw is held only for a kept animation (it may be re-encoded later, at
+  // the deck budget check); other images do not keep their input in memory.
+  const compressImageStrict = (dataUrl, item) => compressImage(dataUrl, IMG_SETTINGS.maxWidth, IMG_SETTINGS.quality,
+    { strict: true, keepAnimation: true, onStill: () => { item.still = true; }, onKeep: () => { item.kept = true; item.raw = dataUrl; } });
   // One paste or one drop. Counts what happened to its images for one notice.
-  const newImageBatch = (kind) => ({ kind, epoch: deckEpochRef.current, here: 0, spill: 0, spillNum: 0, spilled: false, failed: 0, dropped: 0, rejected: 0 });
-  // Queue one image (getData() resolves the re-encoded data URL, or null).
-  const enqueueImage = useCallback((getData, batch) => {
+  const newImageBatch = (kind) => ({ kind, epoch: deckEpochRef.current, here: 0, spill: 0, spillNum: 0, spilled: false, failed: 0, dropped: 0, rejected: 0, stilled: 0, overBudget: 0 });
+  // Queue one image (getData() resolves the image data URL, or null: a
+  // re-encode, or the original bytes of a kept animation; see item).
+  const enqueueImage = useCallback((getData, batch, item) => {
     // Capture the target now. The image work below is async: the user can
     // undo, delete or edit slides, or paste again, before it ends. Pastes
     // apply one at a time, in paste order (pasteQueueRef). Each one finds its
@@ -12521,8 +12702,19 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
       if (live()) pasteRecordSuccessor(from, before, modSlides(), src);
     };
     const apply = async () => {
-      const raw = await getData();
+      let raw = await getData();
       if (deckEpochRef.current !== epoch) return;
+      // Deck budget (animatedDeckBudget): a kept animation that would take the
+      // deck's embedded images past the budget is stored as a still image, so the
+      // deck stays under the hosts' save size cap. Checked here, in the paste
+      // queue, against the live deck, so earlier images of the burst count.
+      if (raw && item && item.kept && !animatedFitsDeck(lanesRef.current, raw.length)) {
+        raw = await compressImage(item.raw, IMG_SETTINGS.maxWidth, IMG_SETTINGS.quality, { strict: true });
+        item.kept = false; item.overBudget = true;
+        if (deckEpochRef.current !== epoch) return;
+      }
+      // Count a still fallback only for an image that is added (see added()).
+      const added = () => { if (item && item.still) batch.stilled++; if (item && item.overBudget) batch.overBudget++; };
       // The reducer keeps an image src only in this canonical form (the same
       // chain sanitizeBlock runs). Use that same value here: an empty result
       // (undecodable type, canvas too large, read error) must not add an empty
@@ -12541,7 +12733,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
       if (empty && !pasteResolveTarget(target, modSlides())) {
         const before = modSlides();
         dispatch({ type: "ADD_SLIDE", id: moduleId, slide: { blocks: [{ type: "image", src: compressed }] } });
-        batch.here++;
+        batch.here++; added();
         await settle(target, before, compressed); return;
       }
       let cur = null, sizes = null;
@@ -12565,7 +12757,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
       if (curImgs >= PASTE_MAX_IMAGES) {
         dispatch({ type: "INSERT_SLIDES", id: moduleId, index: at + 1, slides: [{ blocks: [{ type: "image", src: compressed }], ...(cur.story === true ? { story: true } : {}) }] });
         if (onScreen()) dispatch({ type: "SET_SLIDE_INDEX", index: at + 1 });
-        batch.spill++; batch.spilled = true;
+        batch.spill++; batch.spilled = true; added();
         // The deck-wide number, as the slide badge shows it (not the index in this module).
         if (!batch.spillNum) batch.spillNum = deckSlideNumber(lanesRef.current, moduleId, before, at + 1);
         await settle(cur, before, compressed); return;
@@ -12600,6 +12792,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
         rememberPasteLayout(compressed, { ...cur, ...patch });
       }
       if (batch.spilled) batch.spill++; else batch.here++;
+      added();
       dispatch({ type: "UPDATE_SLIDE", id: moduleId, index: at, patch, merge: true });
       await settle(cur, before, compressed);
     };
@@ -12616,6 +12809,8 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
       if (batch.spill > 0) msg = `Added ${batch.here} here · ${batch.spill} on new slide ${batch.spillNum}` + (lost > 0 ? ` · ${lost} not added` : "");
       else if (lost > 0 && batch.kind === "paste") msg = "This image could not be pasted";
       else if (lost > 0) msg = batch.here > 0 ? `Added ${batch.here} · ${lost} not added` : `${lost} image${lost === 1 ? "" : "s"} not added`;
+      if (batch.stilled > 0) msg = (msg ? msg + " · " : "") + `${batch.stilled} animated image${batch.stilled === 1 ? "" : "s"} too large to animate, added as still`;
+      if (batch.overBudget > 0) msg = (msg ? msg + " · " : "") + `${batch.overBudget} animated image${batch.overBudget === 1 ? "" : "s"} added as still: deck image limit reached`;
       if (msg) showNavToast(msg, null, true);
     });
   }, [showNavToast]);
@@ -12649,10 +12844,11 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
     for (const item of items) {
       if (item.type.startsWith("image/")) {
         e.preventDefault(); const blob = item.getAsFile(); const reader = new FileReader();
-        const data = new Promise((res) => { reader.onload = () => res(compressImageStrict(reader.result)); reader.onerror = () => res(null); });
-        reader.readAsDataURL(blob);
         if (!batch) batch = newImageBatch("paste");
-        enqueueImage(() => data, batch);
+        const rec = {}; // this image's record (see compressImageStrict); not the clipboard item
+        const data = new Promise((res) => { reader.onload = () => res(compressImageStrict(reader.result, rec)); reader.onerror = () => res(null); });
+        reader.readAsDataURL(blob);
+        enqueueImage(() => data, batch, rec);
       }
     }
     if (batch) finishImageBatch(batch);
@@ -12705,13 +12901,13 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
     const batch = newImageBatch("drop");
     batch.rejected = rejected;
     // Read one file at a time, in drop order, as a data URL (no object URLs).
-    const read = (file) => () => new Promise((res) => {
+    const read = (file, item) => () => new Promise((res) => {
       const r = new FileReader();
-      r.onload = () => res(typeof r.result === "string" ? compressImageStrict(r.result) : null);
+      r.onload = () => res(typeof r.result === "string" ? compressImageStrict(r.result, item) : null);
       r.onerror = () => res(null);
       try { r.readAsDataURL(file); } catch { res(null); }
     });
-    for (const f of files) enqueueImage(read(f), batch);
+    for (const f of files) { const item = {}; enqueueImage(read(f, item), batch, item); }
     finishImageBatch(batch);
   }, [enqueueImage, finishImageBatch, showNavToast]);
   useEffect(() => {
@@ -23425,6 +23621,191 @@ uiSuite("wp5-image-drop", [
   }},
 ]);
 
+// ── Animated images: paste and drop keep every frame ─────────────────────
+// 48×48 two-frame GIF (red, blue) and a one-frame GIF. A canvas re-encode keeps
+// only the first frame, so the stored src must be the original GIF bytes.
+const _animGifUri = "data:image/gif;base64,R0lGODlhMAAwAIEAANweHgAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAKAAAACwAAAAAMAAwAAAITwABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh2qMSAAIfkEASgAAQAsAAAAADAAMACBHjzcAAAAAAAAAAAACE8AAQgcSLCgwYMIEypcyLChw4cQI0qcSLGixYsYM2rcyLGjx48gQ4ocSbKkyZMoU6pcybKly5cwY8qcSbOmzZs4c+rcybOnz59AgwodqjEgADs=";
+const _stillGifUri = "data:image/gif;base64,R0lGODdhMAAwAIEAANweHgAAAAAAAAAAACwAAAAAMAAwAEAITwABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh2qMSAAOw==";
+const _animWebpUri = "data:image/webp;base64,UklGRogAAABXRUJQVlA4WAoAAAACAAAALwAALwAAQU5JTQYAAAAAAAAAAABBTk1GKgAAAAAAAAAAAC8AAC8AAJABAAJWUDhMEQAAAC8vwAsAB1CPctej/4GI6H8AAEFOTUYqAAAAAAAAAAAALwAALwAAkAEAAFZQOEwRAAAALy/ACwAHUJ56lLv/gYjofwAA";
+const _animPngUri = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAIAAADYYG7QAAAACGFjVEwAAAACAAAAAPONk3AAAAAaZmNUTAAAAAAAAAAwAAAAMAAAAAAAAAAAAAIABQAAgfu6QgAAAEpJREFUeJztziEBACEAADEgCP1DEQb/5iQvtgSbZ+/xJ+t14EuoCBWhIlSEilARKkJFqAgVoSJUhIpQESpCRagIFaEiVISKUBEqF/E8AXjRfPW9AAAAGmZjVEwAAAABAAAAMAAAADAAAAAAAAAAAAACAAUAABqIUJYAAABQZmRBVAAAAAJ4nO3OMQHAIADAMEDIlOBfBWL27+nJjkRB5rPP+JN1O/AlVISKUBEqQkWoCBWhIlSEilARKkJFqAgVoSJUhIpQESpCRagIlRcfYAGWtJmGoQAAAABJRU5ErkJggg==";
+// Bytes of a data URI, optionally with a changed type label or patched bytes.
+const _animBytes = (uri) => { const bin = atob(uri.split(",")[1]); const u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i); return u8; };
+const _animPaste1 = async (u8, name, type) => { _h1Paste([new File([u8], name, { type })]); await _waitFor(() => _wp5ImgSrcs().length === 1, 10000).catch(() => { throw new Error(`${name} was not pasted`); }); return _wp5ImgSrcs()[0]; };
+const _animFile = async (uri, name) => { const bin = atob(uri.split(",")[1]); const u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i); return new File([u8], name, { type: "image/gif" }); };
+// R1 helpers: a stand-in host store for MASTER_KEY whose good and refused
+// writes finish after set delays (out-of-order results), on a slide that holds
+// one 2,000,000-char image. ctl: limit (chars), lastOk, pending (writes open).
+const _r1Dup = () => { const b = _$("[data-testid='slide-toolbar'] button[title='Duplicate slide']"); if (!b) throw new Error("no Duplicate button"); b.click(); };
+const _r1Store = async ({ okDelay, failDelay }, body) => {
+  const hadStorage = !!window.storage;
+  if (!hadStorage) { const mem = new Map(); window.storage = { get: async (k) => (mem.has(k) ? { value: mem.get(k) } : null), set: async (k, v) => { mem.set(k, v); }, delete: async (k) => { mem.delete(k); } }; }
+  const st = window.storage, orig = st.set;
+  const ctl = { limit: Infinity, lastOk: 0, pending: 0 };
+  st.set = (k, v) => {
+    if (k !== MASTER_KEY) return orig.call(st, k, v);
+    const len = String(v).length, ok = len <= ctl.limit;
+    ctl.pending++;
+    return new Promise((res, rej) => setTimeout(() => { ctl.pending--; if (ok) { ctl.lastOk = len; orig.call(st, k, v).then(res, rej); } else rej(new Error("over cap (test)")); }, ok ? okDelay : failDelay));
+  };
+  try {
+    await _wp5OnSlide("R1 order", 0, {}, async () => {
+      await _mrdInject([{ type: "heading", text: "R1 order" }, { type: "image", src: "data:image/jpeg;base64," + "A".repeat(2000000) }], { imageCols: undefined },
+        (vp) => vp?.textContent.includes("R1 order") && vp.querySelector("img") ? vp : null);
+      await _waitFor(() => ctl.lastOk >= 2000000 && ctl.pending === 0, 15000).catch(() => { throw new Error("the deck with the image was not saved"); });
+      await body(ctl);
+    });
+  } finally {
+    st.set = orig;
+    if (!hadStorage) delete window.storage;
+    _$("[data-testid='storage-save-failed-dismiss']")?.click();
+  }
+};
+uiSuite("animated-image-keep", [
+  { name: "paste an animated GIF: stored src is the original GIF, rendered img uses it", fn: async () => {
+    await _wp5OnSlide("ANIM paste", 0, {}, async () => {
+      _h1Paste([await _animFile(_animGifUri, "a.gif")]);
+      await _waitFor(() => _wp5ImgSrcs().length === 1, 10000).catch(() => { throw new Error("animated GIF was not pasted"); });
+      const src = _wp5ImgSrcs()[0];
+      if (src !== _animGifUri) throw new Error(`stored src is not the original GIF (${String(src).slice(0, 30)})`);
+      await _waitFor(() => _$$("img", _mrdViewport()).some((im) => im.getAttribute("src") === _animGifUri), 3000).catch(() => { throw new Error("slide img does not show the GIF"); });
+      _wp5NoBlob();
+    });
+  }},
+  { name: "drop an animated GIF: stored src is the original GIF", fn: async () => {
+    await _wp5OnSlide("ANIM drop", 0, {}, async (vp) => {
+      const ev = _wp5Drop(vp, [await _animFile(_animGifUri, "a.gif")]);
+      if (!ev.defaultPrevented) throw new Error("GIF drop was not taken by the slide panel");
+      await _waitFor(() => _wp5ImgSrcs().length === 1, 10000).catch(() => { throw new Error("animated GIF was not dropped"); });
+      if (_wp5ImgSrcs()[0] !== _animGifUri) throw new Error("dropped GIF lost its frames (src was re-encoded)");
+    });
+  }},
+  { name: "paste an animated WebP and an APNG (also labelled image/apng): original frames kept", fn: async () => {
+    await _wp5OnSlide("ANIM webp", 0, {}, async () => {
+      const src = await _animPaste1(_animBytes(_animWebpUri), "a.webp", "image/webp");
+      if (src !== _animWebpUri) throw new Error(`WebP was re-encoded (${String(src).slice(0, 30)})`);
+    });
+    await _wp5OnSlide("ANIM apng", 0, {}, async () => {
+      const src = await _animPaste1(_animBytes(_animPngUri), "a.png", "image/png");
+      if (src !== _animPngUri) throw new Error(`APNG was re-encoded (${String(src).slice(0, 30)})`);
+    });
+    await _wp5OnSlide("ANIM apng label", 0, {}, async () => {
+      const src = await _animPaste1(_animBytes(_animPngUri), "a.apng", "image/apng");
+      if (src !== _animPngUri) throw new Error(`image/apng was not kept as image/png (${String(src).slice(0, 30)})`);
+    });
+  }},
+  { name: "GIF bytes labelled image/png are not kept raw (type must match the bytes)", fn: async () => {
+    await _wp5OnSlide("ANIM mismatch", 0, {}, async () => {
+      const src = await _animPaste1(_animBytes(_animGifUri), "fake.png", "image/png");
+      if (src.split(",")[1] === _animGifUri.split(",")[1]) throw new Error("mislabelled GIF bytes were stored raw");
+      if (!SAFE_RASTER_DATA_IMAGE.test(src)) throw new Error("stored src is not a safe raster data URI");
+    });
+  }},
+  { name: "animated GIF over the frame-size cap: added as still, notice says so", fn: async () => {
+    await _wp5OnSlide("ANIM big canvas", 0, {}, async () => {
+      // Same frames, logical screen 2100×2100 (4.41 Mpx > ANIMATED_MAX_FRAME_PIXELS).
+      const u8 = _animBytes(_animGifUri); u8[6] = 2100 & 255; u8[7] = 2100 >> 8; u8[8] = 2100 & 255; u8[9] = 2100 >> 8;
+      const src = await _animPaste1(u8, "big.gif", "image/gif");
+      if (/^data:image\/gif/i.test(src)) throw new Error("over-cap GIF was kept raw");
+      const msg = await _waitFor(() => _wp5Toast(/too large to animate/), 5000).catch(() => { throw new Error("no 'too large to animate' notice"); });
+      if (msg !== "1 animated image too large to animate, added as still") throw new Error(`notice is ${JSON.stringify(msg)}`);
+    });
+  }},
+  { name: "deck over the animation budget: pasted GIF is stored still, notice says so", fn: async () => {
+    await _wp5OnSlide("ANIM budget", 0, {}, async () => {
+      // One filler image as large as the whole budget: any kept animation is over it.
+      const filler = "data:image/jpeg;base64," + "A".repeat(animatedDeckBudget());
+      await _mrdInject([{ type: "heading", text: "ANIM budget" }, { type: "image", src: filler }], { imageCols: undefined },
+        (vp) => vp?.textContent.includes("ANIM budget") && vp.querySelector("img") ? vp : null);
+      _h1Paste([await _animFile(_animGifUri, "a.gif")]);
+      await _waitFor(() => _wp5ImgSrcs().length === 2, 10000).catch(() => { throw new Error("GIF was not pasted"); });
+      const src = _wp5ImgSrcs()[1];
+      if (/^data:image\/gif/i.test(src)) throw new Error("GIF kept although the deck is over the animation budget");
+      if (!SAFE_RASTER_DATA_IMAGE.test(src)) throw new Error("stored src is not a safe raster data URI");
+      const msg = await _waitFor(() => _wp5Toast(/deck image limit/), 5000).catch(() => { throw new Error("no deck-limit notice"); });
+      if (msg !== "1 animated image added as still: deck image limit reached") throw new Error(`notice is ${JSON.stringify(msg)}`);
+    });
+  }},
+  { name: "V5: an over-cap animation whose slide is deleted before it lands: no 'added as still' notice", fn: async () => {
+    await _wp5OnSlide("ANIM gone", 0, {}, async () => {
+      const u8 = _animBytes(_animGifUri); u8[6] = 2100 & 255; u8[7] = 2100 >> 8; u8[8] = 2100 & 255; u8[9] = 2100 >> 8;
+      _h1Paste([new File([u8], "big.gif", { type: "image/gif" })]);
+      // Same task as the paste: delete the target slide before the image decodes.
+      const del = _$("[data-testid='slide-toolbar'] button[title^='Delete slide']");
+      if (!del) throw new Error("no Delete slide button");
+      del.click();
+      await _wait(1500);
+      const msg = _wp5Toast(/too large to animate/);
+      if (msg) throw new Error(`notice for an image that was not added: ${JSON.stringify(msg)}`);
+    });
+  }},
+  { name: "V2: a save the host refuses (Duplicate past its cap) shows Save failed until a save succeeds", fn: async () => {
+    if (VELA_LOCAL_MODE) throw new Error("battery runs in local mode; storage saves are off");
+    // The offline harness has no host storage: stand in an in-memory one.
+    const hadStorage = !!window.storage;
+    if (!hadStorage) { const mem = new Map(); window.storage = { get: async (k) => (mem.has(k) ? { value: mem.get(k) } : null), set: async (k, v) => { mem.set(k, v); }, delete: async (k) => { mem.delete(k); } }; }
+    const st = window.storage, orig = st.set;
+    let limit = Infinity, lastLen = 0, lastOk = 0;
+    // A host cap stand-in: refuse any value over `limit` chars, as a real cap would.
+    st.set = (k, v) => { if (k !== MASTER_KEY) return orig.call(st, k, v); lastLen = String(v).length; if (lastLen > limit) return Promise.reject(new Error("over cap (test)")); lastOk = lastLen; return orig.call(st, k, v); };
+    try {
+      await _wp5OnSlide("V2 cap", 0, {}, async () => {
+        const big = "data:image/jpeg;base64," + "A".repeat(2000000);
+        await _mrdInject([{ type: "heading", text: "V2 cap" }, { type: "image", src: big }], { imageCols: undefined },
+          (vp) => vp?.textContent.includes("V2 cap") && vp.querySelector("img") ? vp : null);
+        await _waitFor(() => lastOk >= 2000000, 10000).catch(() => { throw new Error("the deck with the image was not saved"); });
+        if (_$("[data-testid='storage-save-failed']")) throw new Error("Save failed shown for a good save");
+        limit = lastOk + 1000000;
+        const dup = _$("[data-testid='slide-toolbar'] button[title='Duplicate slide']");
+        if (!dup) throw new Error("no Duplicate button");
+        dup.click();
+        await _waitFor(() => _$("[data-testid='storage-save-failed']"), 10000).catch(() => { throw new Error(`no Save failed notice (last save ${lastLen} chars, cap ${limit})`); });
+        await _wait(2500);
+        if (!_$("[data-testid='storage-save-failed']")) throw new Error("Save failed notice went away before a save succeeded");
+        const dis = _$("[data-testid='storage-save-failed-dismiss']");
+        if (!dis || dis.tagName !== "BUTTON" || !dis.getAttribute("aria-label")) throw new Error("the notice's dismiss control is not a labelled button (keyboard)");
+        document.activeElement?.blur?.(); _key("z", { ctrlKey: true });
+        await _waitFor(() => !_$("[data-testid='storage-save-failed']"), 10000).catch(() => { throw new Error("Save failed notice stays after a good save"); });
+      });
+    } finally {
+      st.set = orig;
+      if (!hadStorage) delete window.storage;
+    }
+  }},
+  { name: "R1: a slow good save that lands after a newer refused save does not clear Save failed", fn: async () => {
+    await _r1Store({ okDelay: 4000, failDelay: 0 }, async (ctl) => {
+      ctl.limit = ctl.lastOk + 3000000; // one duplicate fits, two do not
+      _r1Dup();
+      await _waitFor(() => ctl.pending > 0, 10000).catch(() => { throw new Error("the first duplicate was not saved"); });
+      _r1Dup();
+      await _waitFor(() => _$("[data-testid='storage-save-failed']"), 10000).catch(() => { throw new Error("no Save failed notice for the refused save"); });
+      await _waitFor(() => ctl.pending === 0, 15000).catch(() => { throw new Error("the slow save did not finish"); });
+      await _wait(300);
+      if (!_$("[data-testid='storage-save-failed']")) throw new Error("an older good save cleared the notice for a newer refused save");
+    });
+  }},
+  { name: "R1: a slow refused save that lands after a newer good save shows no stale Save failed", fn: async () => {
+    await _r1Store({ okDelay: 0, failDelay: 4000 }, async (ctl) => {
+      ctl.limit = ctl.lastOk + 1000000; // a duplicate does not fit
+      _r1Dup();
+      await _waitFor(() => ctl.pending > 0, 10000).catch(() => { throw new Error("the duplicate save did not start"); });
+      document.activeElement?.blur?.(); _key("z", { ctrlKey: true });
+      await _waitFor(() => ctl.pending === 0, 15000).catch(() => { throw new Error("the slow refusal did not finish"); });
+      await _wait(300);
+      if (_$("[data-testid='storage-save-failed']")) throw new Error("an older refused save showed Save failed after a newer good save");
+    });
+  }},
+  { name: "paste a still GIF: re-encoded as before (not stored raw)", fn: async () => {
+    await _wp5OnSlide("ANIM still", 0, {}, async () => {
+      _h1Paste([await _animFile(_stillGifUri, "s.gif")]);
+      await _waitFor(() => _wp5ImgSrcs().length === 1, 10000).catch(() => { throw new Error("still GIF was not pasted"); });
+      const src = _wp5ImgSrcs()[0];
+      if (/^data:image\/gif/i.test(src)) throw new Error("still GIF was stored raw");
+      if (!SAFE_RASTER_DATA_IMAGE.test(src)) throw new Error("stored src is not a safe raster data URI");
+    });
+  }},
+]);
+
+// ── Slide toolbar auto-compact ───────────────────────────────────────────
 // Slide toolbar auto-compact: one row at any width; labels hide from the right.
 const _tbEl = () => _$("[data-testid='slide-toolbar']");
 const _tbButtons = () => Array.from(_tbEl()?.querySelectorAll("button") || []);
@@ -33449,6 +33830,7 @@ const pptxContentTypes = (slideCount, mediaExts, hasTables) => {
       : e === "xml" ? "application/xml"
       : e === "png" ? "image/png"
       : (e === "jpeg" || e === "jpg") ? "image/jpeg"
+      : e === "gif" ? "image/gif"
       : e === "svg" ? "image/svg+xml" : "application/octet-stream";
     return `<Default Extension="${e}" ContentType="${ct}"/>`;
   }).join("");
@@ -35475,8 +35857,8 @@ export default function App() {
     const settle = (okWrite) => {
       const q = _localSaveSeq.current;
       if (seq <= q.done) return; // a newer result or a disk load already decided
-      if (okWrite) { q.done = seq; _localDiskSig.current = sig; }
-      else if (seq === q.sent) { q.done = seq; _localDiskSig.current = null; } // file state unknown: next flush retries
+      if (okWrite) { q.done = seq; _localDiskSig.current = sig; velaSaveEvent(true, "local-file"); }
+      else if (seq === q.sent) { q.done = seq; _localDiskSig.current = null; velaSaveEvent(false, "local-file"); } // file state unknown: next flush retries
     };
     try {
       const res = window.__velaSendDeckUpdate(payload);
@@ -35551,6 +35933,19 @@ export default function App() {
     return velaHostValue("__velaSaveState", "object") || null;
   });
   const [saveFailToast, setSaveFailToast] = useState(false);
+  // Browser / artifact hosts: a deck save the host refused (saveKV or the local
+  // server). Tracked per storage key, so a later good save of another key does
+  // not hide it. Shown until that key saves again (or the user dismisses it).
+  // The desktop shell has its own save pill and toast (saveStatus), so not there.
+  const [storageSaveFailed, setStorageSaveFailed] = useState(false);
+  useEffect(() => {
+    const failed = new Set();
+    const onFail = (e) => { failed.add(e && e.detail ? e.detail.key : ""); setStorageSaveFailed(true); };
+    const onOk = (e) => { failed.delete(e && e.detail ? e.detail.key : ""); if (!failed.size) setStorageSaveFailed(false); };
+    window.addEventListener("vela-save-failed", onFail);
+    window.addEventListener("vela-save-ok", onOk);
+    return () => { window.removeEventListener("vela-save-failed", onFail); window.removeEventListener("vela-save-ok", onOk); };
+  }, []);
   const saveFailToastTimer = useRef(null);
   const prevSaveStateRef = useRef(saveStatus && saveStatus.state);
   // CR3/D6: armed = a failure toast is allowed to fire. It disarms once shown and
@@ -36491,6 +36886,14 @@ export default function App() {
         </div>
       </div>}
 
+      {storageSaveFailed && !saveStatus && <div data-testid="storage-save-failed" role="alert" style={{ position: "fixed", left: 16, bottom: 16, zIndex: 100000, maxWidth: 380, background: T.bgPanel, border: `1px solid ${T.red}`, borderLeft: `3px solid ${T.red}`, borderRadius: 8, boxShadow: "0 8px 24px rgba(0,0,0,0.35)", padding: "10px 12px", display: "flex", flexDirection: "column", gap: 4, fontFamily: FONT.body }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <span style={{ color: T.red, fontSize: 14, fontWeight: 700 }}>Save failed</span>
+          <div style={{ flex: 1 }} />
+          <button type="button" data-testid="storage-save-failed-dismiss" onClick={() => setStorageSaveFailed(false)} title="Dismiss" aria-label="Dismiss the Save failed notice" style={{ cursor: "pointer", color: T.textDim, fontSize: 14, lineHeight: 1, background: "none", border: "none", padding: 2 }}>{"✕"}</button>
+        </div>
+        <div style={{ fontSize: 13, color: T.textMuted }}>Your latest changes are not saved. The deck may be too large: remove some large or animated images (or undo), and it saves again on the next change.</div>
+      </div>}
       {/* One-shot save-failure toast (desktop). The header pill is the persistent signal; this just catches the eye once. */}
       {saveFailToast && <div data-testid="save-failed-toast" style={{ position: "fixed", left: 16, bottom: 16, zIndex: 100000, maxWidth: 340, background: T.bgPanel, border: `1px solid ${T.red}`, borderLeft: `3px solid ${T.red}`, borderRadius: 8, boxShadow: "0 12px 40px rgba(0,0,0,0.4)", padding: "12px 14px", display: "flex", flexDirection: "column", gap: 6, fontFamily: FONT.body }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>

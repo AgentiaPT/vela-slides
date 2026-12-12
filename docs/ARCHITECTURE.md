@@ -160,7 +160,11 @@ maps 1:1 to a 16:9 PPT slide (1 canvas px = 12700 EMU = 1 point).
 
 Vela uses Claude.ai's artifact `window.storage` API for persistence:
 
-- **Master key** (`vela-deck`): Core deck metadata (title, lanes, settings)
-- **Module keys** (`vela-m-{id}`): Individual module slide data (chunked to stay under 5MB limit)
+- **Master key** (`vela-deck`): the whole deck (title, lanes, slides, settings) in one value
+- **Module keys** (`vela-m-{id}`): an older format, only read to migrate a saved deck, then deleted
 
-This chunked approach allows large decks with embedded images to persist reliably.
+The artifact storage size cap per key is a platform limit. The app assumes the
+documented 5 MB (not measured) and keeps kept animated images within a budget
+under it (`velaDeckSaveLimit` / `animatedDeckBudget` in `part-imports.jsx`).
+Local preview (`serve.py`) accepts deck saves up to 20 MiB; the desktop app
+reads decks up to 50 MiB, and the app budgets to 20 MiB there too.

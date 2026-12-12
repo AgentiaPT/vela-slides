@@ -27,6 +27,7 @@ import sys, json, os, re
 # lossless, so the encoder belongs on the display path only.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _safe_term import term_text  # noqa: E402
+from validate import deck_size_warning  # noqa: E402
 
 _write = print  # the only builtin-print reference; everything else uses emit()
 
@@ -150,6 +151,10 @@ def assemble(deck_json_path, output_path=None, minify=False):
     if 'lanes' not in deck:
         emit("ERROR: JSON must have 'lanes' or 'slides'", file=sys.stderr)
         sys.exit(1)
+
+    size_warning = deck_size_warning(deck)
+    if size_warning:
+        emit(f"WARNING: {size_warning}", file=sys.stderr)
 
     deck_json_str = json.dumps(deck, ensure_ascii=False, separators=(',', ':'))
     deck_json_str = escape_for_script_context(deck_json_str)

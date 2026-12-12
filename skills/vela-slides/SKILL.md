@@ -1,6 +1,6 @@
 ---
 name: vela-slides
-version: 13.100
+version: 13.101
 updated: 2026-09-18
 description: Create presentation decks using the Vela engine. Compact DSL format — never verbose JSON. Also loads, extracts, and edits existing decks. In a repo checkout, screenshot slides with Playwright (docs/SCREENSHOTS.md).
 license: ELv2

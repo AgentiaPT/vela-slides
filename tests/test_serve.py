@@ -42,6 +42,14 @@ from serve import (
     VelaLocalServer,
     ThreadedHTTPServer,
 )
+try:
+    from serve import SAVE_MAX_BYTES
+except ImportError:  # older serve.py: the size tests fail on the assertion below
+    SAVE_MAX_BYTES = 5_000_000
+try:
+    from serve import SAVE_MAX_DEPTH, DECK_CACHE_MAX
+except ImportError:  # older serve.py: the V9 tests fail
+    SAVE_MAX_DEPTH, DECK_CACHE_MAX = 64, 8
 import agent_backend
 
 
@@ -711,12 +719,155 @@ class TestSecurity(FolderServerTestBase):
     # -- Payload limits --
 
     def test_save_oversized_413(self):
-        huge = "x" * 6_000_000
+        huge = "x" * (SAVE_MAX_BYTES + 1)
         status, _, _ = fetch(self._port, "POST", "/save/sample.vela",
                              body=huge.encode(),
                              headers={"Content-Type": "application/json",
                                       "Content-Length": str(len(huge))})
         self.assertEqual(status, 413)
+
+    # -- Deck save size limit (SAVE_MAX_BYTES, 20 MiB) --
+
+    def _deck_save_body(self, total_len, name_title="Big deck"):
+        """A deck_save body of exactly total_len bytes (one padded text block)."""
+        deck = json.loads(json.dumps(SAMPLE_DECK))
+        deck["deckTitle"] = name_title
+        base = json.dumps({"type": "deck_save", "deck": deck}).encode()
+        deck["lanes"][0]["items"][0]["slides"][0]["blocks"].append({"type": "text", "text": ""})
+        empty = json.dumps({"type": "deck_save", "deck": deck}).encode()
+        pad = total_len - len(empty)
+        self.assertGreater(pad, 0)
+        deck["lanes"][0]["items"][0]["slides"][0]["blocks"][-1]["text"] = "x" * pad
+        body = json.dumps({"type": "deck_save", "deck": deck}).encode()
+        self.assertEqual(len(body), total_len)
+        self.assertGreater(len(body), len(base))
+        return body
+
+    def test_save_limit_is_20_mib(self):
+        self.assertEqual(SAVE_MAX_BYTES, 20 * 1024 * 1024)
+
+    def test_save_6mb_deck_saves(self):
+        """A 6 MB deck (over the old 5 MB cap) now saves to disk."""
+        self._write_temp_deck("six-mb.vela")
+        body = self._deck_save_body(6_000_000, "Six MB")
+        status, _, _ = fetch(self._port, "POST", "/save/six-mb.vela", body=body)
+        self.assertEqual(status, 200)
+        with open(os.path.join(self._tmpdir, "six-mb.vela"), "r", encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["deckTitle"], "Six MB")
+
+    def test_save_at_limit_ok_and_memory_bounded(self):
+        import tracemalloc
+        self._write_temp_deck("at-limit.vela")
+        body = self._deck_save_body(SAVE_MAX_BYTES, "At limit")
+        tracemalloc.start()
+        try:
+            status, _, _ = fetch(self._port, "POST", "/save/at-limit.vela", body=body)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(status, 200)
+        # Body bytes + parsed text + the written JSON: a small multiple of the cap.
+        self.assertLess(peak, 6 * SAVE_MAX_BYTES, f"peak {peak} bytes")
+
+    def test_save_over_limit_413(self):
+        body = self._deck_save_body(SAVE_MAX_BYTES + 1, "Over limit")
+        status, _, _ = fetch(self._port, "POST", "/save/sample.vela", body=body)
+        self.assertEqual(status, 413)
+
+    def test_save_over_limit_rejected_before_body_is_read(self):
+        """An over-limit Content-Length is refused from the header alone: the
+        server answers 413 without waiting for (or buffering) the body."""
+        import socket, tracemalloc
+        tracemalloc.start()
+        try:
+            s = socket.create_connection(("127.0.0.1", self._port), timeout=5)
+            s.sendall((f"POST /save/sample.vela HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                       f"Content-Type: application/json\r\nContent-Length: {50 * SAVE_MAX_BYTES}\r\n\r\n").encode())
+            first = s.recv(64)
+            s.close()
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertIn(b" 413 ", first)
+        self.assertLess(peak, 4 * 1024 * 1024, f"peak {peak} bytes")
+
+    # -- Save write bounds (V9) --
+
+    def test_save_rejects_deep_nesting(self):
+        """A deck nested past SAVE_MAX_DEPTH is refused (400) and not written."""
+        self._write_temp_deck("deep.vela")
+        before = open(os.path.join(self._tmpdir, "deep.vela"), "rb").read()
+        deck = json.loads(json.dumps(SAMPLE_DECK))
+        deep = []
+        for _ in range(SAVE_MAX_DEPTH + 5):
+            deep = [deep]
+        deck["extra"] = deep
+        status, _, _ = fetch(self._port, "POST", "/save/deep.vela",
+                             body=json.dumps({"type": "deck_save", "deck": deck}))
+        self.assertEqual(status, 400)
+        self.assertEqual(open(os.path.join(self._tmpdir, "deep.vela"), "rb").read(), before)
+
+    def test_save_indent_output_is_bounded(self):
+        """Many small values deep in the deck must not blow up the written file
+        through indentation: the output stays a small multiple of the input."""
+        self._write_temp_deck("wide.vela")
+        deck = json.loads(json.dumps(SAMPLE_DECK))
+        node = [0] * 2_000_000
+        for _ in range(SAVE_MAX_DEPTH - 10):
+            node = [node]
+        deck["extra"] = node
+        body = json.dumps({"type": "deck_save", "deck": deck}, separators=(",", ":"))
+        self.assertLess(len(body), SAVE_MAX_BYTES)
+        status, _, _ = fetch(self._port, "POST", "/save/wide.vela", body=body)
+        self.assertEqual(status, 200)
+        path = os.path.join(self._tmpdir, "wide.vela")
+        self.assertLessEqual(os.path.getsize(path), 2 * len(body) + 65536)
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["deckTitle"], SAMPLE_DECK["deckTitle"])
+
+    def test_save_whose_written_form_passes_read_cap_is_413(self):
+        """R4: a body under SAVE_MAX_BYTES whose JSON re-encoding grows past the
+        deck read cap (numbers like 1e15 are written as 1000000000000000.0) is
+        refused with 413 and not written, so the deck stays readable."""
+        self._write_temp_deck("grow.vela")
+        path = os.path.join(self._tmpdir, "grow.vela")
+        before = open(path, "rb").read()
+        deck = json.loads(json.dumps(SAMPLE_DECK))
+        head = json.dumps({"type": "deck_save", "deck": deck})
+        n = (SAVE_MAX_BYTES - len(head) - 64) // 5
+        body = head[:-2] + ', "extra": [' + ",".join(["1e15"] * n) + "]}}"
+        self.assertLessEqual(len(body), SAVE_MAX_BYTES)
+        json.loads(body)  # well-formed
+        status, _, _ = fetch(self._port, "POST", "/save/grow.vela", body=body)
+        self.assertEqual(status, 413)
+        self.assertEqual(open(path, "rb").read(), before)
+        status, _, _ = fetch(self._port, "GET", "/grow.vela")
+        self.assertNotEqual(status, 500)
+
+    def test_handler_has_socket_timeout(self):
+        """A client that never finishes its headers is dropped (socket timeout),
+        so it cannot hold a worker thread."""
+        import socket
+        self.assertTrue(isinstance(VelaHTTPHandler.timeout, (int, float)) and 0 < VelaHTTPHandler.timeout <= 60)
+        old = VelaHTTPHandler.timeout
+        VelaHTTPHandler.timeout = 1
+        try:
+            s = socket.create_connection(("127.0.0.1", self._port), timeout=10)
+            s.sendall(b"POST /save/sample.vela HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+            t0 = time.time()
+            data = s.recv(1024)  # the server closes (b"") or answers 408 after its timeout
+            s.close()
+            self.assertLess(time.time() - t0, 8)
+            self.assertTrue(data == b"" or b"408" in data, data[:60])
+        finally:
+            VelaHTTPHandler.timeout = old
+
+    def test_deck_cache_is_bounded(self):
+        srv = self._server
+        for k in range(DECK_CACHE_MAX + 20):
+            srv.set_deck_data(f"cache-{k}.vela", {"n": k})
+        self.assertLessEqual(len(srv._deck_cache), DECK_CACHE_MAX)
+        self.assertEqual(srv.get_deck_data(f"cache-{DECK_CACHE_MAX + 19}.vela"), {"n": DECK_CACHE_MAX + 19})
 
     # -- Content-Length edge cases --
 

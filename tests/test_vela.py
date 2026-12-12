@@ -103,6 +103,7 @@ NODE_LIFEBOAT_SUITES = [
     ("tests/test_sanitizer_robustness.cjs", "Deck sanitizer robustness (total, linear time, typed)"),
     ("tests/test_search_rank.cjs",       "Search relevance (phrase, proximity, title, idf, query safety)"),
     ("tests/test_story_logic.cjs",        "Story images (state machine, drop filter, grid plans)"),
+    ("tests/test_animated_image.cjs",     "Animated GIF/WebP/APNG kept on paste and drop (structure walk, caps)"),
     ("tests/test_narrow_layout.cjs",      "Narrow (portrait) layout rules (grid columns, flow direction, safe widths)"),
     ("tests/test_reducer.cjs",            "Reducer state transitions (62 actions + UNDO/REDO)"),
     ("tests/test_engine_tools.cjs",       "Vera engine tools + ReAct caps (G1/G3/G4)"),
@@ -1904,6 +1905,25 @@ def test_integration():
             ok("validate.py passes on vela-demo.vela")
         else:
             fail("validate.py on vela-demo.vela", result.stdout + result.stderr)
+
+        # 3b. A deck over the Claude.ai artifact save cap gets a clear warning
+        # from validate.py and assemble.py; the demo deck does not.
+        if "Claude.ai" in (result.stdout + result.stderr):
+            fail("validate.py size warning on a small deck", result.stdout + result.stderr)
+        big = json.load(open(starter, encoding="utf-8"))
+        big["lanes"][0]["items"][0]["slides"][0].setdefault("blocks", []).append(
+            {"type": "image", "src": "data:image/gif;base64," + "A" * 5_200_000})
+        big_path = os.path.join(tmpdir, "big-deck.vela")
+        with open(big_path, "w", encoding="utf-8") as f:
+            json.dump(big, f)
+        for script, extra in (("validate.py", []), ("assemble.py", [os.path.join(tmpdir, "big.jsx")])):
+            r = subprocess.run([sys.executable, os.path.join(SCRIPTS, script), big_path, *extra],
+                               capture_output=True, text=True, env={**os.environ, "PYTHONPATH": SCRIPTS})
+            out = r.stdout + r.stderr
+            if "Claude.ai" in out and "5 MB" in out:
+                ok(f"{script} warns that a >5 MB deck will not save in a Claude.ai artifact")
+            else:
+                fail(f"{script} size warning", out[-400:])
 
         # 4. Assemble produces a valid artifact
         out_artifact = os.path.join(tmpdir, "assembled.jsx")

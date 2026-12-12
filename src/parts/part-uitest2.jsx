@@ -5020,6 +5020,191 @@ uiSuite("wp5-image-drop", [
   }},
 ]);
 
+// ── Animated images: paste and drop keep every frame ─────────────────────
+// 48×48 two-frame GIF (red, blue) and a one-frame GIF. A canvas re-encode keeps
+// only the first frame, so the stored src must be the original GIF bytes.
+const _animGifUri = "data:image/gif;base64,R0lGODlhMAAwAIEAANweHgAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAKAAAACwAAAAAMAAwAAAITwABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh2qMSAAIfkEASgAAQAsAAAAADAAMACBHjzcAAAAAAAAAAAACE8AAQgcSLCgwYMIEypcyLChw4cQI0qcSLGixYsYM2rcyLGjx48gQ4ocSbKkyZMoU6pcybKly5cwY8qcSbOmzZs4c+rcybOnz59AgwodqjEgADs=";
+const _stillGifUri = "data:image/gif;base64,R0lGODdhMAAwAIEAANweHgAAAAAAAAAAACwAAAAAMAAwAEAITwABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzJsqXLlzBjypxJs6bNmzhz6tzJs6fPn0CDCh2qMSAAOw==";
+const _animWebpUri = "data:image/webp;base64,UklGRogAAABXRUJQVlA4WAoAAAACAAAALwAALwAAQU5JTQYAAAAAAAAAAABBTk1GKgAAAAAAAAAAAC8AAC8AAJABAAJWUDhMEQAAAC8vwAsAB1CPctej/4GI6H8AAEFOTUYqAAAAAAAAAAAALwAALwAAkAEAAFZQOEwRAAAALy/ACwAHUJ56lLv/gYjofwAA";
+const _animPngUri = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAIAAADYYG7QAAAACGFjVEwAAAACAAAAAPONk3AAAAAaZmNUTAAAAAAAAAAwAAAAMAAAAAAAAAAAAAIABQAAgfu6QgAAAEpJREFUeJztziEBACEAADEgCP1DEQb/5iQvtgSbZ+/xJ+t14EuoCBWhIlSEilARKkJFqAgVoSJUhIpQESpCRagIFaEiVISKUBEqF/E8AXjRfPW9AAAAGmZjVEwAAAABAAAAMAAAADAAAAAAAAAAAAACAAUAABqIUJYAAABQZmRBVAAAAAJ4nO3OMQHAIADAMEDIlOBfBWL27+nJjkRB5rPP+JN1O/AlVISKUBEqQkWoCBWhIlSEilARKkJFqAgVoSJUhIpQESpCRagIlRcfYAGWtJmGoQAAAABJRU5ErkJggg==";
+// Bytes of a data URI, optionally with a changed type label or patched bytes.
+const _animBytes = (uri) => { const bin = atob(uri.split(",")[1]); const u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i); return u8; };
+const _animPaste1 = async (u8, name, type) => { _h1Paste([new File([u8], name, { type })]); await _waitFor(() => _wp5ImgSrcs().length === 1, 10000).catch(() => { throw new Error(`${name} was not pasted`); }); return _wp5ImgSrcs()[0]; };
+const _animFile = async (uri, name) => { const bin = atob(uri.split(",")[1]); const u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i); return new File([u8], name, { type: "image/gif" }); };
+// R1 helpers: a stand-in host store for MASTER_KEY whose good and refused
+// writes finish after set delays (out-of-order results), on a slide that holds
+// one 2,000,000-char image. ctl: limit (chars), lastOk, pending (writes open).
+const _r1Dup = () => { const b = _$("[data-testid='slide-toolbar'] button[title='Duplicate slide']"); if (!b) throw new Error("no Duplicate button"); b.click(); };
+const _r1Store = async ({ okDelay, failDelay }, body) => {
+  const hadStorage = !!window.storage;
+  if (!hadStorage) { const mem = new Map(); window.storage = { get: async (k) => (mem.has(k) ? { value: mem.get(k) } : null), set: async (k, v) => { mem.set(k, v); }, delete: async (k) => { mem.delete(k); } }; }
+  const st = window.storage, orig = st.set;
+  const ctl = { limit: Infinity, lastOk: 0, pending: 0 };
+  st.set = (k, v) => {
+    if (k !== MASTER_KEY) return orig.call(st, k, v);
+    const len = String(v).length, ok = len <= ctl.limit;
+    ctl.pending++;
+    return new Promise((res, rej) => setTimeout(() => { ctl.pending--; if (ok) { ctl.lastOk = len; orig.call(st, k, v).then(res, rej); } else rej(new Error("over cap (test)")); }, ok ? okDelay : failDelay));
+  };
+  try {
+    await _wp5OnSlide("R1 order", 0, {}, async () => {
+      await _mrdInject([{ type: "heading", text: "R1 order" }, { type: "image", src: "data:image/jpeg;base64," + "A".repeat(2000000) }], { imageCols: undefined },
+        (vp) => vp?.textContent.includes("R1 order") && vp.querySelector("img") ? vp : null);
+      await _waitFor(() => ctl.lastOk >= 2000000 && ctl.pending === 0, 15000).catch(() => { throw new Error("the deck with the image was not saved"); });
+      await body(ctl);
+    });
+  } finally {
+    st.set = orig;
+    if (!hadStorage) delete window.storage;
+    _$("[data-testid='storage-save-failed-dismiss']")?.click();
+  }
+};
+uiSuite("animated-image-keep", [
+  { name: "paste an animated GIF: stored src is the original GIF, rendered img uses it", fn: async () => {
+    await _wp5OnSlide("ANIM paste", 0, {}, async () => {
+      _h1Paste([await _animFile(_animGifUri, "a.gif")]);
+      await _waitFor(() => _wp5ImgSrcs().length === 1, 10000).catch(() => { throw new Error("animated GIF was not pasted"); });
+      const src = _wp5ImgSrcs()[0];
+      if (src !== _animGifUri) throw new Error(`stored src is not the original GIF (${String(src).slice(0, 30)})`);
+      await _waitFor(() => _$$("img", _mrdViewport()).some((im) => im.getAttribute("src") === _animGifUri), 3000).catch(() => { throw new Error("slide img does not show the GIF"); });
+      _wp5NoBlob();
+    });
+  }},
+  { name: "drop an animated GIF: stored src is the original GIF", fn: async () => {
+    await _wp5OnSlide("ANIM drop", 0, {}, async (vp) => {
+      const ev = _wp5Drop(vp, [await _animFile(_animGifUri, "a.gif")]);
+      if (!ev.defaultPrevented) throw new Error("GIF drop was not taken by the slide panel");
+      await _waitFor(() => _wp5ImgSrcs().length === 1, 10000).catch(() => { throw new Error("animated GIF was not dropped"); });
+      if (_wp5ImgSrcs()[0] !== _animGifUri) throw new Error("dropped GIF lost its frames (src was re-encoded)");
+    });
+  }},
+  { name: "paste an animated WebP and an APNG (also labelled image/apng): original frames kept", fn: async () => {
+    await _wp5OnSlide("ANIM webp", 0, {}, async () => {
+      const src = await _animPaste1(_animBytes(_animWebpUri), "a.webp", "image/webp");
+      if (src !== _animWebpUri) throw new Error(`WebP was re-encoded (${String(src).slice(0, 30)})`);
+    });
+    await _wp5OnSlide("ANIM apng", 0, {}, async () => {
+      const src = await _animPaste1(_animBytes(_animPngUri), "a.png", "image/png");
+      if (src !== _animPngUri) throw new Error(`APNG was re-encoded (${String(src).slice(0, 30)})`);
+    });
+    await _wp5OnSlide("ANIM apng label", 0, {}, async () => {
+      const src = await _animPaste1(_animBytes(_animPngUri), "a.apng", "image/apng");
+      if (src !== _animPngUri) throw new Error(`image/apng was not kept as image/png (${String(src).slice(0, 30)})`);
+    });
+  }},
+  { name: "GIF bytes labelled image/png are not kept raw (type must match the bytes)", fn: async () => {
+    await _wp5OnSlide("ANIM mismatch", 0, {}, async () => {
+      const src = await _animPaste1(_animBytes(_animGifUri), "fake.png", "image/png");
+      if (src.split(",")[1] === _animGifUri.split(",")[1]) throw new Error("mislabelled GIF bytes were stored raw");
+      if (!SAFE_RASTER_DATA_IMAGE.test(src)) throw new Error("stored src is not a safe raster data URI");
+    });
+  }},
+  { name: "animated GIF over the frame-size cap: added as still, notice says so", fn: async () => {
+    await _wp5OnSlide("ANIM big canvas", 0, {}, async () => {
+      // Same frames, logical screen 2100×2100 (4.41 Mpx > ANIMATED_MAX_FRAME_PIXELS).
+      const u8 = _animBytes(_animGifUri); u8[6] = 2100 & 255; u8[7] = 2100 >> 8; u8[8] = 2100 & 255; u8[9] = 2100 >> 8;
+      const src = await _animPaste1(u8, "big.gif", "image/gif");
+      if (/^data:image\/gif/i.test(src)) throw new Error("over-cap GIF was kept raw");
+      const msg = await _waitFor(() => _wp5Toast(/too large to animate/), 5000).catch(() => { throw new Error("no 'too large to animate' notice"); });
+      if (msg !== "1 animated image too large to animate, added as still") throw new Error(`notice is ${JSON.stringify(msg)}`);
+    });
+  }},
+  { name: "deck over the animation budget: pasted GIF is stored still, notice says so", fn: async () => {
+    await _wp5OnSlide("ANIM budget", 0, {}, async () => {
+      // One filler image as large as the whole budget: any kept animation is over it.
+      const filler = "data:image/jpeg;base64," + "A".repeat(animatedDeckBudget());
+      await _mrdInject([{ type: "heading", text: "ANIM budget" }, { type: "image", src: filler }], { imageCols: undefined },
+        (vp) => vp?.textContent.includes("ANIM budget") && vp.querySelector("img") ? vp : null);
+      _h1Paste([await _animFile(_animGifUri, "a.gif")]);
+      await _waitFor(() => _wp5ImgSrcs().length === 2, 10000).catch(() => { throw new Error("GIF was not pasted"); });
+      const src = _wp5ImgSrcs()[1];
+      if (/^data:image\/gif/i.test(src)) throw new Error("GIF kept although the deck is over the animation budget");
+      if (!SAFE_RASTER_DATA_IMAGE.test(src)) throw new Error("stored src is not a safe raster data URI");
+      const msg = await _waitFor(() => _wp5Toast(/deck image limit/), 5000).catch(() => { throw new Error("no deck-limit notice"); });
+      if (msg !== "1 animated image added as still: deck image limit reached") throw new Error(`notice is ${JSON.stringify(msg)}`);
+    });
+  }},
+  { name: "V5: an over-cap animation whose slide is deleted before it lands: no 'added as still' notice", fn: async () => {
+    await _wp5OnSlide("ANIM gone", 0, {}, async () => {
+      const u8 = _animBytes(_animGifUri); u8[6] = 2100 & 255; u8[7] = 2100 >> 8; u8[8] = 2100 & 255; u8[9] = 2100 >> 8;
+      _h1Paste([new File([u8], "big.gif", { type: "image/gif" })]);
+      // Same task as the paste: delete the target slide before the image decodes.
+      const del = _$("[data-testid='slide-toolbar'] button[title^='Delete slide']");
+      if (!del) throw new Error("no Delete slide button");
+      del.click();
+      await _wait(1500);
+      const msg = _wp5Toast(/too large to animate/);
+      if (msg) throw new Error(`notice for an image that was not added: ${JSON.stringify(msg)}`);
+    });
+  }},
+  { name: "V2: a save the host refuses (Duplicate past its cap) shows Save failed until a save succeeds", fn: async () => {
+    if (VELA_LOCAL_MODE) throw new Error("battery runs in local mode; storage saves are off");
+    // The offline harness has no host storage: stand in an in-memory one.
+    const hadStorage = !!window.storage;
+    if (!hadStorage) { const mem = new Map(); window.storage = { get: async (k) => (mem.has(k) ? { value: mem.get(k) } : null), set: async (k, v) => { mem.set(k, v); }, delete: async (k) => { mem.delete(k); } }; }
+    const st = window.storage, orig = st.set;
+    let limit = Infinity, lastLen = 0, lastOk = 0;
+    // A host cap stand-in: refuse any value over `limit` chars, as a real cap would.
+    st.set = (k, v) => { if (k !== MASTER_KEY) return orig.call(st, k, v); lastLen = String(v).length; if (lastLen > limit) return Promise.reject(new Error("over cap (test)")); lastOk = lastLen; return orig.call(st, k, v); };
+    try {
+      await _wp5OnSlide("V2 cap", 0, {}, async () => {
+        const big = "data:image/jpeg;base64," + "A".repeat(2000000);
+        await _mrdInject([{ type: "heading", text: "V2 cap" }, { type: "image", src: big }], { imageCols: undefined },
+          (vp) => vp?.textContent.includes("V2 cap") && vp.querySelector("img") ? vp : null);
+        await _waitFor(() => lastOk >= 2000000, 10000).catch(() => { throw new Error("the deck with the image was not saved"); });
+        if (_$("[data-testid='storage-save-failed']")) throw new Error("Save failed shown for a good save");
+        limit = lastOk + 1000000;
+        const dup = _$("[data-testid='slide-toolbar'] button[title='Duplicate slide']");
+        if (!dup) throw new Error("no Duplicate button");
+        dup.click();
+        await _waitFor(() => _$("[data-testid='storage-save-failed']"), 10000).catch(() => { throw new Error(`no Save failed notice (last save ${lastLen} chars, cap ${limit})`); });
+        await _wait(2500);
+        if (!_$("[data-testid='storage-save-failed']")) throw new Error("Save failed notice went away before a save succeeded");
+        const dis = _$("[data-testid='storage-save-failed-dismiss']");
+        if (!dis || dis.tagName !== "BUTTON" || !dis.getAttribute("aria-label")) throw new Error("the notice's dismiss control is not a labelled button (keyboard)");
+        document.activeElement?.blur?.(); _key("z", { ctrlKey: true });
+        await _waitFor(() => !_$("[data-testid='storage-save-failed']"), 10000).catch(() => { throw new Error("Save failed notice stays after a good save"); });
+      });
+    } finally {
+      st.set = orig;
+      if (!hadStorage) delete window.storage;
+    }
+  }},
+  { name: "R1: a slow good save that lands after a newer refused save does not clear Save failed", fn: async () => {
+    await _r1Store({ okDelay: 4000, failDelay: 0 }, async (ctl) => {
+      ctl.limit = ctl.lastOk + 3000000; // one duplicate fits, two do not
+      _r1Dup();
+      await _waitFor(() => ctl.pending > 0, 10000).catch(() => { throw new Error("the first duplicate was not saved"); });
+      _r1Dup();
+      await _waitFor(() => _$("[data-testid='storage-save-failed']"), 10000).catch(() => { throw new Error("no Save failed notice for the refused save"); });
+      await _waitFor(() => ctl.pending === 0, 15000).catch(() => { throw new Error("the slow save did not finish"); });
+      await _wait(300);
+      if (!_$("[data-testid='storage-save-failed']")) throw new Error("an older good save cleared the notice for a newer refused save");
+    });
+  }},
+  { name: "R1: a slow refused save that lands after a newer good save shows no stale Save failed", fn: async () => {
+    await _r1Store({ okDelay: 0, failDelay: 4000 }, async (ctl) => {
+      ctl.limit = ctl.lastOk + 1000000; // a duplicate does not fit
+      _r1Dup();
+      await _waitFor(() => ctl.pending > 0, 10000).catch(() => { throw new Error("the duplicate save did not start"); });
+      document.activeElement?.blur?.(); _key("z", { ctrlKey: true });
+      await _waitFor(() => ctl.pending === 0, 15000).catch(() => { throw new Error("the slow refusal did not finish"); });
+      await _wait(300);
+      if (_$("[data-testid='storage-save-failed']")) throw new Error("an older refused save showed Save failed after a newer good save");
+    });
+  }},
+  { name: "paste a still GIF: re-encoded as before (not stored raw)", fn: async () => {
+    await _wp5OnSlide("ANIM still", 0, {}, async () => {
+      _h1Paste([await _animFile(_stillGifUri, "s.gif")]);
+      await _waitFor(() => _wp5ImgSrcs().length === 1, 10000).catch(() => { throw new Error("still GIF was not pasted"); });
+      const src = _wp5ImgSrcs()[0];
+      if (/^data:image\/gif/i.test(src)) throw new Error("still GIF was stored raw");
+      if (!SAFE_RASTER_DATA_IMAGE.test(src)) throw new Error("stored src is not a safe raster data URI");
+    });
+  }},
+]);
+
+// ── Slide toolbar auto-compact ───────────────────────────────────────────
 // Slide toolbar auto-compact: one row at any width; labels hide from the right.
 const _tbEl = () => _$("[data-testid='slide-toolbar']");
 const _tbButtons = () => Array.from(_tbEl()?.querySelectorAll("button") || []);

@@ -164,8 +164,9 @@ const velaClipboardReadSlides = async () => {
   return [];
 };
 
-const VELA_VERSION = "13.100";
+const VELA_VERSION = "13.101";
 const VELA_CHANGELOG = [
+  { v: "13.101", d: ["Pasted or dropped animated GIF, WebP and APNG images now keep their animation in the editor and in Present.", "Animated images up to about 2 MB and 2000×2000 px are kept as they are; a larger one, or one past the deck's image limit, is added as a still image, with a notice.", "A deck save the host refuses (for example, a deck that is too large) now shows a Save failed notice until a save succeeds.", "PPTX export: GIF images get the image/gif content type.", "validate and assemble warn when a deck is over the 5 MB Claude.ai save limit."] },
   { v: "13.100", d: ["Search: an exact phrase ranks first (also through bold, italic or hyphens), then words close together, then words in one field; title before body.", "Search: common words count less than rare words (deck-level weighting).", "Search: accents are optional — \"codigo\" finds \"código\" and the other way round; highlights keep the original text.", "Search: much faster on large decks (search text is prepared once per slide).", "Present search and the result grids use the same relevance order; the Present footer stays in slide order."] },
   { v: "13.98", d: ["Editor search: matched slides show as a preview grid in place of the canvas (desktop).", "Enter or a click opens the slide; the Grid / Canvas button switches back.", "Present search shows the same preview grid.", "Images, SVGs and diagrams: a click no longer opens the zoom (it reaches the slide); use the zoom badge (bottom right; keyboard and touch work). Thumbnails have no zoom badge.", "Zoom: the overlay now takes the slide background, so SVG text on a light slide stays readable."] },
   { v: "13.97", d: "Skill: the description now names the Playwright screenshot runbook for repo checkouts." },
@@ -2579,12 +2580,28 @@ const PNG_KEEP_MAX = 400000; // max data-URL length of a kept (transparent) PNG
 // image cannot be decoded or exceeds IMAGE_MAX_PIXELS, so an undecodable or
 // decompression-bomb file is rejected instead of stored raw. Without it the
 // behaviour is unchanged (chat keeps the fail-open default).
+// `opts.keepAnimation` (drop + paste): an animated GIF / WebP / APNG is kept as
+// its original bytes (a canvas re-encode keeps only the first frame), when it
+// passes animatedImageKeep (`opts.onKeep()` is then called). Otherwise it is
+// re-encoded as a still image and `opts.onStill()` is called, so the caller can
+// tell the user. A kept APNG labelled image/apng is stored as image/png (same
+// bytes): the deck raster allowlist names png only.
 function compressImage(dataUrl, maxWidth = 800, quality = 0.7, opts) {
   const strict = !!(opts && opts.strict);
+  const anim = opts && opts.keepAnimation ? animatedImageInfo(dataUrl) : null;
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
       if (strict && !((img.naturalWidth || 0) * (img.naturalHeight || 0) <= IMAGE_MAX_PIXELS)) { resolve(null); return; }
+      if (anim) {
+        // The browser decoded it (onload) and it is under the pixel cap: keep the
+        // original bytes. No resize: the slide scales it with CSS.
+        if (anim.url && animatedImageKeep(anim.url, anim, img.naturalWidth || 0, img.naturalHeight || 0)) {
+          if (typeof opts.onKeep === "function") opts.onKeep();
+          resolve(anim.url); return;
+        }
+        if (typeof opts.onStill === "function") opts.onStill();
+      }
       let w = img.width, h = img.height;
       if (w > maxWidth) { h = Math.round(h * maxWidth / w); w = maxWidth; }
       const c = document.createElement("canvas");
@@ -2614,6 +2631,141 @@ function compressImage(dataUrl, maxWidth = 800, quality = 0.7, opts) {
   });
 }
 
+// ━━━ Animated images (GIF / WebP / APNG) ━━━
+// Max data-URL length of a kept animated image (~2.2 MB of file). The bytes are
+// stored in the deck as they are, so this bounds how much one paste can grow it.
+const ANIMATED_KEEP_MAX = 3000000;
+// Max frame count of a kept animated image (bounds decode work per loop).
+const ANIMATED_MAX_FRAMES = 1000;
+// Max frame size and total pixels (size x frames) of a kept animated image. The
+// browser can hold a decoded RGBA buffer per frame; a still image is scaled down,
+// a kept animation is not, so a small file with a huge canvas is stored still.
+const ANIMATED_MAX_FRAME_PIXELS = 4e6;
+const ANIMATED_MAX_TOTAL_PIXELS = 400e6;
+// Base64 chars the walk reads from a data URL over ANIMATED_KEEP_MAX (multiple of
+// 4). Such an image is never kept; the walk only finds out whether it is animated
+// (for the "added as still" notice) without decoding the whole file.
+const ANIMATED_PREFIX_CHARS = 1000000;
+// Deck save size cap per host. Kept animations are not compressed, so without a
+// deck budget a few of them pass the host's cap and every later save fails.
+// - serve.py (local preview) and the desktop app: 20 MiB. serve.py refuses a
+//   larger body (SAVE_MAX_BYTES, parity-tested); the desktop reads up to 50 MiB.
+// - Claude.ai artifact: the whole deck is ONE window.storage key (MASTER_KEY).
+//   Its cap is a platform limit we cannot read or raise; 5 MB is the documented
+//   value, not measured. It is also the default for any host we cannot identify.
+const VELA_DECK_SAVE_MAX_BYTES = 20 * 1024 * 1024;
+const VELA_ARTIFACT_SAVE_MAX_BYTES = 5000000;
+const velaDeckSaveLimit = () => {
+  const desktop = velaHostValue("__velaAgentReady", "boolean") !== undefined || !!velaHostValue("__velaAgentInfo", "object");
+  return (VELA_LOCAL_MODE || desktop) ? VELA_DECK_SAVE_MAX_BYTES : VELA_ARTIFACT_SAVE_MAX_BYTES;
+};
+// Embedded images may fill at most 75% of the cap when a kept animation is
+// added; the rest is room for slide text, other fields and the JSON around them.
+// Past the budget a new animation is stored as a still image instead.
+const animatedDeckBudget = (limit = velaDeckSaveLimit()) => Math.floor(limit * 0.75);
+// Read-only structure walk of the image bytes. Returns { mime, frames, url } for
+// an animated image (2+ frames; frames stops counting at ANIMATED_MAX_FRAMES + 1;
+// url = canonical data URL, absent when the input is over ANIMATED_KEEP_MAX),
+// or null (still, unknown, malformed, too large to read).
+// It never decodes pixels and never trusts the declared MIME type: the format
+// comes from the magic bytes and must equal the data URL's type (fail closed).
+// Every read is bounds-checked; the walk stops at the first malformed or
+// truncated structure and counts only the frames read before it.
+function animatedImageInfo(dataUrl) {
+  if (typeof dataUrl !== "string") return null;
+  const m = /^data:image\/(gif|webp|png|apng);base64,/i.exec(dataUrl);
+  if (!m) return null;
+  const payload = dataUrl.length > ANIMATED_KEEP_MAX
+    ? dataUrl.slice(m[0].length, m[0].length + ANIMATED_PREFIX_CHARS)
+    : dataUrl.slice(m[0].length);
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(payload)) return null;
+  let bin;
+  try { bin = atob(payload); } catch (_) { return null; }
+  const n = bin.length, u8 = (i) => bin.charCodeAt(i) & 255;
+  const tag = (i) => bin.slice(i, i + 4);
+  const type = m[1].toLowerCase() === "apng" ? "png" : m[1].toLowerCase();
+  let frames = 0;
+  if (type === "gif") {
+    if (!/^GIF8[79]a/.test(bin.slice(0, 6)) || n < 13) return null;
+    let p = 13;
+    if (u8(10) & 0x80) p += 3 * (1 << ((u8(10) & 7) + 1));
+    const skipSub = () => { while (p < n) { const s = u8(p); p += 1 + s; if (s === 0) return true; } return false; };
+    for (;;) {
+      if (p >= n) break; // no trailer: browsers still play the frames read so far
+      const b = u8(p);
+      if (b === 0x3B) break;
+      if (b === 0x21) { p += 2; if (!skipSub()) break; continue; }
+      if (b !== 0x2C || p + 10 > n) break;
+      const f = u8(p + 9);
+      p += 10;
+      if (f & 0x80) p += 3 * (1 << ((f & 7) + 1));
+      p += 1; // LZW minimum code size
+      if (!skipSub()) break;
+      if (++frames > ANIMATED_MAX_FRAMES) break;
+    }
+  } else if (type === "webp") {
+    if (n < 12 || tag(0) !== "RIFF" || tag(8) !== "WEBP") return null;
+    let p = 12, anim = false;
+    while (p + 8 <= n) {
+      const t = tag(p), len = (u8(p + 4) | (u8(p + 5) << 8) | (u8(p + 6) << 16) | (u8(p + 7) << 24)) >>> 0;
+      if (t === "ANIM") anim = true;
+      else if (t === "ANMF" && ++frames > ANIMATED_MAX_FRAMES) break;
+      p += 8 + len + (len & 1);
+    }
+    if (!anim) return null;
+  } else {
+    if (bin.slice(0, 8) !== "\x89PNG\r\n\x1a\n") return null;
+    // acTL must come before the first IDAT. A frame is counted only when its
+    // fcTL is followed by image data (IDAT, or fdAT), as a decoder counts it;
+    // the count is never more than acTL declares.
+    let p = 8, declared = -1, seenIdat = false, open = false, real = 0;
+    while (p + 12 <= n) {
+      const len = ((u8(p) << 24) | (u8(p + 1) << 16) | (u8(p + 2) << 8) | u8(p + 3)) >>> 0, t = tag(p + 4);
+      if (t === "IEND") break;
+      if (t === "IDAT" || t === "fdAT") {
+        if (t === "IDAT") seenIdat = true;
+        if (open) { open = false; if (++real > ANIMATED_MAX_FRAMES) break; }
+      } else if (t === "acTL" && !seenIdat && declared < 0) {
+        if (len < 8 || p + 16 > n) return null;
+        declared = ((u8(p + 8) << 24) | (u8(p + 9) << 16) | (u8(p + 10) << 8) | u8(p + 11)) >>> 0;
+      } else if (t === "fcTL" && declared >= 0) open = true;
+      p += 12 + len;
+    }
+    frames = declared < 0 ? 0 : Math.min(declared, real);
+  }
+  if (frames < 2) return null;
+  const out = { mime: "image/" + type, frames };
+  if (dataUrl.length <= ANIMATED_KEEP_MAX) out.url = "data:" + out.mime + ";base64," + payload;
+  return out;
+}
+// Keep the original bytes only when the size, frame and pixel caps hold and
+// they also pass the deck's own raster check
+// (the same allowlist the reducer applies), so the kept value is never changed
+// or dropped later.
+function animatedImageKeep(dataUrl, anim, w, h) {
+  const px = (w > 0 && h > 0) ? w * h : Infinity;
+  return !!anim && anim.frames >= 2 && anim.frames <= ANIMATED_MAX_FRAMES
+    && px <= ANIMATED_MAX_FRAME_PIXELS && px * anim.frames <= ANIMATED_MAX_TOTAL_PIXELS
+    && typeof dataUrl === "string" && dataUrl.length <= ANIMATED_KEEP_MAX
+    && sanitizeImageDataUri(dataUrl) === dataUrl;
+}
+// Total length of the data-URL image strings in a deck value (lanes or a slide).
+// A plain bounded walk: depth-capped, and it only reads strings. Used for the
+// animatedDeckBudget check before a kept animation is added.
+// The cap clears the deepest sanitized deck: lanes → item → slide → block is 8
+// hops, then up to MAX_SUBOBJECT_DEPTH (32) hops of nested grids (MAX_BLOCK_DEPTH
+// block levels); 64 adds headroom and still bounds the recursion.
+function deckEmbeddedImageChars(v, depth = 0) {
+  if (typeof v === "string") return /^data:image\//i.test(v) ? v.length : 0;
+  if (!v || typeof v !== "object" || depth > 64) return 0;
+  let t = 0;
+  for (const k in v) if (Object.prototype.hasOwnProperty.call(v, k)) t += deckEmbeddedImageChars(v[k], depth + 1);
+  return t;
+}
+// True when a kept animation of `len` chars still fits the deck budget.
+const animatedFitsDeck = (lanes, len, budget = animatedDeckBudget()) => deckEmbeddedImageChars(lanes) + len <= budget;
+
+// ━━━ Image settings & paste helpers ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 let IMG_SETTINGS = { maxWidth: defaultBranding.imgMaxWidth, quality: defaultBranding.imgQuality };
 const compressSlideImage = (dataUrl) => compressImage(dataUrl, IMG_SETTINGS.maxWidth, IMG_SETTINGS.quality);
 
@@ -2878,8 +3030,10 @@ function bestImageGridCols(aspects, boxW, boxH, gap, fallback) {
 // visited (0 = overview grid), zoomed = that image is shown full size.
 const PASTE_MAX_IMAGES = 10;
 // Raster types accepted from an OS file drop. SVG is deliberately absent: an
-// SVG file is active markup, and the drop path only ever stores re-encoded JPEG.
-const IMAGE_DROP_MIME = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp"]);
+// SVG file is active markup. The drop path stores a re-encoded image, or the
+// original bytes of an animated GIF / WebP / APNG that passes animatedImageKeep
+// (never SVG: the format comes from the magic bytes).
+const IMAGE_DROP_MIME = new Set(["image/png", "image/apng", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp"]);
 const IMAGE_DROP_MAX_BYTES = 25 * 1024 * 1024;
 const IMAGE_DROP_MAX_FILES = 20;
 const IMAGE_MAX_PIXELS = 40e6;
@@ -3080,8 +3234,28 @@ function VelaIcon({ size = 18, color }) {
 const BASE_SIZES = { xs: "0.85rem", sm: "0.95rem", md: "1.05rem", lg: "1.2rem", xl: "1.5rem", "2xl": "2rem", "3xl": "2.6rem", "4xl": "3.2rem" };
 
 // ━━━ Style Factories & Helpers ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-const saveKV = (k, v) => window.storage.set(k, JSON.stringify(v)).catch((e) => { dbg("Storage error:", e); });
-const delKV = (k) => window.storage.delete(k).catch((e) => { dbg("Storage delete error:", e); });
+// saveKV resolves true when the host stored the value, false when it refused it
+// (for example a deck over the host's size cap). A refusal is never silent: it
+// fires "vela-save-failed" (detail.key), a later good write of that key fires
+// "vela-save-ok", and App shows a notice until then.
+const velaSaveEvent = (ok, key) => { try { window.dispatchEvent(new CustomEvent(ok ? "vela-save-ok" : "vela-save-failed", { detail: { key } })); } catch (_) { /* no window: nothing to tell */ } };
+const VELA_SAVE_SEQ = new Map(); // storage key → number of its newest write
+const saveKV = (k, v) => {
+  // No host storage (offline harness, exported page): nothing to save, so not
+  // a refusal and no notice.
+  if (typeof window === "undefined" || !window.storage || typeof window.storage.set !== "function") return Promise.resolve(false);
+  // Writes of one key can finish out of order (debounced saves overlap). Only
+  // the newest write of a key reports: an older result must neither clear the
+  // notice for a newer refusal nor raise one after a newer success.
+  const seq = (VELA_SAVE_SEQ.get(k) || 0) + 1;
+  VELA_SAVE_SEQ.set(k, seq);
+  const latest = () => VELA_SAVE_SEQ.get(k) === seq;
+  let write;
+  try { write = Promise.resolve(window.storage.set(k, JSON.stringify(v))); } catch (e) { write = Promise.reject(e); }
+  return write.then(() => { if (latest()) velaSaveEvent(true, k); return true; }, (e) => { dbg("Storage error:", e); if (latest()) velaSaveEvent(false, k); return false; });
+};
+// A deleted key cannot fail to save any more: clear its failure.
+const delKV = (k) => window.storage.delete(k).then(() => { velaSaveEvent(true, k); }, (e) => { dbg("Storage delete error:", e); });
 const extractSave = (s) => { const { chatLoading, fullscreen, lastDebug, _bootstrap, _deckEpoch, veraMode, teacherHistory, teacherLoading, reviewMode, commentsPanelOpen, ...rest } = s; if (rest.chatMessages) rest.chatMessages = rest.chatMessages.filter((m) => !m._system); return rest; };
 
 // Distributed storage: master has items with metadata only (no slides)

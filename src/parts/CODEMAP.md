@@ -18,12 +18,14 @@ that symbol in the named part for the line. No line numbers here — they rot.
 - Deck-ingress key allowlists: SAFE_SLIDE_KEYS SAFE_BLOCK_KEYS SLIDE_NUMERIC_BOUNDS SLIDE_KEYWORD_OK clampDeckNumber MAX_BLOCK_DEPTH BLOCK_ARRAY_KEYS BLOCK_TEXT_LIMITS BLOCK_TOKEN_MAX BLOCK_STRING_TOKEN_KEYS BLOCK_SIZE_TOKEN_KEYS BLOCK_STRING_KEYS
 - Block sub-items (elements of `items` / `quadrants`, and their nested `items`): SUBITEM_MAX_COUNT SUBITEM_MAX_STRING SUBITEM_ICON_MAX SUBITEM_TEXT_KEYS SUBITEM_LIST_LIMITS SUBITEM_POINT_RULE SUBITEM_SIDE_RULE SUBITEM_LIST_RULE SUBITEM_DEFAULT_RULE SUBITEM_QUADRANT_RULE SUBITEM_RULES sanitizeSubItem sanitizeSubItems sanitizeBlock VALID_COMMENT_STATUSES MAX_COMMENTS sanitizeComment
 - Offline Study Notes sanitizer: sanitizeStudyNotes sanitizeSlide stableIdFrom sanitizeItem resanitizeLoadedLanes clampBrandingNumber BRANDING_NUMERIC_BOUNDS BRANDING_TEXT_LIMITS BRANDING_TEXT_MAX BRANDING_COLOR_KEYS BRANDING_LOGO_POSITIONS sanitizeBranding resanitizeLoadedBranding KEEPABLE_DECK_ID isKeepableDeckId adoptPriorDeckIds localDeckPayload validateAndSanitizeDeck
-- Image Compression: PNG_KEEP_MAX compressImage IMG_SETTINGS compressSlideImage imageAspect imageNaturalSize PASTE_TITLE_BLOCKS pasteImageLayout pasteSplitFlex PASTE_TEXT_METRICS pasteBodyEstimate pasteLayoutArea pasteBodyProbe gridColsFor IMAGE_LEAD_AREA_SHARE imageGridPlan bestImageGridCols
+- Image Compression: PNG_KEEP_MAX compressImage
+- Animated images (GIF / WebP / APNG): ANIMATED_KEEP_MAX ANIMATED_MAX_FRAMES ANIMATED_MAX_FRAME_PIXELS ANIMATED_MAX_TOTAL_PIXELS ANIMATED_PREFIX_CHARS VELA_DECK_SAVE_MAX_BYTES VELA_ARTIFACT_SAVE_MAX_BYTES velaDeckSaveLimit animatedDeckBudget animatedImageInfo animatedImageKeep deckEmbeddedImageChars animatedFitsDeck
+- Image settings & paste helpers: IMG_SETTINGS compressSlideImage imageAspect imageNaturalSize PASTE_TITLE_BLOCKS pasteImageLayout pasteSplitFlex PASTE_TEXT_METRICS pasteBodyEstimate pasteLayoutArea pasteBodyProbe gridColsFor IMAGE_LEAD_AREA_SHARE imageGridPlan bestImageGridCols
 - Story images (present a slide's images one by one): PASTE_MAX_IMAGES IMAGE_DROP_MIME IMAGE_DROP_MAX_BYTES IMAGE_DROP_MAX_FILES IMAGE_MAX_PIXELS storyImageList storyIsActive storyEntry storyNext storyPrev storyEsc imageDropFiles deckSlideNumber IMAGE_ASPECT_CACHE rememberImageAspect PASTE_LAYOUT_OWNED pasteLayoutSig rememberPasteLayout PASTE_SLIDE_SUCC pasteResolveTarget pasteRecordSuccessor
 - Status & Importance Meta: STATUSES STATUS_META IMP
 - Themes: themes T statusColor FONT buildTitleCardSlide
 - Vela Logo Icon: VelaIcon BASE_SIZES
-- Style Factories & Helpers: saveKV delKV extractSave extractMaster collectComments formatCommentsForAgent allItemIds findItem fmtSize fmtTime fmtTimeMin visibleSlides sumDurations sumVisibleDurations
+- Style Factories & Helpers: velaSaveEvent VELA_SAVE_SEQ saveKV delKV extractSave extractMaster collectComments formatCommentsForAgent allItemIds findItem fmtSize fmtTime fmtTimeMin visibleSlides sumDurations sumVisibleDurations
 - Session end: pure pace helpers (v13.80): liveSession presentSequence sessionSeqIndex sessionEstimates SESSION_PACE_COLORS pad2 fmtClock fmtCountdown sessionOnSlideSec computeSessionPace sessionBarGeom SESSION_HHMM resolveSessionTimes sessionDialogBase resolveSessionDialogSet S
 - CSS Generator: getCss
 - Mobile Detection: MOBILE_BP useIsMobile useSwipe
@@ -138,7 +140,9 @@ that symbol in the named part for the line. No line numbers here — they rot.
 - Bug-hunt round 1 fixes: image paste and placement: _h1Heavy _h1CellWidths _h1Imgs _h1Paste _h1Heading
 - WP7: Ctrl+U underline is saved as ++text++ and shows underlined: _ulSaved _ulOpenEditor
 - WP5: story images, image file drop, tile reorder: _wp5Sel _wp5Key _wp5Deck _wp5Fs _wp5Cur _wp5ImgSrcs _wp5Imgs _wp5Inject _wp5UndoTo _wp5Enter _wp5Exit _wp5Layer _wp5CurThumb _wp5ZoomedAt _wp5Grid _wp5Step _wp5OnSlide _wp5Toast _wp5Drop _wp5Aspect _wp5NoBlob
-- WP5b: story steps by wheel and swipe, Preview, phone layout, large images: _wp5bFsEl _wp5bWheel _wp5bState _wp5bWheelStep _wp5bTouch _wp5bSwipe _wp5bSwipeStep _wp5bHold _wp5bPhone _wp5bInside _wp5bOverlap _wp5bBox _wp5bBig _wp5bLayerImg _tbEl _tbButtons _tbOneRow _tbAtWidth _pdSel _pdOnSlide _pdSame _pdPrepare _pdEnterPresent _pdJump _seEq _seLoneSurrogate _seH _seT _sePick _psnInput _psnRows _psnSelIdx _psnCount _psnPrepare _psnOpen _esInput _esRows _esSelIdx _esCount _esTreeShown _esFocused _esPast _esType _esPress _esClear _esShowToc _esStart _esEnd
+- WP5b: story steps by wheel and swipe, Preview, phone layout, large images: _wp5bFsEl _wp5bWheel _wp5bState _wp5bWheelStep _wp5bTouch _wp5bSwipe _wp5bSwipeStep _wp5bHold _wp5bPhone _wp5bInside _wp5bOverlap _wp5bBox _wp5bBig _wp5bLayerImg
+- Animated images: paste and drop keep every frame: _animGifUri _stillGifUri _animWebpUri _animPngUri _animBytes _animPaste1 _animFile _r1Dup _r1Store
+- Slide toolbar auto-compact: _tbEl _tbButtons _tbOneRow _tbAtWidth _pdSel _pdOnSlide _pdSame _pdPrepare _pdEnterPresent _pdJump _seEq _seLoneSurrogate _seH _seT _sePick _psnInput _psnRows _psnSelIdx _psnCount _psnPrepare _psnOpen _esInput _esRows _esSelIdx _esCount _esTreeShown _esFocused _esPast _esType _esPress _esClear _esShowToc _esStart _esEnd
 - Editor search: amber outline on the matched block (flashBlock): _esfFlashed _esfPrep _esfOpen _esgGrid _esgCards _sgePrep _sgeCardText
 - Session end (v13.80): sanitizer, pace math, deck ingress: _SS_T0 _ssEq _ssNoNaN _ssSeq _ssSes
 - Host flags (v13.91): typed reads, real DOM: _hfWithSvg
@@ -344,28 +348,28 @@ add_lane add_item batch_add_items remove_item remove_lane rename_item rename_lan
 
 ## Navigability debt (WARN — candidates for banners or splits)
 
-- part-imports.jsx: 1270-line unbannered stretch after line 562
-- part-imports.jsx: 386-line unbannered stretch after line 2190
+- part-imports.jsx: 1270-line unbannered stretch after line 563
+- part-imports.jsx: 386-line unbannered stretch after line 2191
 - part-blocks.jsx: 828-line unbannered stretch after line 1466
 - part-canvas.jsx: 688-line unbannered stretch after line 153
 - part-canvas.jsx: 358-line unbannered stretch after line 856
 - part-slides.jsx: 1107-line unbannered stretch after line 396
 - part-slides.jsx: 368-line unbannered stretch after line 1570
 - part-slidepanel.jsx: 372-line unbannered stretch after line 572
-- part-slidepanel.jsx: 530-line unbannered stretch after line 1819
+- part-slidepanel.jsx: 530-line unbannered stretch after line 1841
 - part-uitest.jsx: 617-line unbannered stretch after line 1255
 - part-uitest2.jsx: 586-line unbannered stretch after line 2
 - part-uitest2.jsx: 593-line unbannered stretch after line 1598
 - part-uitest2.jsx: 858-line unbannered stretch after line 2517
 - part-uitest2.jsx: 376-line unbannered stretch after line 4303
-- part-uitest2.jsx: 1231-line unbannered stretch after line 4679
-- part-uitest2.jsx: 465-line unbannered stretch after line 5910
-- part-uitest2.jsx: 1049-line unbannered stretch after line 7757
+- part-uitest2.jsx: 888-line unbannered stretch after line 5207
+- part-uitest2.jsx: 465-line unbannered stretch after line 6095
+- part-uitest2.jsx: 1049-line unbannered stretch after line 7942
 - part-demo.jsx: 407-line unbannered stretch after line 510
 - part-demo.jsx: 373-line unbannered stretch after line 917
 - part-pdf.jsx: 414-line unbannered stretch after line 582
 - part-pdf-vector.jsx: 441-line unbannered stretch after line 2
 - part-pdf-vector.jsx: 490-line unbannered stretch after line 459
 - part-pdf-vector.jsx: 551-line unbannered stretch after line 1214
-- part-pptx.jsx: no level-1 banners (1191 lines)
-- part-app.jsx: 360-line unbannered stretch after line 1083
+- part-pptx.jsx: no level-1 banners (1192 lines)
+- part-app.jsx: 368-line unbannered stretch after line 1096
