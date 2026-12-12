@@ -278,9 +278,28 @@ const THEME_FONTS = {
 ```
 
 An id used in the wrong slot (for example a mono font as `display`) falls back
-to the preset font. How the font files reach each runtime is open question Q1;
-whatever the answer, the URL or the bytes come from Vela code, never from the
-deck.
+to the preset font.
+
+**Delivery per runtime** (decided, §12):
+
+| Runtime | How the font arrives |
+|---|---|
+| Claude.ai artifact | Google Fonts `css2` URL built by Vela code from the id table (no size cost) |
+| `serve.py` preview | same as artifact (its CSP already allows the font host) |
+| Desktop (Neutralino) | bundled woff2 files served from the app (`font-src 'self'`); no CSP change, no external fetch |
+| Standalone HTML export | the woff2 of the fonts the deck uses, inlined as `data:` URIs in `@font-face`; works offline |
+
+Rules for the bundled files:
+
+- Only fonts in `THEME_FONTS`, Latin + Latin-1 subsets, woff2 only. Each file
+  is pinned by SHA-256 in a build manifest; the build fails on a mismatch.
+- Licence checked (SIL OFL or Apache 2.0) and the licence text ships with the
+  files.
+- The `@font-face` rules are code-authored. The deck selects an id; it never
+  supplies a family name, URL, `src`, `unicode-range` or bytes. This keeps the
+  font-driven exfil class in `docs/SECURITY.md` closed.
+- HTML export inlines only the families the deck resolves to, not the whole
+  set, to bound file size.
 
 ### 4.4 Contrast
 
@@ -442,7 +461,7 @@ prompt's tool contract change together:
 | Mesh (blur) | image, 2× | in the image | picture | live SVG |
 | Ambient motion | still frame | still frame | still frame | plays in Present |
 | Progress position | kept | kept | kept | kept |
-| Theme fonts | embedded | in the image | mapped + warning | same as the app (Q1): web font where the runtime allows it, else system fallback |
+| Theme fonts | embedded | in the image | mapped + warning | bundled (inline `data:` woff2, §4.3) |
 | Text-safe zone | kept | kept | kept | kept |
 
 - PDF vector: `MotifLayer` output is plain SVG geometry, so `extractBoxes` /
@@ -551,18 +570,15 @@ phase:
 
 - **Presets (v1):** `agentia`, `editorial`, `health`, `pop`, `light`, `dark`.
   Decided by the product owner, 2026-12-12.
+- **Font delivery:** web fonts in the Claude.ai artifact; bundled files in the
+  desktop app and the standalone HTML export (§4.3). Decided by the product
+  owner, 2026-12-12.
 - **Diagram fonts:** funnel and cycle diagrams follow the theme fonts. Decks
   without a `theme` keep Inter there, as today. Decided by the product
   owner, 2026-12-12.
 
 ## 13. Open questions
 
-- **Q1 — Font delivery.** Desktop CSP blocks the Google Fonts `@import`
-  today, and `serve.py` allows it. Options: (a) keep the `@import` and accept
-  system fallback on desktop; (b) bundle woff2 subsets as `data:` fonts in the
-  monolith (size cost per font); (c) bundle only in desktop and HTML export.
-  Recommendation: (a) for v1, (c) later. The export table (§6.7) follows
-  this choice: v1 HTML export does not bundle fonts.
 - **Q3 — Token references in blocks.** Allow `"$accent"`-style values in block
   colour fields so a theme change also restyles blocks that set colours? Out
   of v1; needs its own resolver at every colour sink.
