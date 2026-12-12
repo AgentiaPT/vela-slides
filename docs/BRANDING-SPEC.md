@@ -338,7 +338,16 @@ Guards, so the text region can never collapse:
   side reserve at all. Every role uses its `content` placement (corner,
   reduced scale and opacity), and the motif is clipped below the last
   block when that leaves room, else hidden. Tests cover `safeX` 480, 960,
-  the 320 px threshold and a 400 px narrow canvas. `content` slides default to
+  the 320 px threshold and a 400 px narrow canvas.
+- **Block exclusion (every canvas, every placement).** Whatever the role,
+  `safeX` or fallback, `MotifLayer` receives the laid-out block boxes (the
+  same measurement fit/shrink already takes) and clips the whole motif out
+  of each box plus a 16 px margin (one `clipPath`: slide rect minus the
+  block rects, even-odd). A corner motif behind a full-width or right-column
+  block is therefore cut, not drawn under text. If less than 10% of the
+  motif area stays visible, it is hidden. The still frame in exports uses
+  the same boxes. Tests: a full-width block and a right-column block over
+  the `content` corner placement, wide and narrow. `content` slides default to
 a small, low-opacity motif in a corner instead of a safe line. The Background
 screen draws the line dashed while the tab is open.
 
