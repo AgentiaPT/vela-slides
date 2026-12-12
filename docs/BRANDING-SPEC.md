@@ -66,7 +66,7 @@ All new keys are optional. Absent key = today's behaviour.
 
 | Key | Type | Rule | Default |
 |---|---|---|---|
-| `id` | string | a known preset id (exact match); the base that tokens, fonts and the default motif come from | `"dark"` |
+| `id` | string | a known preset id (exact match): `agentia` `editorial` `health` `pop` `light` `dark`; the base that tokens, fonts and the default motif come from | `"dark"` |
 | `tokens` | object | exactly the six names below; any other key is dropped | preset tokens |
 | `tokens.bg` | colour | slide background | preset / `dark` |
 | `tokens.fg` | colour | primary text | preset / `dark` |
@@ -520,7 +520,29 @@ bullets.
 5. **Vera tools**: `set_theme`, `set_background`, `check_contrast`, one-step undo.
 6. **Exporters**: PDF vector/image, PPTX, HTML, Markdown save JSON.
 
-## 11. Open questions
+## 11. Rendering requirements from the first slice (PR 209 review)
+
+The first implementation slice surfaced these rules. They apply to every
+phase:
+
+- **Every font sink reads the resolved theme fonts.** No renderer may keep a
+  hard-coded `font-family` stack for deck content (SVG text in diagram blocks
+  included). A lint check lists `font-family` / `fontFamily` literals in the
+  block renderers and fails on a new one outside `THEME_FONTS` and `FONT`.
+- **Secondary text follows `muted`.** The renderer's dim text colour
+  (`textDim`) uses `slide.mutedColor`, else `tokens.muted`, else `T.textDim`.
+- **Auto-fit re-measures on font change.** The layout key that triggers
+  fit/shrink includes the resolved fonts, so a font-only change re-fits.
+- **Contrast checks use resolved values.** Any contrast warning or auto-fix
+  compares the effective text colour with the effective background after
+  §3.8, never a fixed default.
+
+## 12. Decisions log
+
+- **Presets (v1):** `agentia`, `editorial`, `health`, `pop`, `light`, `dark`.
+  Decided by the product owner, 2026-12-12.
+
+## 13. Open questions
 
 - **Q1 — Font delivery.** Desktop CSP blocks the Google Fonts `@import`
   today, and `serve.py` allows it. Options: (a) keep the `@import` and accept
@@ -528,9 +550,6 @@ bullets.
   monolith (size cost per font); (c) bundle only in desktop and HTML export.
   Recommendation: (a) for v1, (c) later. The export table (§6.7) follows
   this choice: v1 HTML export does not bundle fonts.
-- **Q2 — Preset list.** Which presets ship in v1: the four on the Theme screen
-  (`agentia`, `editorial`, `health`, `pop`), the directions in
-  `references/themes.md` (`dark`, `midnight`, `light`, …), or both?
 - **Q3 — Token references in blocks.** Allow `"$accent"`-style values in block
   colour fields so a theme change also restyles blocks that set colours? Out
   of v1; needs its own resolver at every colour sink.
