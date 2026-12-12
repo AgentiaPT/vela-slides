@@ -246,8 +246,12 @@ export default function App() {
       // Replace the current slide's blocks (Editor UX / alignment suites: place
       // a known centered heading and assert the editor path renders it centered).
       injectBlocks: (blocks, extra) => _patchCurrent({ blocks, ...(extra || {}) }),
-      // Keep the slide object identity while its block arrangement changes. This
-      // reproduces storage/live-update renders that must not reuse old image caps.
+      // Test-only: change the block arrangement while keeping the slide object
+      // identity, to prove render caches do not reuse old image caps. No
+      // production path edits a slide in place (the reducer and the Vera engine
+      // always make new slide objects; see searchSlideData in part-slides.jsx,
+      // whose per-slide search cache relies on this). This hook does not
+      // refresh that search cache, so do not search after using it.
       mutateBlocksInPlaceForTest: (blocks, extra) => {
         const s = _localSyncState.current;
         if (!s?.selectedId) return false;

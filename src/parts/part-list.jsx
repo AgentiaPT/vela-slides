@@ -815,10 +815,22 @@ function ConceptRow({ item, selected, laneId, dispatch, maxTime, globalMaxSlideD
 // rendered only as React text (HighlightText); no deck value reaches a style,
 // URL or attribute. Not rendered in Present: the list panel stays mounted under
 // the Present overlay, and the Present field is found by its placeholder.
+// View state of the editor search list, which follows a deferred query dq
+// that can lag the field's query q. pending: the list still shows an older
+// query, so it shows no "No matches" and no count (no flash on a keystroke).
+// staleRows: the rows are not the field's query; Enter then searches q itself.
+function editorSearchView(q, dq, n) {
+  const pending = dq !== q;
+  return { pending, noMatches: !pending && !!q && n === 0, staleRows: pending };
+}
 function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, focusReq, focusTick, onCollapse, onOpenResult, onGrid, children }) {
   const [query, setQuery] = useState("");
   const q = query.toLowerCase().trim();
-  const rows = useMemo(() => searchDeck(lanes, q, { notes: true, sections: true }), [lanes, q]);
+  // The result list (and the result grid) follow a deferred copy of the query:
+  // typing stays responsive on a large deck while React computes the results
+  // at lower priority. The field, the count area and the open/close logic use q.
+  const dq = React.useDeferredValue ? React.useDeferredValue(q) : q;
+  const rows = useMemo(() => searchDeck(lanes, dq, { notes: true, sections: true }), [lanes, dq]);
   // Result grid (desktop): App shows it in place of the canvas. A new query shows
   // it again; opening a result (or the Canvas button) shows the canvas.
   const [gridOff, setGridOff] = useState(false);
@@ -830,14 +842,18 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
   const savedTop = useRef(0);   // tree scroll position when the query started
   const opened = useRef(false); // a result was opened during this query
   const scroller = () => boxRef.current?.parentElement || null;
-  const open = (i) => {
-    const r = rows[i];
+  const view = editorSearchView(q, dq, rows.length);
+  // fresh: Enter typed before the list caught up opens the top result of the
+  // field's own query (a fresh search), never a row of an older query. A click
+  // opens the row the user clicked.
+  const open = (i, fresh) => {
+    const r = fresh ? searchDeck(lanes, q, { notes: true, sections: true })[0] : rows[i];
     if (!r) return;
     opened.current = true;
     setGridOff(true);
     onOpenResult(r);
   };
-  const nav = useSearchNav(rows.length, q, {
+  const nav = useSearchNav(rows.length, dq, {
     onOpen: open,
     onEscape: () => { if (query) setQuery(""); else inputRef.current?.blur(); },
   });
@@ -845,7 +861,8 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
   const pickRef = useRef(null);
   pickRef.current = (i) => { nav.setSel(i); open(i); inputRef.current?.focus(); };
   const pick = useCallback((i) => pickRef.current(i), []);
-  useEffect(() => { if (onGrid) onGrid(gridOn ? { rows, sel: nav.sel, q, pick } : null); }, [gridOn, rows, nav.sel, q]);
+  // The grid shows the list's rows, so it highlights with the list's query (dq).
+  useEffect(() => { if (onGrid) onGrid(gridOn ? { rows, sel: nav.sel, q: dq, pick } : null); }, [gridOn, rows, nav.sel, dq]);
   useEffect(() => () => { if (onGrid) onGrid(null); }, []);
   // App asks for focus (Ctrl+E or "/"): on mount after the list opens, or on a tick.
   useEffect(() => {
@@ -898,6 +915,7 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
     // copy/paste, undo, arrows, f, e, n, g ...) may fire while the user types.
     e.stopPropagation();
     if (e.nativeEvent?.isComposing) return; // IME: Enter confirms the text
+    if (e.key === "Enter" && view.staleRows) { e.preventDefault(); if (q) open(0, true); return; }
     nav.onKey(e);
   };
   const clear = () => { setQuery(""); inputRef.current?.focus(); };
@@ -932,10 +950,12 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
             style={{ position: "absolute", right: 4, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", cursor: "pointer", color: T.textDim, fontSize: 13, lineHeight: 1, padding: "4px 6px" }}>✕</button>}
         </div>
         {q && <div data-testid="editor-search-count" style={{ display: "flex", justifyContent: "space-between", padding: "6px 4px 0", fontFamily: FONT.mono, fontSize: 13, color: T.textDim }}>
-          <span data-testid="editor-search-count-pos">{rows.length ? nav.sel + 1 : 0} / {rows.length}</span>
+          {view.pending
+            ? <span data-testid="editor-search-count-pending">…</span>
+            : <span data-testid="editor-search-count-pos">{rows.length ? nav.sel + 1 : 0} / {rows.length}</span>}
           {!!onGrid && !isMobile && rows.length > 0 && <button data-testid="editor-search-grid-toggle" aria-label={gridOff ? "Show result grid" : "Show canvas"} onMouseDown={(e) => e.preventDefault()} onClick={() => { setGridOff((v) => !v); inputRef.current?.focus(); }}
             style={{ background: "none", border: `1px solid ${T.border}`, borderRadius: 4, color: T.accent, cursor: "pointer", fontFamily: FONT.mono, fontSize: 13, padding: "0 8px" }}>{gridOff ? "Grid" : "Canvas"}</button>}
-          <span data-testid="editor-search-count-total">{rows.length} {rows.length === 1 ? "slide" : "slides"}</span>
+          {!view.pending && <span data-testid="editor-search-count-total">{rows.length} {rows.length === 1 ? "slide" : "slides"}</span>}
         </div>}
       </div>}
       <div ref={treeRef} style={{ display: show ? "none" : undefined }}>{children}</div>
@@ -945,18 +965,18 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
           prevSection = r.sectionId;
           const selected = i === nav.sel;
           return <React.Fragment key={r.key}>
-            {head && <div data-testid="editor-search-section" style={{ padding: "8px 16px 2px", fontFamily: FONT.mono, fontSize: 13, fontWeight: 700, letterSpacing: "0.04em", textTransform: "uppercase", color: r.sectionId === selectedId ? T.accent : T.textDim, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}><HighlightText text={r.sectionTitle} q={q} /></div>}
+            {head && <div data-testid="editor-search-section" style={{ padding: "8px 16px 2px", fontFamily: FONT.mono, fontSize: 13, fontWeight: 700, letterSpacing: "0.04em", textTransform: "uppercase", color: r.sectionId === selectedId ? T.accent : T.textDim, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}><HighlightText text={r.sectionTitle} q={dq} /></div>}
             <SearchResultRow
               rowRef={(el) => { if (selected) nav.selRef.current = el; }}
               testid="editor-search-row"
               onClick={() => { nav.setSel(i); open(i); inputRef.current?.focus(); }}
-              title={r.title} snippet={r.snippet} kind={r.kind} hiddenBlock={r.kind === "hidden-block"} hiddenSlide={r.hiddenSlide} q={q}
+              title={r.title} snippet={r.snippet} kind={r.kind} hiddenBlock={r.kind === "hidden-block"} hiddenSlide={r.hiddenSlide} q={dq}
               selected={selected} active={r.sectionId === selectedId && r.slideIdx === slideIndex} muted
               num={r.slideIdx + 1} size="editor"
             />
           </React.Fragment>;
         })}
-        {!rows.length && <div data-testid="editor-search-no-matches" style={{ padding: "20px 16px", fontFamily: FONT.body, fontSize: 13, color: T.textDim, textAlign: "center" }}>No matches</div>}
+        {view.noMatches && <div data-testid="editor-search-no-matches" style={{ padding: "20px 16px", fontFamily: FONT.body, fontSize: 13, color: T.textDim, textAlign: "center" }}>No matches</div>}
       </div>}
     </>
   );
