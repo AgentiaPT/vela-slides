@@ -3892,6 +3892,19 @@ def test_deck_theme_validate():
     else:
         fail("validate.py: contrast check uses the slide theme bg", r.stdout + r.stderr)
 
+    r = run_validate(deck(None, {"color": "#ffffff", "theme": {"tokens": {"bg": "#fff"}}}))
+    if r.returncode == 0 and "light-on-light" in r.stdout:
+        ok("validate.py: short-hex theme bg gets the same contrast check")
+    else:
+        fail("validate.py: short-hex theme bg gets the same contrast check", r.stdout + r.stderr)
+
+    r = run_validate(deck(None, {"color": "#ffffff", "bgGradient": "linear-gradient(#000, #111)",
+                                 "theme": {"tokens": {"bg": "#ffffff"}}}))
+    if r.returncode == 0 and "Auto-fixed" not in r.stdout:
+        ok("validate.py: a bgGradient covers the theme bg in the contrast check")
+    else:
+        fail("validate.py: a bgGradient covers the theme bg in the contrast check", r.stdout + r.stderr)
+
     for theme, why in [
         ("dark", "must be an object"),
         ({"tokens": {"bg": "url(x)"}}, "must be a hex colour"),

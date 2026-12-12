@@ -169,7 +169,8 @@ def _check_theme(theme, where, warnings):
         elif not (isinstance(v, str) and _THEME_HEX.match(v.strip())):
             warnings.append(f"{where}: theme.tokens.{k} ignored: must be a hex colour (#rgb or #rrggbb)")
         else:
-            ok[k] = v.strip()
+            h = v.strip()[1:].lower()  # canonical #rrggbb, as the app stores it
+            ok[k] = "#" + ("".join(c * 2 for c in h) if len(h) == 3 else h)
     fonts = theme.get("fonts", {})
     if not isinstance(fonts, dict):
         warnings.append(f"{where}: theme.fonts ignored: must be an object")
@@ -375,8 +376,10 @@ def _validate(path, errors, warnings, stats):
                         warnings.append(f"{loc}: No 'color' set — will use default")
                 else:
                     # Auto-fix low contrast: light text on light bg or dark text on dark bg
-                    # Effective bg: the slide's own, else its theme bg token.
-                    bg_hex = slide.get("bg") or tokens.get("bg", "#0A0F1C")
+                    # Effective bg: the slide's own, else its theme bg token. A
+                    # bgGradient covers the theme bg, so it keeps the old default.
+                    theme_bg = None if slide.get("bgGradient") else tokens.get("bg")
+                    bg_hex = slide.get("bg") or theme_bg or "#0A0F1C"
                     color_hex = slide.get("color", "#E6F1FF")
                     if isinstance(bg_hex, str) and isinstance(color_hex, str) and bg_hex.startswith("#") and color_hex.startswith("#"):
                         try:
