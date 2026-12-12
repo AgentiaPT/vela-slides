@@ -166,12 +166,16 @@ Full dark/light mode with 7+ theme directions (midnight, warm, editorial, minima
 
 ### Persistent Storage
 Decks save across sessions automatically — to Claude.ai's artifact storage API in the artifact runtime, and to the local filesystem in the server and desktop runtimes. No manual export needed to keep your work.
+If a save is refused (for example, a deck over the host's size limit), a **Save failed** notice stays on screen until a save succeeds.
 
 ### WYSIWYG Editing
 Click any text on a slide to edit it inline. Supports bold, italic, and markdown formatting.
 
 ### Drag & Drop
 Reorder slides and modules by dragging. Reorganize your deck structure without leaving the app.
+
+### Images
+Paste or drop images onto a slide. Animated GIF, WebP and APNG images keep their animation in the editor and in Present, within per-image and per-deck size limits; above a limit the image is stored as a still. `validate.py` warns when a deck is over the 5 MB Claude.ai save limit.
 
 ---
 

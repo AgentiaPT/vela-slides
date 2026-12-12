@@ -265,7 +265,8 @@ If you forget, CI will fail with:
 ## Storage
 
 - Claude.ai artifact storage API for persistence across sessions
-- localStorage keys: `"vela-deck"` (main), `"vela-m-<moduleId>"` (per-module dirty tracking)
+- Storage keys: `"vela-deck"` (the whole deck in one value); `"vela-m-<moduleId>"` is an older per-module format, only read to migrate a saved deck, then deleted
+- Save size: the artifact host cap is assumed to be 5 MB (documented, not measured); `serve.py` accepts saves up to 20 MiB. A refused save shows a **Save failed** notice. See `docs/ARCHITECTURE.md` → Storage
 
 ## CRITICAL: Public Repository — No Sensitive Information
 
