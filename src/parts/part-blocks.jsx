@@ -528,7 +528,7 @@ function EditPlaceholder({ svg }) {
 
 // CR26: inline edit for an SVG <text> label (cycle, funnel, flow loop). SVG text
 // cannot be contentEditable, so a click opens an HTML input in a <foreignObject>
-// over the text. The click stops here, so ZoomWrap does not zoom. Enter or blur
+// over the text. The click stops here (it opens the input). Enter or blur
 // commits through the same onSave -> onChange path as EditableText; Escape
 // cancels. Read-only (present/export) renders the plain <text>.
 function SvgEditText({ text, editable, onSave, suffix, ...textProps }) {
@@ -896,6 +896,8 @@ function LinkBadge({ fallback, style, label, gap = 4, children, ...rest }) {
 // same patch as an edit on a wide canvas.
 // Value: the column width in virtual px (0 = a normal, wide canvas).
 const SlideNarrowContext = React.createContext(0);
+// True inside a thumbnail (gallery tile, search card): no zoom badge there, a click opens the slide.
+const ThumbNoZoomContext = React.createContext(false);
 const NARROW_SIZE_PX = { xs: 13.6, sm: 15.2, md: 16.8, lg: 19.2, xl: 24, "2xl": 32, "3xl": 41.6, "4xl": 51.2 };
 const NARROW_SIZE_ORDER = ["xs", "sm", "md", "lg", "xl", "2xl", "3xl", "4xl"];
 const NARROW_LIGHT_TYPES = new Set(["heading", "text", "badge", "metric", "icon", "spacer", "divider"]);
@@ -1277,6 +1279,9 @@ const VELA_OPEN_CHROME = { modals: new Set(), zooms: new Set(), panels: new Set(
 function ZoomWrap({ children, enabled, link, fill }) {
   const [zoomed, setZoomed] = useState(false);
   const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const keyOpenRef = useRef(false); // the zoom was opened from the keyboard (focus goes back to the badge on close)
+  const noZoom = React.useContext(ThumbNoZoomContext);
   const sourceRef = useRef(null);
 
   // The overlay is plain DOM on <body> (or on the fullscreen element, the only
@@ -1290,13 +1295,45 @@ function ZoomWrap({ children, enabled, link, fill }) {
     const overlay = document.createElement("div");
     overlay.setAttribute("data-vela-zoom", "");
     overlay.tabIndex = 0;
-    overlay.style.cssText = "position:fixed;inset:0;z-index:999999;background:#060a14;cursor:zoom-out;outline:none";
+    const cs = getComputedStyle(el);
+    // The overlay background follows the slide: the clone keeps the slide's text and
+    // theme colors, which are unreadable on a fixed dark overlay when the slide is light.
+    // Only browser-computed color strings are used (never a raw deck value).
+    // Fail closed: only an opaque rgb() color is used (a deck bg with a tiny alpha would
+    // make the overlay see-through and let deck content paint over the app chrome).
+    const rgbOf = (c) => { const m = /^rgba?\((\d+), (\d+), (\d+)(?:, ([\d.]+))?\)$/.exec(c || ""); return m ? [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : +m[4]] : null; };
+    let overlayBg = "", overlayImg = "";
+    const slideRoot = el.closest("[data-vela-slide-content]");
+    const tint = []; // see-through layers (innermost first), blended onto the first opaque color below
+    let base = null; // [r, g, b] of that opaque color
+    for (let n = el; n && !base; n = n.parentElement) {
+      const ns = getComputedStyle(n), v = rgbOf(ns.backgroundColor);
+      if (v && v[3] === 1) base = v;
+      else {
+        if (v && v[3] > 0) tint.push(v);
+        if (!overlayImg && (n === slideRoot || !slideRoot) && ns.backgroundImage && ns.backgroundImage !== "none") overlayImg = ns.backgroundImage; // gradient or image slide (already sanitized by the slide renderer)
+      }
+      if (n === slideRoot && !base && overlayImg) break;
+    }
+    // Image slide: opaque dark base under the slide's own gradient/image, tint layers ignored.
+    // Otherwise blend the see-through layers (outermost first) onto the opaque color. Numbers only.
+    if (!base && !overlayImg) base = [6, 10, 20];
+    if (base && !overlayImg) {
+      let c = base.slice(0, 3);
+      for (let i = tint.length - 1; i >= 0; i--) { const t = tint[i]; c = c.map((x, k) => Math.round(t[k] * t[3] + x * (1 - t[3]))); }
+      overlayBg = "rgb(" + c.join(", ") + ")";
+    }
+    // Otherwise an opaque dark base under the slide's own gradient/image, so the overlay is never see-through.
+    if (!overlayBg) overlayBg = "#060a14";
+    overlay.style.cssText = "position:fixed;inset:0;z-index:999999;cursor:zoom-out;outline:none";
+    overlay.style.backgroundColor = overlayBg;
+    if (overlayImg && overlayBg === "#060a14") { overlay.style.backgroundImage = overlayImg; overlay.style.backgroundSize = "cover"; overlay.style.backgroundPosition = "center"; overlay.style.backgroundRepeat = "no-repeat"; }
     const hint = document.createElement("div");
     hint.textContent = "ESC or click to close";
-    hint.style.cssText = "position:absolute;top:12px;right:16px;color:#64748b;font-size:11px;font-family:monospace;z-index:10";
+    // Fixed look (never the deck's colors): readable on any background.
+    hint.style.cssText = "position:absolute;top:12px;right:16px;font-size:11px;font-family:monospace;z-index:10;color:#e2e8f0;background:rgba(15,23,42,0.85);padding:2px 8px;border-radius:4px";
     const container = document.createElement("div");
     // Keep the inherited text color and font, which the clone loses outside the slide.
-    const cs = getComputedStyle(el);
     container.style.cssText = "position:absolute;top:40px;left:40px;right:40px;bottom:40px;cursor:default";
     container.style.color = cs.color;
     container.style.fontFamily = cs.fontFamily;
@@ -1337,21 +1374,22 @@ function ZoomWrap({ children, enabled, link, fill }) {
       const list = slide ? Array.from(slide.querySelectorAll("[data-vela-zoomable]")).filter((z) => z.getBoundingClientRect().width > 0) : [];
       const next = list[list.indexOf(el) + dir];
       close();
-      if (next && list.includes(el)) next.dispatchEvent(new Event("vela-zoom-open"));
+      if (next && list.includes(el)) next.dispatchEvent(new CustomEvent("vela-zoom-open", { detail: { key: keyOpenRef.current } }));
     });
     // SlidePanel asks an open zoom to close when the browser leaves fullscreen on Esc.
     window.addEventListener("vela-close-zoom", close);
     host.appendChild(overlay);
     VELA_OPEN_CHROME.zooms.add(overlay);
+    const prevFocus = keyOpenRef.current ? (el.querySelector(":scope > [data-zoom-badge]") || document.activeElement) : null; // a keyboard open: Esc returns focus to the badge. A mouse open leaves focus alone, so Space still steps slides in Present.
     overlay.focus();
-    return () => { window.removeEventListener("vela-close-zoom", close); VELA_OPEN_CHROME.zooms.delete(overlay); overlay.remove(); };
+    return () => { window.removeEventListener("vela-close-zoom", close); VELA_OPEN_CHROME.zooms.delete(overlay); overlay.remove(); if (prevFocus && prevFocus.isConnected && prevFocus !== document.body) prevFocus.focus?.({ preventScroll: true }); };
   }, [zoomed]);
 
   // Arrow keys in another block's zoom open this block's zoom.
   useEffect(() => {
     const el = sourceRef.current;
     if (!enabled || !el) return;
-    const open = () => setZoomed(true);
+    const open = (e) => { keyOpenRef.current = !!(e.detail && e.detail.key); setZoomed(true); };
     el.addEventListener("vela-zoom-open", open);
     return () => el.removeEventListener("vela-zoom-open", open);
   }, [enabled]);
@@ -1360,19 +1398,25 @@ function ZoomWrap({ children, enabled, link, fill }) {
 
   // When the block carries a link, the link takes precedence: a plain click
   // bubbles to the wrapper's openExternalLink handler instead of zooming. Zoom
-  // stays reachable via the explicit badge (clickable only while visible/hovered
-  // so the invisible badge never steals clicks aimed at the link).
+  // stays reachable via the explicit badge. Without a link a plain click does not
+  // zoom either: zoom opens only from the badge, so a click on a block still
+  // reaches the slide (opens it in a gallery or result grid). The badge takes
+  // clicks only while visible/hovered, so the invisible badge steals none.
   const hasLink = !!link;
   const triggerZoom = (e) => { e.stopPropagation(); setZoomed(true); };
+  // Shown on hover or keyboard focus, and always on a device without hover (touch).
+  const touch = typeof window !== "undefined" && !!window.matchMedia && window.matchMedia("(hover: none)").matches;
+  const shown = hovered || focused || touch;
 
   return <>
-    <div ref={sourceRef} data-vela-zoomable="" style={{ position: "relative", cursor: hasLink ? "pointer" : "zoom-in", ...(fill ? { display: "flex", flexDirection: "column", flex: 1, minHeight: 0, minWidth: 0, width: "100%" } : {}) }}
-      onClick={hasLink ? undefined : triggerZoom}
+    <div ref={sourceRef} data-vela-zoomable="" style={{ position: "relative", cursor: hasLink ? "pointer" : undefined, ...(fill ? { display: "flex", flexDirection: "column", flex: 1, minHeight: 0, minWidth: 0, width: "100%" } : {}) }}
       onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}>
       {children}
-      <div data-zoom-badge="" onClick={hasLink ? triggerZoom : undefined} style={{ position: "absolute", top: 4, right: 4, padding: "2px 6px", borderRadius: 4, background: "rgba(15,23,42,0.7)", color: "#e2e8f0", fontSize: 10, fontFamily: "monospace", opacity: hovered ? 0.8 : 0, transition: "opacity 0.2s", pointerEvents: (hasLink && hovered) ? "auto" : "none", cursor: "zoom-in", display: "flex", alignItems: "center", gap: 3 }}>
+      {!noZoom && <div data-zoom-badge="" role="button" tabIndex={0} aria-label="Zoom" onClick={(e) => { keyOpenRef.current = false; triggerZoom(e); }} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); keyOpenRef.current = true; triggerZoom(e); } }}
+        style={{ position: "absolute", bottom: 4, right: 4, padding: "2px 6px", borderRadius: 4, background: "rgba(15,23,42,0.7)", color: "#e2e8f0", fontSize: 10, fontFamily: "monospace", opacity: shown ? 0.8 : 0, transition: "opacity 0.2s", pointerEvents: shown ? "auto" : "none", cursor: "zoom-in", display: "flex", alignItems: "center", gap: 3 }}>
         {getIcon("Maximize2", { size: 10, color: "#e2e8f0" })} zoom
-      </div>
+      </div>}
     </div>
   </>;
 }

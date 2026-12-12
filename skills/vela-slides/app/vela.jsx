@@ -164,9 +164,11 @@ const velaClipboardReadSlides = async () => {
   return [];
 };
 
-const VELA_VERSION = "13.98";
+const VELA_VERSION = "13.101";
 const VELA_CHANGELOG = [
-  { v: "13.98", d: ["Pasted or dropped animated GIF, WebP and APNG images now keep their animation in the editor and in Present.", "Animated images up to about 2 MB and 2000×2000 px are kept as they are; a larger one, or one past the deck's image limit, is added as a still image, with a notice.", "A deck save the host refuses (for example, a deck that is too large) now shows a Save failed notice until a save succeeds.", "PPTX export: GIF images get the image/gif content type.", "validate and assemble warn when a deck is over the 5 MB Claude.ai save limit."] },
+  { v: "13.101", d: ["Pasted or dropped animated GIF, WebP and APNG images now keep their animation in the editor and in Present.", "Animated images up to about 2 MB and 2000×2000 px are kept as they are; a larger one, or one past the deck's image limit, is added as a still image, with a notice.", "A deck save the host refuses (for example, a deck that is too large) now shows a Save failed notice until a save succeeds.", "PPTX export: GIF images get the image/gif content type.", "validate and assemble warn when a deck is over the 5 MB Claude.ai save limit."] },
+  { v: "13.100", d: ["Search: an exact phrase ranks first (also through bold, italic or hyphens), then words close together, then words in one field; title before body.", "Search: common words count less than rare words (deck-level weighting).", "Search: accents are optional — \"codigo\" finds \"código\" and the other way round; highlights keep the original text.", "Search: much faster on large decks (search text is prepared once per slide).", "Present search and the result grids use the same relevance order; the Present footer stays in slide order."] },
+  { v: "13.98", d: ["Editor search: matched slides show as a preview grid in place of the canvas (desktop).", "Enter or a click opens the slide; the Grid / Canvas button switches back.", "Present search shows the same preview grid.", "Images, SVGs and diagrams: a click no longer opens the zoom (it reaches the slide); use the zoom badge (bottom right; keyboard and touch work). Thumbnails have no zoom badge.", "Zoom: the overlay now takes the slide background, so SVG text on a light slide stays readable."] },
   { v: "13.97", d: "Skill: the description now names the Playwright screenshot runbook for repo checkouts." },
   { v: "13.96", d: ["Security (hardening, low): deck sanitizers now run in linear time on malformed text and no longer stop on unexpected value types.", "Deck import: slide, block, list-item and branding fields are held to their real type, range and count.", "One shared rule for list items, and one for branding on import, reload and edit.", "Deck text filter: no markup opener can stay in the output; a run of '<' directly before a letter is removed whole.", "Branding: a color is checked, never cut; footer text keeps the typed characters.", "Deck validator: a file that cannot be read gives a normal error; the error report is bounded; warnings never change the result.", "Regression tests added."] },
   { v: "13.95", d: ["Security (hardening, low): Deck SVG: attributes are now judged by namespace and local name against an explicit allowlist, so alternative spellings and unknown attributes are dropped.", "Deck SVG: links follow the block-link rule (web and mail links, and links inside the same SVG); other link forms are dropped.", "Deck SVG: an external link opens in a new tab; link navigation attributes from the deck are not kept.", "Deck SVG: size and work limits keep the sanitizer time in proportion to the input; an SVG above the limits is dropped.", "Regression tests added."] },
@@ -4498,7 +4500,7 @@ function EditPlaceholder({ svg }) {
 
 // CR26: inline edit for an SVG <text> label (cycle, funnel, flow loop). SVG text
 // cannot be contentEditable, so a click opens an HTML input in a <foreignObject>
-// over the text. The click stops here, so ZoomWrap does not zoom. Enter or blur
+// over the text. The click stops here (it opens the input). Enter or blur
 // commits through the same onSave -> onChange path as EditableText; Escape
 // cancels. Read-only (present/export) renders the plain <text>.
 function SvgEditText({ text, editable, onSave, suffix, ...textProps }) {
@@ -4866,6 +4868,8 @@ function LinkBadge({ fallback, style, label, gap = 4, children, ...rest }) {
 // same patch as an edit on a wide canvas.
 // Value: the column width in virtual px (0 = a normal, wide canvas).
 const SlideNarrowContext = React.createContext(0);
+// True inside a thumbnail (gallery tile, search card): no zoom badge there, a click opens the slide.
+const ThumbNoZoomContext = React.createContext(false);
 const NARROW_SIZE_PX = { xs: 13.6, sm: 15.2, md: 16.8, lg: 19.2, xl: 24, "2xl": 32, "3xl": 41.6, "4xl": 51.2 };
 const NARROW_SIZE_ORDER = ["xs", "sm", "md", "lg", "xl", "2xl", "3xl", "4xl"];
 const NARROW_LIGHT_TYPES = new Set(["heading", "text", "badge", "metric", "icon", "spacer", "divider"]);
@@ -5247,6 +5251,9 @@ const VELA_OPEN_CHROME = { modals: new Set(), zooms: new Set(), panels: new Set(
 function ZoomWrap({ children, enabled, link, fill }) {
   const [zoomed, setZoomed] = useState(false);
   const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const keyOpenRef = useRef(false); // the zoom was opened from the keyboard (focus goes back to the badge on close)
+  const noZoom = React.useContext(ThumbNoZoomContext);
   const sourceRef = useRef(null);
 
   // The overlay is plain DOM on <body> (or on the fullscreen element, the only
@@ -5260,13 +5267,45 @@ function ZoomWrap({ children, enabled, link, fill }) {
     const overlay = document.createElement("div");
     overlay.setAttribute("data-vela-zoom", "");
     overlay.tabIndex = 0;
-    overlay.style.cssText = "position:fixed;inset:0;z-index:999999;background:#060a14;cursor:zoom-out;outline:none";
+    const cs = getComputedStyle(el);
+    // The overlay background follows the slide: the clone keeps the slide's text and
+    // theme colors, which are unreadable on a fixed dark overlay when the slide is light.
+    // Only browser-computed color strings are used (never a raw deck value).
+    // Fail closed: only an opaque rgb() color is used (a deck bg with a tiny alpha would
+    // make the overlay see-through and let deck content paint over the app chrome).
+    const rgbOf = (c) => { const m = /^rgba?\((\d+), (\d+), (\d+)(?:, ([\d.]+))?\)$/.exec(c || ""); return m ? [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : +m[4]] : null; };
+    let overlayBg = "", overlayImg = "";
+    const slideRoot = el.closest("[data-vela-slide-content]");
+    const tint = []; // see-through layers (innermost first), blended onto the first opaque color below
+    let base = null; // [r, g, b] of that opaque color
+    for (let n = el; n && !base; n = n.parentElement) {
+      const ns = getComputedStyle(n), v = rgbOf(ns.backgroundColor);
+      if (v && v[3] === 1) base = v;
+      else {
+        if (v && v[3] > 0) tint.push(v);
+        if (!overlayImg && (n === slideRoot || !slideRoot) && ns.backgroundImage && ns.backgroundImage !== "none") overlayImg = ns.backgroundImage; // gradient or image slide (already sanitized by the slide renderer)
+      }
+      if (n === slideRoot && !base && overlayImg) break;
+    }
+    // Image slide: opaque dark base under the slide's own gradient/image, tint layers ignored.
+    // Otherwise blend the see-through layers (outermost first) onto the opaque color. Numbers only.
+    if (!base && !overlayImg) base = [6, 10, 20];
+    if (base && !overlayImg) {
+      let c = base.slice(0, 3);
+      for (let i = tint.length - 1; i >= 0; i--) { const t = tint[i]; c = c.map((x, k) => Math.round(t[k] * t[3] + x * (1 - t[3]))); }
+      overlayBg = "rgb(" + c.join(", ") + ")";
+    }
+    // Otherwise an opaque dark base under the slide's own gradient/image, so the overlay is never see-through.
+    if (!overlayBg) overlayBg = "#060a14";
+    overlay.style.cssText = "position:fixed;inset:0;z-index:999999;cursor:zoom-out;outline:none";
+    overlay.style.backgroundColor = overlayBg;
+    if (overlayImg && overlayBg === "#060a14") { overlay.style.backgroundImage = overlayImg; overlay.style.backgroundSize = "cover"; overlay.style.backgroundPosition = "center"; overlay.style.backgroundRepeat = "no-repeat"; }
     const hint = document.createElement("div");
     hint.textContent = "ESC or click to close";
-    hint.style.cssText = "position:absolute;top:12px;right:16px;color:#64748b;font-size:11px;font-family:monospace;z-index:10";
+    // Fixed look (never the deck's colors): readable on any background.
+    hint.style.cssText = "position:absolute;top:12px;right:16px;font-size:11px;font-family:monospace;z-index:10;color:#e2e8f0;background:rgba(15,23,42,0.85);padding:2px 8px;border-radius:4px";
     const container = document.createElement("div");
     // Keep the inherited text color and font, which the clone loses outside the slide.
-    const cs = getComputedStyle(el);
     container.style.cssText = "position:absolute;top:40px;left:40px;right:40px;bottom:40px;cursor:default";
     container.style.color = cs.color;
     container.style.fontFamily = cs.fontFamily;
@@ -5307,21 +5346,22 @@ function ZoomWrap({ children, enabled, link, fill }) {
       const list = slide ? Array.from(slide.querySelectorAll("[data-vela-zoomable]")).filter((z) => z.getBoundingClientRect().width > 0) : [];
       const next = list[list.indexOf(el) + dir];
       close();
-      if (next && list.includes(el)) next.dispatchEvent(new Event("vela-zoom-open"));
+      if (next && list.includes(el)) next.dispatchEvent(new CustomEvent("vela-zoom-open", { detail: { key: keyOpenRef.current } }));
     });
     // SlidePanel asks an open zoom to close when the browser leaves fullscreen on Esc.
     window.addEventListener("vela-close-zoom", close);
     host.appendChild(overlay);
     VELA_OPEN_CHROME.zooms.add(overlay);
+    const prevFocus = keyOpenRef.current ? (el.querySelector(":scope > [data-zoom-badge]") || document.activeElement) : null; // a keyboard open: Esc returns focus to the badge. A mouse open leaves focus alone, so Space still steps slides in Present.
     overlay.focus();
-    return () => { window.removeEventListener("vela-close-zoom", close); VELA_OPEN_CHROME.zooms.delete(overlay); overlay.remove(); };
+    return () => { window.removeEventListener("vela-close-zoom", close); VELA_OPEN_CHROME.zooms.delete(overlay); overlay.remove(); if (prevFocus && prevFocus.isConnected && prevFocus !== document.body) prevFocus.focus?.({ preventScroll: true }); };
   }, [zoomed]);
 
   // Arrow keys in another block's zoom open this block's zoom.
   useEffect(() => {
     const el = sourceRef.current;
     if (!enabled || !el) return;
-    const open = () => setZoomed(true);
+    const open = (e) => { keyOpenRef.current = !!(e.detail && e.detail.key); setZoomed(true); };
     el.addEventListener("vela-zoom-open", open);
     return () => el.removeEventListener("vela-zoom-open", open);
   }, [enabled]);
@@ -5330,19 +5370,25 @@ function ZoomWrap({ children, enabled, link, fill }) {
 
   // When the block carries a link, the link takes precedence: a plain click
   // bubbles to the wrapper's openExternalLink handler instead of zooming. Zoom
-  // stays reachable via the explicit badge (clickable only while visible/hovered
-  // so the invisible badge never steals clicks aimed at the link).
+  // stays reachable via the explicit badge. Without a link a plain click does not
+  // zoom either: zoom opens only from the badge, so a click on a block still
+  // reaches the slide (opens it in a gallery or result grid). The badge takes
+  // clicks only while visible/hovered, so the invisible badge steals none.
   const hasLink = !!link;
   const triggerZoom = (e) => { e.stopPropagation(); setZoomed(true); };
+  // Shown on hover or keyboard focus, and always on a device without hover (touch).
+  const touch = typeof window !== "undefined" && !!window.matchMedia && window.matchMedia("(hover: none)").matches;
+  const shown = hovered || focused || touch;
 
   return <>
-    <div ref={sourceRef} data-vela-zoomable="" style={{ position: "relative", cursor: hasLink ? "pointer" : "zoom-in", ...(fill ? { display: "flex", flexDirection: "column", flex: 1, minHeight: 0, minWidth: 0, width: "100%" } : {}) }}
-      onClick={hasLink ? undefined : triggerZoom}
+    <div ref={sourceRef} data-vela-zoomable="" style={{ position: "relative", cursor: hasLink ? "pointer" : undefined, ...(fill ? { display: "flex", flexDirection: "column", flex: 1, minHeight: 0, minWidth: 0, width: "100%" } : {}) }}
       onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}>
       {children}
-      <div data-zoom-badge="" onClick={hasLink ? triggerZoom : undefined} style={{ position: "absolute", top: 4, right: 4, padding: "2px 6px", borderRadius: 4, background: "rgba(15,23,42,0.7)", color: "#e2e8f0", fontSize: 10, fontFamily: "monospace", opacity: hovered ? 0.8 : 0, transition: "opacity 0.2s", pointerEvents: (hasLink && hovered) ? "auto" : "none", cursor: "zoom-in", display: "flex", alignItems: "center", gap: 3 }}>
+      {!noZoom && <div data-zoom-badge="" role="button" tabIndex={0} aria-label="Zoom" onClick={(e) => { keyOpenRef.current = false; triggerZoom(e); }} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); keyOpenRef.current = true; triggerZoom(e); } }}
+        style={{ position: "absolute", bottom: 4, right: 4, padding: "2px 6px", borderRadius: 4, background: "rgba(15,23,42,0.7)", color: "#e2e8f0", fontSize: 10, fontFamily: "monospace", opacity: shown ? 0.8 : 0, transition: "opacity 0.2s", pointerEvents: shown ? "auto" : "none", cursor: "zoom-in", display: "flex", alignItems: "center", gap: 3 }}>
         {getIcon("Maximize2", { size: 10, color: "#e2e8f0" })} zoom
-      </div>
+      </div>}
     </div>
   </>;
 }
@@ -9832,6 +9878,136 @@ function slideSearchTexts(slide) {
   }
   return out;
 }
+// Search fold: lower case, then accents removed, so "codigo" matches "código"
+// and "código" matches "codigo" (query and text are folded the same way).
+// Per non-ASCII run (most deck text is ASCII with a few accented letters):
+// NFD, then drop combining diacritics (U+0300-036F and the other combining
+// diacritic blocks) that follow a letter, then NFC; a run that starts with
+// such diacritics right after an ASCII letter drops them too. Only these
+// Latin-style diacritics fold: marks of other scripts (Devanagari vowel signs,
+// the Japanese voiced mark, ...) change the word, so they stay. Runs are short
+// and repeat, so each distinct run is folded once and cached (bounded). Static
+// RegExps only (one-character lookbehind + one character class: linear).
+const _searchNonAscii = /[^\x00-\x7f]/;
+const _searchNonAsciiRun = /[^\x00-\x7f]+/g;
+const _searchDiacritic = /(?<=\p{L})[\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f]+/gu;
+const _searchLeadDiacritic = /^[\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f]+/;
+const _searchIsDiacritic = /^[\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f]$/;
+const _searchIsLetter = /^\p{L}$/u;
+const _searchAsciiLetter = /[a-z]/;
+const SEARCH_FOLD_CACHE_MAX = 10000;
+const _searchFoldRuns = new Map();
+function searchFoldRun(run) {
+  let f = _searchFoldRuns.get(run);
+  if (f === undefined) {
+    f = run.normalize("NFD").replace(_searchDiacritic, "").normalize("NFC");
+    if (_searchFoldRuns.size >= SEARCH_FOLD_CACHE_MAX) _searchFoldRuns.clear();
+    if (run.length <= 256) _searchFoldRuns.set(run, f);
+  }
+  return f;
+}
+// Fold once per text, across keystrokes: folded texts are cached by value (a
+// value cache is never stale), within a total size budget; cleared when full.
+// searchFoldText: the fold, no cache (slide text is folded once into the
+// per-slide cache, searchSlideData). searchFold: the same with a value cache,
+// for the short strings folded on every keystroke (slide titles, section
+// names, queries). A value cache is never stale. Its budget counts input +
+// output units (a fold can grow a string, U+FB2C -> 3 units); cleared when full.
+function searchFoldText(raw) {
+  if (!_searchNonAscii.test(raw)) return raw.toLowerCase(); // ASCII: nothing to fold
+  return raw.toLowerCase().replace(_searchNonAsciiRun, (run, at, all) => {
+    const r = at > 0 && _searchAsciiLetter.test(all[at - 1]) ? run.replace(_searchLeadDiacritic, "") : run;
+    return r ? searchFoldRun(r) : "";
+  });
+}
+const SEARCH_FOLD_TEXT_BUDGET = 8000000; // UTF-16 units: cached input + output
+const _searchFoldTexts = new Map();
+let _searchFoldTextSize = 0;
+function searchFold(text) {
+  const raw = typeof text === "string" ? text : String(text ?? "");
+  if (!_searchNonAscii.test(raw)) return raw.toLowerCase(); // ASCII: no cache needed
+  let f = _searchFoldTexts.get(raw);
+  if (f !== undefined) return f;
+  f = searchFoldText(raw);
+  const size = raw.length + f.length;
+  if (raw.length > 16 && size <= 131072) {
+    if (_searchFoldTextSize + size > SEARCH_FOLD_TEXT_BUDGET) { _searchFoldTexts.clear(); _searchFoldTextSize = 0; }
+    _searchFoldTexts.set(raw, f);
+    _searchFoldTextSize += size;
+  }
+  return f;
+}
+// The fold of a text with, for each folded UTF-16 unit, the offset in the text
+// it came from (map[f.length] = text.length). Used to place a hit back in the
+// original text when folding changed the length (NFD text, "İ"). Folded one
+// code point at a time; a diacritic right after a letter (or after such a
+// diacritic) folds to nothing.
+// minUnits: stop once the fold holds that many units (a prefix map; the end
+// sentinel is then the offset where it stopped, and full is false).
+// Per-character facts (fold, letter, diacritic) are cached by character.
+const _searchCharInfo = new Map();
+function searchCharInfo(ch) {
+  let c = _searchCharInfo.get(ch);
+  if (c === undefined) {
+    c = { g: searchFoldText(ch), letter: _searchIsLetter.test(ch), dia: _searchIsDiacritic.test(ch) };
+    if (_searchCharInfo.size >= SEARCH_FOLD_CACHE_MAX) _searchCharInfo.clear();
+    _searchCharInfo.set(ch, c);
+  }
+  return c;
+}
+// Σ at o: ς when a cased letter comes before it and none after it, skipping
+// case-ignorable characters (the Unicode Final_Sigma rule toLowerCase uses),
+// else σ. Scans at most 16 units each way with no allocation for ASCII and
+// Greek letters. Limit: more than 16 case-ignorable units next to a Σ can give
+// a different fold than the whole text; the hit is then not highlighted (the
+// map never misplaces a hit).
+const _searchSigmaIgnorable = /\p{Case_Ignorable}/u;
+const _searchCased = /\p{Cased}/u;
+// 1 cased, 0 case-ignorable, -1 other; i is a UTF-16 index (a pair half reads
+// the whole code point).
+function _sigmaCasedAt(text, i) {
+  const c = text.charCodeAt(i);
+  if (c < 0x80) return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ? 1 : c === 39 || c === 46 || c === 58 || c === 94 || c === 96 ? 0 : -1;
+  if ((c >= 0x391 && c <= 0x3a9 && c !== 0x3a2) || (c >= 0x3ac && c <= 0x3ce)) return 1; // Greek letters
+  const lowHalf = (c & 0xfc00) === 0xdc00 && i > 0 && (text.charCodeAt(i - 1) & 0xfc00) === 0xd800;
+  const ch = String.fromCodePoint(text.codePointAt(lowHalf ? i - 1 : i));
+  return _searchSigmaIgnorable.test(ch) ? 0 : _searchCased.test(ch) ? 1 : -1;
+}
+function searchSigmaFold(text, o) {
+  let j = o - 1, r = -1;
+  for (let k = 0; j >= 0 && k < 16; j--, k++) { r = _sigmaCasedAt(text, j); if (r !== 0) break; }
+  if (r !== 1) return "σ";
+  for (let j2 = o + 1, k = 0; j2 < text.length && k < 16; j2++, k++) {
+    const f = _sigmaCasedAt(text, j2);
+    if (f === 1) return "σ";
+    if (f === -1) break;
+  }
+  return "ς";
+}
+function searchFoldMap(text, minUnits = Infinity) {
+  let f = "", prevLetter = false, o = 0;
+  const map = [];
+  while (o < text.length && f.length < minUnits) {
+    const cp = text.codePointAt(o), n = cp > 0xffff ? 2 : 1;
+    if (cp < 0x80) { // ASCII: 1:1, a letter when a-z / A-Z
+      f += n === 1 && cp >= 65 && cp <= 90 ? String.fromCharCode(cp + 32) : text[o];
+      map.push(o); prevLetter = (cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122); o += 1; continue;
+    }
+    const c = searchCharInfo(text.slice(o, o + n));
+    if (!(prevLetter && c.dia)) {
+      // Σ lower-cases by context (ς at a word end, else σ), as in the
+      // whole-text fold: searchSigmaFold applies the Final_Sigma rule with a
+      // bounded scan over Cased / Case_Ignorable characters.
+      const g = cp === 0x3a3 ? searchSigmaFold(text, o) : c.g;
+      for (let k = 0; k < g.length; k++) map.push(o);
+      f += g;
+      prevLetter = c.letter;
+    }
+    o += n;
+  }
+  map.push(o);
+  return { f, map, full: o >= text.length };
+}
 // Query terms (q is lower case + trimmed). A query in double quotes is one
 // exact phrase. Else each word is a term, and a slide matches when it holds
 // every term, in any field. One word gives [q], so it acts as before. Max 8
@@ -9839,7 +10015,7 @@ function slideSearchTexts(slide) {
 const SEARCH_MAX_TERMS = 8;
 function searchTerms(q) {
   if (typeof q !== "string") return [];
-  const s = q.trim();
+  const s = searchFold(q).trim();
   if (s.length > 2 && s.startsWith("\"") && s.endsWith("\"")) {
     const p = s.slice(1, -1).trim().replace(/\s+/g, " ");
     if (p) return [p];
@@ -9849,20 +10025,21 @@ function searchTerms(q) {
 // The exact phrase of a query (quotes removed, single spaces).
 function searchPhrase(q) {
   const t = searchTerms(q);
-  return t.length === 1 ? t[0] : t.length ? String(q).trim().replace(/\s+/g, " ") : "";
+  return t.length === 1 ? t[0] : t.length ? searchFold(String(q)).trim().replace(/\s+/g, " ") : "";
 }
 // True when the text holds every term (case-insensitive).
 function searchHasAll(text, terms) {
   if (typeof text !== "string" || !terms.length) return false;
-  const lower = text.toLowerCase();
+  const lower = searchFold(text);
   return terms.every((t) => lower.includes(t));
 }
 // Relevance of one text: each hit (max 10 per text, indexOf only) counts 1,
 // x1.5 when it starts a word, x2 when it is a whole word.
 const _searchWordCh = /[\p{L}\p{N}_]/u;
-function searchHitScore(text, q) {
+// lower: the folded text when the caller has it (searchSlideData), else folded here.
+function searchHitScore(text, q, lower) {
   if (!q || typeof text !== "string") return 0;
-  const lower = text.toLowerCase();
+  if (lower === undefined) lower = searchFold(text);
   let s = 0, from = 0;
   for (let n = 0; n < 10; n++) {
     const at = lower.indexOf(q, from);
@@ -9875,34 +10052,191 @@ function searchHitScore(text, q) {
   }
   return s;
 }
-// Slide relevance for the editor result order. Slide title: 10 per hit, +20
-// when it is the whole title, +8 when it starts with the query. Block text by
-// field weight (heading 6, title / label 3, other 1); hidden block text x0.3;
-// notes (opts.notes) 0.4. Hits are summed over the terms. A query of 2+ terms
-// adds a tier bonus from the title and visible block text: +1000 when one
-// field holds the exact phrase, else +500 when one field holds all terms
-// (terms spread over fields: no bonus).
-function searchScore(slide, idx, q, opts) {
+// Phrase form of a text for the tier test: lower case; sentence and clause
+// marks (. , ; : ! ? …) become a "|" word, so a phrase does not run over them;
+// each other run of characters that are not letters or digits (markdown marks,
+// hyphens, quotes, line breaks) becomes one space; padded with one space at
+// each end. So "**Code** mode" and "code-mode" hold the phrase "code mode",
+// "code. Mode" does not, and " code mode " matches whole words only. Static
+// RegExps (one character class each, linear); the query never becomes a RegExp.
+// Tiers read the first SEARCH_TIER_CHARS of a field (all of their tests use
+// the same cut, so a long field gets one consistent tier; hits still count the
+// whole field).
+const SEARCH_TIER_CHARS = 20000;
+const _searchStop = /[.,;:!?\u2026|]+/g;
+// Spaces are left out of _searchNonWord and runs of spaces are collapsed after:
+// the same result, but plain prose (one space between words) makes no
+// replacement, which is about 10x faster on long fields. \p{M} keeps combining
+// marks (NFD accents) inside their word.
+// A mark with no letter, mark or digit before it (an emoji variation
+// selector, a stray accent) is a non-word character too. Two disjoint branches
+// under one "+" and a one-character lookbehind: linear.
+const _searchNonWord = /(?:[^\p{L}\p{M}\p{N}| ]|(?<![\p{L}\p{M}\p{N}])\p{M})+/gu;
+const _searchSpaces = / {2,}/g;
+function searchNorm(text) { return searchNormFolded(searchFold(String(text))); }
+// searchNorm of a text that is already folded (no second fold, no cache entry).
+function searchNormFolded(low) {
+  return " " + low.slice(0, SEARCH_TIER_CHARS).replace(_searchStop, " | ").replace(_searchNonWord, " ").replace(_searchSpaces, " ").trim() + " ";
+}
+// True when the words of norm (searchNorm form) hold every term inside a
+// window of at most terms + SEARCH_NEAR words, in any order. Each term must
+// be one word (else false). A word holds a term when it contains it. A "|"
+// word (a sentence or clause mark, see searchNorm) ends the window, so near
+// words never run over a stop mark (as the phrase tier). One pass over the
+// words with a sliding window: O(words x terms).
+const SEARCH_NEAR = 3;
+function searchNear(norm, terms) {
+  const ts = terms.map((t) => searchNorm(t).trim());
+  if (ts.some((t) => !t || t.includes(" "))) return false;
+  // Hot loop (runs per field per keystroke): no allocation per word; the
+  // terms a word holds are a bit mask (searchTerms caps terms at 8).
+  const n = ts.length, words = norm.trim().split(" ");
+  let hi = [], hm = [], have = 0, lo = 0;
+  const cnt = new Array(n).fill(0);
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    if (w === "|") { hi = []; hm = []; cnt.fill(0); have = 0; lo = 0; continue; }
+    let m = 0;
+    for (let k = 0; k < n; k++) if (w.includes(ts[k])) m |= 1 << k;
+    if (!m) continue;
+    hi.push(i); hm.push(m);
+    for (let k = 0; k < n; k++) if ((m >> k) & 1 && cnt[k]++ === 0) have++;
+    while (have === n) {
+      if (i - hi[lo] + 1 <= n + SEARCH_NEAR) return true;
+      const f = hm[lo++];
+      for (let k = 0; k < n; k++) if ((f >> k) & 1 && --cnt[k] === 0) have--;
+    }
+  }
+  return false;
+}
+// Match tier of one field for a query of 2+ terms (low = field text in lower
+// case). 5: the exact phrase as whole words; 4: the phrase inside words
+// ("code modes"); 3: all terms near each other (searchNear, any order); 2: all
+// terms; 0: not all terms. Tiers 3-5 also need every raw term in the field.
+// norm: the field's searchNormFolded form when the caller has it cached.
+function searchFieldTier(low, terms, phraseNorm, norm) {
+  low = low.slice(0, SEARCH_TIER_CHARS);
+  if (!terms.every((t) => low.includes(t))) return 0;
+  if (norm === undefined) norm = searchNormFolded(low);
+  if (phraseNorm.trim() && norm.includes(phraseNorm)) return 5;
+  if (phraseNorm.trim() && norm.includes(phraseNorm.trim())) return 4;
+  return searchNear(norm, terms) ? 3 : 2;
+}
+// Per-slide search cache: the slideSearchTexts entries of a slide, each with
+// its fold (low) and, on first use, its phrase form (norm), plus the folded
+// notes. Keyed by the slide OBJECT in a WeakMap, so it is built once per slide
+// and dropped with it. Sound because no production path edits a slide object
+// in place: the reducer and the Vera engine always make new slide objects (the
+// engine works on a deep copy). tests/test_reducer.cjs (every action type) and
+// tests/test_engine_tools.cjs (C4, every editing tool) fail if that changes.
+// The one exception is the dev-only test hook mutateBlocksInPlaceForTest
+// (part-app.jsx), which no search test uses.
+// A non-object slide is not cached.
+// Memory: entries point at the slide's own strings (no copy) and add the
+// folded, collapsed and phrase forms, about 1-4x the slide text for text that
+// is searched. Old slide objects kept by undo history (MAX_HISTORY) keep their
+// entries while history holds them. _searchSlideCacheSize counts the UTF-16
+// units the cache adds; above the budget the cache starts again as a new
+// WeakMap (slides are prepared again on the next search: slower once, never
+// stale). The count only grows (GC is not observed), so a reset can come early.
+const SEARCH_SLIDE_CACHE_BUDGET = 96e6;
+// A reset within 5 s of the previous one doubles the budget, so a deck larger
+// than the budget does not reset on every keystroke.
+let _searchSlideCacheBudget = SEARCH_SLIDE_CACHE_BUDGET;
+let _searchSlideCache = new WeakMap();
+let _searchSlideCacheSize = 0;
+let _searchSlideCacheLastReset = -Infinity;
+function searchSlideCacheAdd(n) {
+  _searchSlideCacheSize += n;
+  if (_searchSlideCacheSize > _searchSlideCacheBudget) {
+    const now = Date.now();
+    if (now - _searchSlideCacheLastReset < 5000) _searchSlideCacheBudget *= 2;
+    _searchSlideCacheLastReset = now;
+    _searchSlideCache = new WeakMap(); _searchSlideCacheSize = 0;
+  }
+}
+function searchSlideData(slide) {
+  let d = slide && typeof slide === "object" ? _searchSlideCache.get(slide) : undefined;
+  if (d) return d;
+  const texts = slideSearchTexts(slide);
+  let size = 0;
+  for (const t of texts) { t.low = searchFoldText(t.text); size += t.low.length; }
+  const notes = typeof slide?.notes === "string" ? { text: slide.notes, low: searchFoldText(slide.notes), notes: true } : null;
+  if (notes) size += notes.low.length;
+  d = { texts, notes, notesLow: notes ? notes.low : null };
+  if (slide && typeof slide === "object") { searchSlideCacheAdd(size); _searchSlideCache.set(slide, d); }
+  return d;
+}
+function searchTextNorm(t) {
+  if (t.norm === undefined) { t.norm = searchNormFolded(t.low); searchSlideCacheAdd(t.norm.length); }
+  return t.norm;
+}
+// Whitespace-collapsed text of an entry (and its fold, for ASCII text), made on
+// first use and kept on the entry: the snippet of a later keystroke runs no
+// regex over the field.
+function searchTextFlat(t) {
+  if (t.flat === undefined) {
+    t.flat = t.text.replace(/\s+/g, " ");
+    t.flatLow = _searchNonAscii.test(t.flat) ? null : t.flat.toLowerCase();
+    searchSlideCacheAdd(t.flat.length + (t.flatLow ? t.flatLow.length : 0));
+  }
+  return t;
+}
+// Deck-level term weight (BM25 IDF, the Lucene form, always > 0): a term that
+// is on few slides counts more than a term that is on most slides. slides:
+// [[slide, idx]]. Returns Map term -> idf.
+function searchIdf(slides, terms, opts) {
+  const df = terms.map(() => 0);
+  for (const [s, i] of slides) {
+    const d = searchSlideData(s), title = searchFold(getSlideTitle(s, i));
+    const notes = opts?.notes ? d.notesLow : null;
+    terms.forEach((t, k) => {
+      if (title.includes(t) || (notes && notes.includes(t)) || d.texts.some((x) => x.w && x.low.includes(t))) df[k]++;
+    });
+  }
+  const n = slides.length;
+  return new Map(terms.map((t, k) => [t, Math.log(1 + (n - df[k] + 0.5) / (df[k] + 0.5))]));
+}
+// Slide relevance for the result order, one number (higher first), compared
+// as three keys in order (tie-break ranking):
+// 1. tier x 1e6 (2+ terms only): the best searchFieldTier over the slide title
+//    and visible block text (hidden text and notes give no tier);
+// 2. field x 1e4: weight of the best field with that tier (slide title 10,
+//    heading 6, title / label 3, other 1), so title > heading > body;
+// 3. text score (max 9999): per term, the hits (searchHitScore) by field:
+//    slide title 10 per hit, block text by field weight, hidden block text x0.3,
+//    notes (opts.notes) 0.4; each term sum saturates (BM25 tf, k = SEARCH_SAT_K)
+//    and is multiplied by its idf (searchIdf; 1 when not given). Then +20 when
+//    the title is the whole query, else +8 when it starts with it.
+const SEARCH_SAT_K = 12;
+function searchScore(slide, idx, q, opts, idf) {
   const terms = searchTerms(q);
   if (!terms.length) return 0;
   const phrase = searchPhrase(q);
-  const sum = (text) => terms.reduce((a, t) => a + searchHitScore(text, t), 0);
-  const title = getSlideTitle(slide, idx).toLowerCase().trim();
-  let s = sum(title) * 10;
+  const title = searchFold(getSlideTitle(slide, idx)).trim();
+  const d = searchSlideData(slide), texts = d.texts;
+  let s = 0;
+  for (const t of terms) {
+    let tf = searchHitScore(title, t, title) * 10;
+    for (const f of texts) if (f.w) tf += searchHitScore(f.text, t, f.low) * f.w * (f.hidden ? 0.3 : 1);
+    if (opts?.notes && d.notesLow !== null) tf += searchHitScore(slide.notes, t, d.notesLow) * 0.4;
+    s += (idf?.get(t) ?? 1) * tf * (SEARCH_SAT_K + 1) / (tf + SEARCH_SAT_K);
+  }
   if (title === phrase) s += 20; else if (title.startsWith(phrase)) s += 8;
-  const texts = slideSearchTexts(slide);
-  for (const t of texts) {
-    if (!t.w) continue;
-    const h = sum(t.text);
-    if (h) s += h * t.w * (t.hidden ? 0.3 : 1);
-  }
-  if (opts?.notes && typeof slide?.notes === "string") s += sum(slide.notes) * 0.4;
+  let tier = 0, fw = 0;
   if (terms.length > 1) {
-    const fields = [title, ...texts.filter((t) => t.w && !t.hidden).map((t) => t.text.toLowerCase())];
-    if (fields.some((f) => f.replace(/\s+/g, " ").includes(phrase))) s += 1000;
-    else if (fields.some((f) => searchHasAll(f, terms))) s += 500;
+    const pn = searchNorm(phrase);
+    // Heaviest field first (stable): the first field with the top tier has the
+    // top weight, so stop there.
+    const fields = [{ low: title, w: 10 }, ...texts.filter((t) => t.w && !t.hidden)]
+      .sort((a, b) => b.w - a.w);
+    for (const f of fields) {
+      const ft = searchFieldTier(f.low, terms, pn, f.text === undefined ? undefined : searchTextNorm(f));
+      if (ft > tier) { tier = ft; fw = f.w; }
+      if (tier === 5) break;
+    }
   }
-  return s;
+  return tier * 1e6 + fw * 1e4 + Math.min(9999, s);
 }
 // Render index of a matched top-level block: the `i` that the editor canvas
 // (SlideContent → renderBlockItem) gives it. blocks → i; column L → after the
@@ -9917,31 +10251,30 @@ function searchRenderIndex(slide, area, idx) {
   const nL = Array.isArray(slide.L) ? slide.L.length : 0;
   return area === "L" ? nB + idx : nB + nL + idx;
 }
-// Snippet around the first hit (indexOf on lower-case text; no regex from the
-// query). A UTF-16 surrogate pair (emoji) is never cut at either end.
-// toLowerCase() can change the length (U+0130 "İ" -> 2 units): then an offset
-// in the lower-case text is not an offset in `flat`. In that case map the hit
-// [at, at + q.length) back to `flat` one code point at a time (per code point
-// the lower-case length is the same as in the whole string), start rounded
-// down and end rounded up to a code-point boundary, so the cut holds the hit.
-function searchSnippet(text, q) {
-  const flat = text.replace(/\s+/g, " ");
-  const lower = flat.toLowerCase();
+// Snippet around the first hit (indexOf on the folded text, see searchFold;
+// no regex from the query). A UTF-16 surrogate pair (emoji) is never cut at
+// either end. ASCII text folds 1:1 (low: the cached fold of text, when given).
+// Non-ASCII text is searched in searchFoldMap's own fold, so every offset maps
+// back to `flat` (code-point boundaries, so the cut holds the hit); a fold can
+// change the length, and changes can cancel out, so 1:1 is never assumed there.
+// Only the prefix up to just past the first hit is mapped (the hit position
+// is found in the cached fold first, then confirmed in the map's own fold).
+// entry: a cached searchSlideData entry for text (or omitted): its fold and
+// collapsed forms are reused.
+function searchSnippet(text, q, folded, entry) {
+  const e = entry ? searchTextFlat(entry) : null;
+  const flat = e ? e.flat : text.replace(/\s+/g, " ");
+  let lower, map = null;
+  if (e && e.flatLow !== null) lower = e.flatLow;
+  else if (_searchNonAscii.test(flat)) {
+    const guess = (folded !== undefined ? folded : searchFoldText(text)).indexOf(q);
+    let m = searchFoldMap(flat, guess < 0 ? Infinity : guess + q.length + 64);
+    if (!m.full && m.f.indexOf(q) < 0) m = searchFoldMap(flat);
+    ({ f: lower, map } = m);
+  } else lower = folded !== undefined && folded.length === text.length ? folded.replace(/\s+/g, " ") : flat.toLowerCase();
   const at = lower.indexOf(q);
   let hitFrom = at, hitTo = at + q.length;
-  if (at >= 0 && lower.length !== flat.length) {
-    let o = 0, lo = 0;
-    hitFrom = -1;
-    while (o < flat.length) {
-      const ch = String.fromCodePoint(flat.codePointAt(o));
-      const n = ch.toLowerCase().length;
-      if (hitFrom < 0 && lo + n > at) hitFrom = o;
-      lo += n; o += ch.length;
-      if (lo >= at + q.length) break;
-    }
-    if (hitFrom < 0) hitFrom = o;
-    hitTo = o;
-  }
+  if (at >= 0 && map) { hitFrom = map[at]; hitTo = map[at + q.length]; }
   const low = (i) => { const c = flat.charCodeAt(i); return c >= 0xDC00 && c <= 0xDFFF; };
   let from = Math.max(0, hitFrom - 24), to = Math.min(flat.length, hitTo + 36);
   if (from > 0 && low(from)) from--;
@@ -9961,13 +10294,13 @@ function matchSlide(slide, idx, q, opts) {
   const title = getSlideTitle(slide, idx);
   const terms = searchTerms(q);
   if (!terms.length || searchHasAll(title, terms)) return { title, snippet: null, kind: "title", area: null, block: -1, hiddenBlock: false };
-  const texts = slideSearchTexts(slide).map((t) => ({ ...t, low: t.text.toLowerCase() }));
-  const notes = opts?.notes && typeof slide?.notes === "string" ? { text: slide.notes, low: slide.notes.toLowerCase(), notes: true } : null;
+  const d = searchSlideData(slide), texts = d.texts;
+  const notes = opts?.notes ? d.notes : null;
   // Snippet at the first term hit in the field.
   const snip = (f) => {
     let at = -1, term = terms[0];
     for (const t of terms) { const i = f.low.indexOf(t); if (i >= 0 && (at < 0 || i < at)) { at = i; term = t; } }
-    return searchSnippet(f.text, term);
+    return searchSnippet(f.text, term, f.low, f);
   };
   const out = (f) => f.notes
     ? { title, snippet: snip(f), kind: "notes", area: null, block: -1, hiddenBlock: false }
@@ -9976,7 +10309,7 @@ function matchSlide(slide, idx, q, opts) {
   const one = texts.find((t) => !t.hidden && all(t)) || texts.find((t) => t.hidden && all(t)) || (notes && all(notes) ? notes : null);
   if (one) return out(one);
   if (terms.length < 2) return null;
-  const titleLow = title.toLowerCase();
+  const titleLow = searchFold(title);
   const groups = [texts.filter((t) => !t.hidden), texts.filter((t) => t.hidden), notes ? [notes] : []];
   const pool = [];
   for (const g of groups) {
@@ -9995,18 +10328,29 @@ function matchSlide(slide, idx, q, opts) {
 }
 // Present scope: no notes.
 function matchPresentSlide(slide, idx, q) { return matchSlide(slide, idx, q, null); }
+// Score of a section-name row (a fallback): below every slide row (slide
+// scores are >= 0), and among section rows by tier, then by hits.
+function searchSectionScore(title, terms, phraseNorm) {
+  const tier = terms.length > 1 ? searchFieldTier(searchFold(title), terms, phraseNorm) : 0;
+  return -1e6 + tier * 1e4 + Math.min(9999, terms.reduce((a, t) => a + searchHitScore(title, t), 0) * 2);
+}
 // Flat result list over all lanes (editor). One row per matching slide, most
-// relevant first by section, then by slide (score, see searchScore); equal scores in tree order (lane
+// relevant first by section, then by slide (score: searchScore with the deck
+// idf of each term, see searchIdf); equal scores in tree order (lane
 // order, then item `order`, as ModuleList). opts.notes: also search
 // slide notes. opts.sections: a section whose NAME matches with no matching
 // slide gives one row for its first slide (kind "section"); an empty section
 // gives no row. renderIdx: canvas render index of the matched block, or -1.
 function searchDeck(lanes, query, opts) {
-  const q = String(query || "").toLowerCase().trim();
+  const q = searchFold(String(query || "")).trim();
   const terms = searchTerms(q);
   if (!terms.length) return [];
+  const laneList = Array.isArray(lanes) ? lanes : [];
+  const idf = terms.length > 1 ? searchIdf(laneList.flatMap((l) => (Array.isArray(l?.items) ? l.items : [])
+    .flatMap((it) => (Array.isArray(it?.slides) ? it.slides.map((s, i) => [s, i]) : []))), terms, opts) : null;
+  const phraseNorm = searchNorm(searchPhrase(q));
   const rows = [];
-  for (const lane of (Array.isArray(lanes) ? lanes : [])) {
+  for (const lane of laneList) {
     const items = [...(Array.isArray(lane?.items) ? lane.items : [])].sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
     for (const item of items) {
       const slides = Array.isArray(item?.slides) ? item.slides : [];
@@ -10015,33 +10359,37 @@ function searchDeck(lanes, query, opts) {
         const m = matchSlide(s, i, q, opts);
         if (m) rows.push({ key: item.id + ":" + i, sectionId: item.id, sectionTitle: item.title, laneId: lane.id, slideIdx: i,
           title: m.title, snippet: m.snippet, kind: m.kind, block: m.block, renderIdx: m.area ? searchRenderIndex(s, m.area, m.block) : -1,
-          hiddenSlide: !!s?.hidden, collapsedLane: !!lane.collapsed, score: searchScore(s, i, q, opts) });
+          hiddenSlide: !!s?.hidden, collapsedLane: !!lane.collapsed, score: searchScore(s, i, q, opts, idf) });
       });
       if (opts?.sections && rows.length === before && slides.length && searchHasAll(item.title, terms))
         rows.push({ key: item.id + ":0", sectionId: item.id, sectionTitle: item.title, laneId: lane.id, slideIdx: 0,
           title: getSlideTitle(slides[0], 0), snippet: searchSnippet(item.title, terms[0]), kind: "section", block: -1, renderIdx: -1,
-          hiddenSlide: !!slides[0]?.hidden, collapsedLane: !!lane.collapsed, score: terms.reduce((a, t) => a + searchHitScore(item.title, t), 0) * 2 });
+          hiddenSlide: !!slides[0]?.hidden, collapsedLane: !!lane.collapsed, score: searchSectionScore(item.title, terms, phraseNorm) });
     }
   }
   // Most relevant first, grouped so each section header shows once: sections by
   // their best slide score, slides in a section by score. Ties keep tree order
   // (stable sort).
   const best = new Map(), first = new Map();
-  rows.forEach((r, i) => { best.set(r.sectionId, Math.max(best.get(r.sectionId) ?? 0, r.score)); if (!first.has(r.sectionId)) first.set(r.sectionId, i); });
+  rows.forEach((r, i) => { best.set(r.sectionId, Math.max(best.get(r.sectionId) ?? -Infinity, r.score)); if (!first.has(r.sectionId)) first.set(r.sectionId, i); });
   return rows.sort((a, b) => (best.get(b.sectionId) - best.get(a.sectionId)) || (first.get(a.sectionId) - first.get(b.sectionId)) || (b.score - a.score));
 }
-// Split text into [{ t, hit }] at each case-insensitive occurrence of a term of
-// q (searchTerms; q already lower-case + trimmed). indexOf only, never a RegExp from the query.
-// Non-overlapping, left to right, at most maxHits hits. toLowerCase() can change
-// the length of a string (for example U+0130): then lower-case offsets do not
-// map to the original, so that string gets no highlight (the match still
-// counts). A hit that would cut a surrogate pair is not highlighted.
+// Split text into [{ t, hit }] at each occurrence of a term of q (searchTerms)
+// in the folded text (searchFold: case and accents ignored). indexOf only,
+// never a RegExp from the query. Non-overlapping, left to right, at most
+// maxHits hits. ASCII text folds 1:1. Non-ASCII text is searched in
+// searchFoldMap's own fold, so each hit maps back to the original exactly, even
+// where length changes cancel out (a hit may be missed there, never misplaced).
+// A hit that would cut a surrogate pair is not highlighted. The parts are
+// original text only.
 function splitHighlight(text, q, maxHits = 50) {
   const s = typeof text === "string" ? text : "";
   const terms = searchTerms(q);
   if (!terms.length || !s) return [{ t: s, hit: false }];
-  const lower = s.toLowerCase();
-  if (lower.length !== s.length) return [{ t: s, hit: false }];
+  let lower, map = null;
+  if (_searchNonAscii.test(s)) ({ f: lower, map } = searchFoldMap(s));
+  else lower = s.toLowerCase();
+  const orig = (i) => (map ? map[i] : i); // folded offset -> offset in s
   const hi = (i) => { const c = s.charCodeAt(i); return c >= 0xD800 && c <= 0xDBFF; };
   const lo = (i) => { const c = s.charCodeAt(i); return c >= 0xDC00 && c <= 0xDFFF; };
   const out = [];
@@ -10051,11 +10399,15 @@ function splitHighlight(text, q, maxHits = 50) {
     let at = -1, len = 0;
     for (const t of terms) { const i = lower.indexOf(t, from); if (i >= 0 && (at < 0 || i < at || (i === at && t.length > len))) { at = i; len = t.length; } }
     if (at < 0) break;
-    const end = at + len;
-    if ((at > 0 && lo(at) && hi(at - 1)) || (end < s.length && lo(end) && hi(end - 1))) { from = at + 1; continue; }
-    if (at > pos) out.push({ t: s.slice(pos, at), hit: false });
-    out.push({ t: s.slice(at, end), hit: true });
-    pos = from = end; n++;
+    const a = orig(at), end = orig(at + len);
+    // On the map path a hit must start and end on a character's fold boundary
+    // (a fold of one character can be 2+ units: an emoji, U+FB2C); a part of
+    // one character's fold is not a hit.
+    const inside = map && ((at > 0 && map[at] === map[at - 1]) || (at + len < lower.length && map[at + len] === map[at + len - 1]));
+    if (inside || end <= a || a < pos || (a > 0 && lo(a) && hi(a - 1)) || (end < s.length && lo(end) && hi(end - 1))) { from = at + 1; continue; }
+    if (a > pos) out.push({ t: s.slice(pos, a), hit: false });
+    out.push({ t: s.slice(a, end), hit: true });
+    pos = end; from = at + len; n++;
   }
   if (pos < s.length || !out.length) out.push({ t: s.slice(pos), hit: false });
   return out;
@@ -10162,10 +10514,11 @@ function detourReturnTitle(lanes, ret) {
   return f.raw < 0 ? f.item.title : `${f.item.title} · ${detourReturnName(lanes, ret)}`;
 }
 
-function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dispatch, onDetour }) {
+function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dispatch, onDetour, branding, gridKeyRef }) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [pinned, setPinned] = useState(false);
+  const [gridOff, setGridOff] = useState(false); // Canvas button: show the slide, not the result grid
   const panelRef = useRef(null);
   const searchRef = useRef(null);
   const closeTimer = useRef(null);
@@ -10210,8 +10563,33 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
     return () => window.removeEventListener("keydown", handler);
   }, []);
 
-  // Build grouped structure: all modules with their slides
-  const grouped = useMemo(() => {
+  // Search order (a query is typed): most relevant first, as the editor search
+  // (searchScore + searchIdf over the deck): sections by their best slide, the
+  // matched slides of a section by score; a section that matches by name only
+  // ranks below every slide match (searchSectionScore); ties keep tree order
+  // (stable sort). No query: tree order. rankGroups returns ranked copies; the
+  // tree-order groups stay as they are (the footer counts in tree order).
+  // presIdf: the deck idf of each term, once per query (shared by both lists).
+  const presIdf = useMemo(() => {
+    const terms = searchTerms(search.toLowerCase().trim());
+    if (terms.length < 2) return null;
+    return searchIdf((lanes || []).flatMap((l) => (l.items || []).flatMap((it) => (it.slides || []).map((s, i) => [s, i]))), terms, null);
+  }, [lanes, search]);
+  const rankGroups = (groups, q) => {
+    if (!q || !groups.length) return groups;
+    const terms = searchTerms(q), pn = searchNorm(searchPhrase(q));
+    const best = new Map();
+    const out = groups.map((g) => {
+      const slides = g.slides.map((sl) => ({ ...sl, rank: sl.visible ? searchScore(sl.slide, sl.slideIdx, q, null, presIdf) : -1e9 }))
+        .sort((a, b) => b.rank - a.rank);
+      const r = { ...g, slides };
+      best.set(r, slides.length && slides[0].visible ? slides[0].rank : searchSectionScore(String(g.title ?? ""), terms, pn));
+      return r;
+    });
+    return out.sort((a, b) => best.get(b) - best.get(a));
+  };
+  // Build grouped structure: all modules with their slides (tree order)
+  const treeGrouped = useMemo(() => {
     const q = search.toLowerCase().trim();
     const groups = [];
     for (const lane of (lanes || [])) {
@@ -10222,7 +10600,7 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
         const itemSlides = (item.slides || []).map((s, i) => {
           if (s.hidden) return null;
           const m = matchPresentSlide(s, i, q);
-          return { title: m ? m.title : getSlideTitle(s, i), snippet: m?.snippet, hiddenBlock: !!m?.hiddenBlock, slideIdx: i, visible: !!m };
+          return { title: m ? m.title : getSlideTitle(s, i), snippet: m?.snippet, hiddenBlock: !!m?.hiddenBlock, slideIdx: i, visible: !!m, slide: s };
         }).filter(Boolean);
         if (q && !itemSlides.some((s) => s.visible) && !searchHasAll(item.title, searchTerms(q))) continue;
         groups.push({ id: item.id, title: item.title, laneTitle: lane.title, slides: itemSlides, isCurrent: item.id === currentConceptId });
@@ -10230,6 +10608,8 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
     }
     return groups;
   }, [lanes, search, currentConceptId]);
+  // Shown order: ranked while a query is typed.
+  const grouped = useMemo(() => rankGroups(treeGrouped, search.toLowerCase().trim()), [treeGrouped, presIdf]);
   // Detour results: while a query is typed, matching hidden slides and slides
   // in collapsed lanes, listed after the presentation's own matches.
   const detourGroups = useMemo(() => {
@@ -10242,13 +10622,13 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
         (item.slides || []).forEach((s, i) => {
           if (!s.hidden && !lane.collapsed) return;
           const m = matchPresentSlide(s, i, q);
-          if (m) hits.push({ ...m, slideIdx: i, visible: true });
+          if (m) hits.push({ ...m, slideIdx: i, visible: true, slide: s });
         });
         if (hits.length) groups.push({ id: item.id, title: item.title, slides: hits, isCurrent: item.id === currentConceptId });
       }
     }
-    return groups;
-  }, [lanes, search, currentConceptId]);
+    return rankGroups(groups, q);
+  }, [lanes, search, currentConceptId, presIdf]);
 
   // A module with a title card shows a virtual card at presSlides[0] in
   // fullscreen, so raw slide index i maps to presSlides[i+1]. The TOC is
@@ -10256,11 +10636,11 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
   const presentCardOf = (id) => { for (const l of (lanes || [])) { const it = (l.items || []).find((i) => i.id === id); if (it) return !!it.presentCard; } return false; };
   const currentOffset = presentCardOf(currentConceptId) ? 1 : 0;
 
-  // Count total visible slides for footer
-  const totalSlides = useMemo(() => grouped.reduce((sum, g) => sum + g.slides.length, 0), [grouped]);
+  // Count total visible slides for footer (tree order, not the ranked order)
+  const totalSlides = useMemo(() => treeGrouped.reduce((sum, g) => sum + g.slides.length, 0), [treeGrouped]);
   const globalIndex = useMemo(() => {
     let idx = 0;
-    for (const g of grouped) {
+    for (const g of treeGrouped) {
       if (g.isCurrent) {
         // `grouped` excludes hidden slides, so map the raw slideIndex (minus any
         // title-card offset) to its position among VISIBLE slides.
@@ -10269,7 +10649,7 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
       idx += g.slides.length;
     }
     return idx;
-  }, [grouped, slideIndex, currentOffset]);
+  }, [treeGrouped, slideIndex, currentOffset]);
 
   const activeRef = useRef(null);
   useEffect(() => { if (open) requestAnimationFrame(() => { activeRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }); }); }, [slideIndex, open, currentConceptId]);
@@ -10307,6 +10687,32 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
     onEscape: () => { if (search) setSearch(""); else { setOpen(false); setPinned(false); } },
   });
   const selItem = flat[nav.sel];
+  // Result grid (same previews as the editor search): the same results, same order.
+  const gridRows = useMemo(() => {
+    if (!q) return [];
+    const slideAt = (id, i) => { for (const l of (lanes || [])) for (const it of (l.items || [])) if (it.id === id) return (it.slides || [])[i]; return null; };
+    const mk = (g, s, detour) => ({ key: g.id + ":" + s.slideIdx + (detour ? "d" : ""), sectionId: g.id, sectionTitle: g.title, slideIdx: s.slideIdx, title: s.title, snippet: s.snippet, kind: s.kind, hiddenSlide: !!slideAt(g.id, s.slideIdx)?.hidden, detour });
+    return [
+      ...grouped.flatMap((g) => g.slides.filter((s) => s.visible).map((s) => mk(g, s, false))),
+      ...detourGroups.flatMap((g) => g.slides.map((s) => mk(g, s, true))),
+    ];
+  }, [q, grouped, detourGroups, lanes]);
+  useEffect(() => { setGridOff(false); }, [q]);
+  const gridVisible = open && !!q && !gridOff && gridRows.length > 0;
+  // While the grid hides the slide, SlidePanel sends every key but Esc here (it focuses the field),
+  // so no slide key acts on the slide behind the grid.
+  useEffect(() => {
+    if (!gridKeyRef) return;
+    gridKeyRef.current = gridVisible ? () => searchRef.current?.focus() : null;
+    return () => { gridKeyRef.current = null; };
+  }, [gridVisible]);
+  // The grid can unmount under the mouse (Esc clears the query): then no mouseleave fires, so close as a leave does.
+  const hoverGridRef = useRef(false);
+  useEffect(() => { if (!gridVisible && hoverGridRef.current) { hoverGridRef.current = false; scheduleClose(); } }, [gridVisible]);
+  const gridPickRef = useRef(null);
+  gridPickRef.current = (i) => { const f = flat[i]; if (f) handleJump(f.g.id, f.s.slideIdx, f.detour); };
+  const gridPick = useCallback((i) => gridPickRef.current(i), []);
+  const gridPayload = useMemo(() => ({ rows: gridRows, sel: nav.sel, q, pick: gridPick }), [gridRows, nav.sel, q, gridPick]);
 
   const renderRow = (group, s, detour) => {
     const { title, slideIdx, visible, snippet, hiddenBlock } = s;
@@ -10330,10 +10736,16 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
     <>
       {!open && <div onMouseEnter={() => { setPinned(false); setOpen(true); }} style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: 12, zIndex: 50, cursor: "default" }} />}
 
+      {gridVisible && <div data-testid="present-search-grid-host" onMouseEnter={() => { hoverGridRef.current = true; clearClose(); }} onMouseLeave={() => { hoverGridRef.current = false; scheduleClose(); }}
+        style={{ position: "absolute", left: 280, right: 0, top: 0, bottom: 0, zIndex: 44, display: "flex" }}>
+        <SearchGridView grid={gridPayload} lanes={lanes} branding={branding} testid="present-search-grid" />
+      </div>}
+
       <div
         ref={panelRef}
         onMouseEnter={clearClose}
         onMouseLeave={scheduleClose}
+        onMouseDown={(e) => { if (q && e.target !== searchRef.current) e.preventDefault(); }} // keep focus in the field while a query shows results
         style={{
           position: "absolute", left: 0, top: 0, bottom: 0, width: 280, zIndex: 45,
           background: T.isDark ? "rgba(10, 15, 28, 0.92)" : "rgba(255,255,255,0.96)", backdropFilter: "blur(20px)",
@@ -10374,6 +10786,8 @@ function PresenterTOC({ slides, slideIndex, onJump, lanes, currentConceptId, dis
         </div>
         {q && <div data-testid="search-count" style={{ display: "flex", justifyContent: "space-between", padding: "0 14px 6px", fontFamily: FONT.mono, fontSize: 13, color: T.textDim }}>
           <span data-testid="search-count-pos">{flat.length ? nav.sel + 1 : 0} / {flat.length}</span>
+          {gridRows.length > 0 && <button data-testid="present-search-grid-toggle" aria-label={gridOff ? "Show result grid" : "Show canvas"} onMouseDown={(e) => e.preventDefault()} onClick={() => { setGridOff((v) => !v); searchRef.current?.focus(); }}
+            style={{ background: "none", border: `1px solid ${T.border}`, borderRadius: 4, color: T.accent, cursor: "pointer", fontFamily: FONT.mono, fontSize: 13, padding: "0 8px" }}>{gridOff ? "Grid" : "Canvas"}</button>}
           <span data-testid="search-count-total">{flat.length} {flat.length === 1 ? "slide" : "slides"}</span>
         </div>}
 
@@ -10446,7 +10860,7 @@ function GalleryThumb({ slide, slideIdx, total, branding, story }) {
     : "linear-gradient(90deg, rgba(0,0,0,0.03) 25%, rgba(0,0,0,0.07) 50%, rgba(0,0,0,0.03) 75%)";
   return (
     <div style={{ width: "100%", aspectRatio: "16/9", position: "relative", overflow: "hidden" }}>
-      <VirtualSlide slide={slide} index={slideIdx} total={total} branding={branding} editable={false} mode="fit-width" bordered story={story} storyAnimate={false} />
+      <ThumbNoZoomContext.Provider value={true}><VirtualSlide slide={slide} index={slideIdx} total={total} branding={branding} editable={false} mode="fit-width" bordered story={story} storyAnimate={false} /></ThumbNoZoomContext.Provider>
       {!loaded && (
         <div style={{ position: "absolute", inset: 0, zIndex: 2, background: cssColor(slide?.bg) || T.slideBg, display: "flex", alignItems: "center", justifyContent: "center", borderRadius: 6, transition: "opacity 0.3s ease" }}>
           <div style={{ width: "60%", height: 6, borderRadius: 3, backgroundImage: shimmerBg, backgroundSize: "200% 100%", animation: "velaGalleryShimmer 1.4s ease-in-out infinite" }} />
@@ -11495,7 +11909,11 @@ function AiEditBox({ testid, boxRef, prompt, image, running, onPrompt, onImage, 
   );
 }
 
-function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, branding, guidelines, isMobile, fontScale, actionsRef, onRibbonUpdate }) {
+function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, branding, guidelines, isMobile, fontScale, actionsRef, onRibbonUpdate, canvasHidden }) {
+  // The editor search result grid hides this panel (it stays mounted). A hidden canvas must not take slide keys.
+  const canvasHiddenRef = useRef(false);
+  const presentGridKeyRef = useRef(null); // set by PresenterTOC while its result grid hides the slide
+  canvasHiddenRef.current = !!canvasHidden;
   const deckEpochRef = useRef(state._deckEpoch);
   deckEpochRef.current = state._deckEpoch;
   const slides = concept.slides || [];
@@ -12494,6 +12912,8 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
   }, [enqueueImage, finishImageBatch, showNavToast]);
   useEffect(() => {
     const handler = (e) => {
+      if (presentGridKeyRef.current && e.key !== "Escape") { presentGridKeyRef.current(); return; }
+      if (canvasHiddenRef.current && e.key !== "f" && e.key !== "F5") return; // Present keys stay, as the Present button does
       if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.isContentEditable) return;
       // An open zoom owns Esc and the step keys, also when focus is not on its
       // overlay (for example after Tab). Esc closes only the zoom. A step key goes
@@ -12840,6 +13260,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
       if (["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName)) return;
       // A modal over the slide (session dialog, any ModalBackdrop) owns the wheel.
       if (sessionDialogOpenRef.current || e.target.closest?.("[data-vela-modal]")) return;
+      if (presentGridKeyRef.current) return; // the Present result grid scrolls; the slide behind it stays
       if (!fullscreen && e.target.closest?.("[data-scroll-container]")) return;
       // Present: a scroll area of an overlay (Presenter View column, notes)
       // scrolls when it can; elsewhere the wheel changes slides.
@@ -13240,7 +13661,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
   // visible view, so Improve can run in the background across navigation.
   const measureHarness = measureSlide ? (
     <div aria-hidden style={{ position: "fixed", left: -99999, top: 0, width: VIRTUAL_W, pointerEvents: "none", opacity: 0, zIndex: -1 }}>
-      <VirtualSlide slide={measureSlide} index={0} total={1} innerRef={measureRef} branding={branding} />
+      <ThumbNoZoomContext.Provider value={true}><VirtualSlide slide={measureSlide} index={0} total={1} innerRef={measureRef} branding={branding} /></ThumbNoZoomContext.Provider>
     </div>
   ) : null;
 
@@ -13308,7 +13729,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
             {p && <><span style={{ color: "#94a3b8" }}>{" · "}</span><span data-testid="present-clock-left" style={{ color: SESSION_PACE_COLORS[tk] }}>{rest}</span></>}
           </div>;
         })()}
-        {!isMobile && <PresenterTOC slides={presSlides} slideIndex={slideIndex} onJump={(i) => dispatch({ type: "SET_SLIDE_INDEX", index: i })} lanes={lanes} currentConceptId={concept.id} dispatch={dispatch} onDetour={onDetour} />}
+        {!isMobile && <PresenterTOC slides={presSlides} slideIndex={slideIndex} onJump={(i) => dispatch({ type: "SET_SLIDE_INDEX", index: i })} lanes={lanes} currentConceptId={concept.id} dispatch={dispatch} branding={branding} gridKeyRef={presentGridKeyRef} onDetour={onDetour} />}
                 {fontScale !== 1 && <div style={{ position: "absolute", top: 12, right: 16, fontFamily: FONT.mono, fontSize: 13, fontWeight: 700, color: T.accent, background: T.bgPanel + "e0", padding: "3px 10px", borderRadius: 4, border: `1px solid ${T.accent}40`, zIndex: 20, letterSpacing: "0.05em", pointerEvents: "none" }}>FONT {Math.round(fontScale * 100)}%</div>}
         {improving && <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, padding: "10px 20px", background: "rgba(0,0,0,0.82)", backdropFilter: "blur(6px)", display: "flex", alignItems: "center", gap: 12, zIndex: 20 }}>
           <div style={{ fontSize: 18, animation: "spin 1.5s linear infinite", display: "inline-block" }}>✨</div>
@@ -13323,7 +13744,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
         {/* Present toolbar: one group, kept faint so it does not distract the
             audience. Pointing at any button shows the whole group. The group
             itself takes no clicks, so the slide under it stays clickable. */}
-        <div className={isMobile ? undefined : "vela-fs-toolbar"} style={{ position: "absolute", top: 0, right: 0, width: "100%", height: 0 }}>
+        <div className={isMobile ? undefined : "vela-fs-toolbar"} style={{ position: "absolute", top: 0, right: 0, width: "100%", height: 0, zIndex: 46 }}>
         {!isMobile && <div className="slide-nav-btn" onClick={() => dispatch({ type: "SET_FULLSCREEN", value: false })} style={{ position: "absolute", top: 16, right: 16, padding: 8 }}><Minimize2 size={18} color="#fff" /></div>}
         {!isMobile && <div data-testid="student-toggle" className="slide-nav-btn" onClick={() => dispatch({ type: "SET_VERA_MODE", mode: isStudent ? "editor" : "student" })} title={isStudent ? "Exit student mode" : "Student mode — Vera teaches"} style={{ position: "absolute", top: 16, right: 52, padding: 8, background: isStudent ? T.accent + "30" : undefined, borderRadius: 6 }}><span style={{ fontSize: 16, color: "#fff" }}>🎓</span></div>}
         {/* Gallery is reached through the view switch (fs-view-switch), so it has no separate icon here. */}
@@ -13526,7 +13947,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
                       style={{ flex: "0 0 auto", width: isMobile ? 80 : 110, cursor: "pointer", borderRadius: 8, overflow: "hidden", border: `2px solid ${isOrig ? T.accent : "transparent"}`, background: T.bgPanel, transition: "border-color 0.2s, transform 0.2s", transform: isOrig ? "scale(1.05)" : "scale(1)" }}>
                       <div style={{ aspectRatio: "16/9", overflow: "hidden", position: "relative" }}>
                         <div style={{ transform: `scale(${(isMobile ? 80 : 110) / VIRTUAL_W})`, transformOrigin: "top left", width: VIRTUAL_W, height: VIRTUAL_H, pointerEvents: "none" }}>
-                          <SlideContent slide={origSlide} index={slideIndex} total={slides.length} branding={branding} />
+                          <ThumbNoZoomContext.Provider value={true}><SlideContent slide={origSlide} index={slideIndex} total={slides.length} branding={branding} /></ThumbNoZoomContext.Provider>
                         </div>
                       </div>
                       <div style={{ padding: "2px 4px", textAlign: "center" }}>
@@ -13548,7 +13969,7 @@ function SlidePanel({ state, concept, slideIndex, fullscreen, dispatch, lanes, b
                         <>
                           <div style={{ aspectRatio: "16/9", overflow: "hidden", position: "relative" }}>
                             <div style={{ transform: `scale(${(isMobile ? 80 : 110) / VIRTUAL_W})`, transformOrigin: "top left", width: VIRTUAL_W, height: VIRTUAL_H, pointerEvents: "none" }}>
-                              <SlideContent slide={alt.slide} index={slideIndex} total={slides.length} branding={branding} />
+                              <ThumbNoZoomContext.Provider value={true}><SlideContent slide={alt.slide} index={slideIndex} total={slides.length} branding={branding} /></ThumbNoZoomContext.Provider>
                             </div>
                           </div>
                           <div style={{ padding: "2px 4px", textAlign: "center" }}>
@@ -14486,26 +14907,55 @@ function ConceptRow({ item, selected, laneId, dispatch, maxTime, globalMaxSlideD
 // rendered only as React text (HighlightText); no deck value reaches a style,
 // URL or attribute. Not rendered in Present: the list panel stays mounted under
 // the Present overlay, and the Present field is found by its placeholder.
-function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, focusReq, focusTick, onCollapse, onOpenResult, children }) {
+// View state of the editor search list, which follows a deferred query dq
+// that can lag the field's query q. pending: the list still shows an older
+// query, so it shows no "No matches" and no count (no flash on a keystroke).
+// staleRows: the rows are not the field's query; Enter then searches q itself.
+function editorSearchView(q, dq, n) {
+  const pending = dq !== q;
+  return { pending, noMatches: !pending && !!q && n === 0, staleRows: pending };
+}
+function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, focusReq, focusTick, onCollapse, onOpenResult, onGrid, children }) {
   const [query, setQuery] = useState("");
   const q = query.toLowerCase().trim();
-  const rows = useMemo(() => searchDeck(lanes, q, { notes: true, sections: true }), [lanes, q]);
+  // The result list (and the result grid) follow a deferred copy of the query:
+  // typing stays responsive on a large deck while React computes the results
+  // at lower priority. The field, the count area and the open/close logic use q.
+  const dq = React.useDeferredValue ? React.useDeferredValue(q) : q;
+  const rows = useMemo(() => searchDeck(lanes, dq, { notes: true, sections: true }), [lanes, dq]);
+  // Result grid (desktop): App shows it in place of the canvas. A new query shows
+  // it again; opening a result (or the Canvas button) shows the canvas.
+  const [gridOff, setGridOff] = useState(false);
+  useEffect(() => { setGridOff(false); }, [q]);
+  useEffect(() => { if (fullscreen) setGridOff(true); }, [fullscreen]); // after Present, return to the canvas slide
   const boxRef = useRef(null);
   const inputRef = useRef(null);
   const treeRef = useRef(null);
   const savedTop = useRef(0);   // tree scroll position when the query started
   const opened = useRef(false); // a result was opened during this query
   const scroller = () => boxRef.current?.parentElement || null;
-  const open = (i) => {
-    const r = rows[i];
+  const view = editorSearchView(q, dq, rows.length);
+  // fresh: Enter typed before the list caught up opens the top result of the
+  // field's own query (a fresh search), never a row of an older query. A click
+  // opens the row the user clicked.
+  const open = (i, fresh) => {
+    const r = fresh ? searchDeck(lanes, q, { notes: true, sections: true })[0] : rows[i];
     if (!r) return;
     opened.current = true;
+    setGridOff(true);
     onOpenResult(r);
   };
-  const nav = useSearchNav(rows.length, q, {
+  const nav = useSearchNav(rows.length, dq, {
     onOpen: open,
     onEscape: () => { if (query) setQuery(""); else inputRef.current?.blur(); },
   });
+  const gridOn = !!onGrid && !!q && !fullscreen && !isMobile && !gridOff && rows.length > 0;
+  const pickRef = useRef(null);
+  pickRef.current = (i) => { nav.setSel(i); open(i); inputRef.current?.focus(); };
+  const pick = useCallback((i) => pickRef.current(i), []);
+  // The grid shows the list's rows, so it highlights with the list's query (dq).
+  useEffect(() => { if (onGrid) onGrid(gridOn ? { rows, sel: nav.sel, q: dq, pick } : null); }, [gridOn, rows, nav.sel, dq]);
+  useEffect(() => () => { if (onGrid) onGrid(null); }, []);
   // App asks for focus (Ctrl+E or "/"): on mount after the list opens, or on a tick.
   useEffect(() => {
     if (!focusReq?.current || !inputRef.current) return;
@@ -14557,6 +15007,7 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
     // copy/paste, undo, arrows, f, e, n, g ...) may fire while the user types.
     e.stopPropagation();
     if (e.nativeEvent?.isComposing) return; // IME: Enter confirms the text
+    if (e.key === "Enter" && view.staleRows) { e.preventDefault(); if (q) open(0, true); return; }
     nav.onKey(e);
   };
   const clear = () => { setQuery(""); inputRef.current?.focus(); };
@@ -14591,8 +15042,12 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
             style={{ position: "absolute", right: 4, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", cursor: "pointer", color: T.textDim, fontSize: 13, lineHeight: 1, padding: "4px 6px" }}>✕</button>}
         </div>
         {q && <div data-testid="editor-search-count" style={{ display: "flex", justifyContent: "space-between", padding: "6px 4px 0", fontFamily: FONT.mono, fontSize: 13, color: T.textDim }}>
-          <span data-testid="editor-search-count-pos">{rows.length ? nav.sel + 1 : 0} / {rows.length}</span>
-          <span data-testid="editor-search-count-total">{rows.length} {rows.length === 1 ? "slide" : "slides"}</span>
+          {view.pending
+            ? <span data-testid="editor-search-count-pending">…</span>
+            : <span data-testid="editor-search-count-pos">{rows.length ? nav.sel + 1 : 0} / {rows.length}</span>}
+          {!!onGrid && !isMobile && rows.length > 0 && <button data-testid="editor-search-grid-toggle" aria-label={gridOff ? "Show result grid" : "Show canvas"} onMouseDown={(e) => e.preventDefault()} onClick={() => { setGridOff((v) => !v); inputRef.current?.focus(); }}
+            style={{ background: "none", border: `1px solid ${T.border}`, borderRadius: 4, color: T.accent, cursor: "pointer", fontFamily: FONT.mono, fontSize: 13, padding: "0 8px" }}>{gridOff ? "Grid" : "Canvas"}</button>}
+          {!view.pending && <span data-testid="editor-search-count-total">{rows.length} {rows.length === 1 ? "slide" : "slides"}</span>}
         </div>}
       </div>}
       <div ref={treeRef} style={{ display: show ? "none" : undefined }}>{children}</div>
@@ -14602,22 +15057,85 @@ function EditorSearch({ lanes, selectedId, slideIndex, fullscreen, isMobile, foc
           prevSection = r.sectionId;
           const selected = i === nav.sel;
           return <React.Fragment key={r.key}>
-            {head && <div data-testid="editor-search-section" style={{ padding: "8px 16px 2px", fontFamily: FONT.mono, fontSize: 13, fontWeight: 700, letterSpacing: "0.04em", textTransform: "uppercase", color: r.sectionId === selectedId ? T.accent : T.textDim, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}><HighlightText text={r.sectionTitle} q={q} /></div>}
+            {head && <div data-testid="editor-search-section" style={{ padding: "8px 16px 2px", fontFamily: FONT.mono, fontSize: 13, fontWeight: 700, letterSpacing: "0.04em", textTransform: "uppercase", color: r.sectionId === selectedId ? T.accent : T.textDim, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}><HighlightText text={r.sectionTitle} q={dq} /></div>}
             <SearchResultRow
               rowRef={(el) => { if (selected) nav.selRef.current = el; }}
               testid="editor-search-row"
               onClick={() => { nav.setSel(i); open(i); inputRef.current?.focus(); }}
-              title={r.title} snippet={r.snippet} kind={r.kind} hiddenBlock={r.kind === "hidden-block"} hiddenSlide={r.hiddenSlide} q={q}
+              title={r.title} snippet={r.snippet} kind={r.kind} hiddenBlock={r.kind === "hidden-block"} hiddenSlide={r.hiddenSlide} q={dq}
               selected={selected} active={r.sectionId === selectedId && r.slideIdx === slideIndex} muted
               num={r.slideIdx + 1} size="editor"
             />
           </React.Fragment>;
         })}
-        {!rows.length && <div data-testid="editor-search-no-matches" style={{ padding: "20px 16px", fontFamily: FONT.body, fontSize: 13, color: T.textDim, textAlign: "center" }}>No matches</div>}
+        {view.noMatches && <div data-testid="editor-search-no-matches" style={{ padding: "20px 16px", fontFamily: FONT.body, fontSize: 13, color: T.textDim, textAlign: "center" }}>No matches</div>}
       </div>}
     </>
   );
 }
+
+// ━━━ Editor search result grid ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// Slide previews of the matched slides, shown by App in place of the canvas
+// while a query is active (desktop). Present search (PresenterTOC) reuses it. Reuses GalleryThumb (real slide render, not
+// editable). Deck text is rendered only as React text (HighlightText); no deck
+// value reaches a style, URL or attribute. Capped: thumbnails are costly.
+const SEARCH_GRID_PAGE = 12;
+function SearchGridView({ grid, lanes, branding, testid = "editor-search-grid" }) {
+  const { rows, sel, q, pick } = grid;
+  const [pages, setPages] = useState(1);
+  useEffect(() => { setPages(1); }, [q]);
+  const slidesOf = useMemo(() => {
+    const m = new Map();
+    for (const l of (Array.isArray(lanes) ? lanes : [])) for (const it of (Array.isArray(l?.items) ? l.items : [])) m.set(it.id, Array.isArray(it?.slides) ? it.slides : []);
+    return m;
+  }, [lanes]);
+  // Cards stay once shown: arrowing back up does not drop them (the list would shrink and jump).
+  const reach = useRef({ q, max: 0 });
+  if (reach.current.q !== q) reach.current = { q, max: 0 };
+  reach.current.max = Math.max(reach.current.max, sel);
+  const shown = rows.slice(0, Math.max(pages * SEARCH_GRID_PAGE, reach.current.max + 1));
+  const selRef = useRef(null);
+  useEffect(() => { selRef.current?.scrollIntoView?.({ block: "nearest" }); }, [sel, q]);
+  return (
+    <div data-testid={testid} role="listbox" aria-label="Search result slides" onMouseDown={(e) => e.preventDefault()}
+      style={{ flex: 1, minWidth: 0, overflowY: "auto", padding: 20, background: T.bg, display: "flex", flexDirection: "column", gap: 14 }}>
+      <div style={{ fontFamily: FONT.mono, fontSize: 14, color: T.textDim }}>
+        {rows.length} {rows.length === 1 ? "slide" : "slides"} · ↑ ↓ move · Enter opens · Esc clears
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(340px, 1fr))", gap: 20 }}>
+        {shown.map((r, i) => {
+          const slides = slidesOf.get(r.sectionId) || [];
+          const slide = slides[r.slideIdx];
+          if (!slide) return null;
+          return <SearchGridCard key={r.key} r={r} i={i} slide={slide} total={slides.length} selected={i === sel} selRef={selRef} q={q} branding={branding} pick={pick} testid={testid.replace("-grid", "-card")} />;
+        })}
+      </div>
+      {shown.length < rows.length && <button data-testid={testid + "-more"} onClick={() => setPages((n) => n + 1)}
+        style={{ alignSelf: "center", background: "none", border: `1px solid ${T.border}`, borderRadius: 6, color: T.accent, cursor: "pointer", fontFamily: FONT.body, fontSize: 14, padding: "6px 16px" }}>Show {Math.min(SEARCH_GRID_PAGE, rows.length - shown.length)} more of {rows.length - shown.length}</button>}
+    </div>
+  );
+}
+// One card. Memoized: an arrow key changes only the two cards whose `selected` changes,
+// so the other thumbnails do not render again.
+const SearchGridCard = React.memo(function SearchGridCard({ r, i, slide, total, selected, selRef, q, branding, pick, testid }) {
+  return (
+            <div ref={selected ? selRef : null} data-testid={testid} role="option" aria-selected={selected} onClick={() => pick(i)}
+              style={{ borderRadius: 8, overflow: "hidden", cursor: "pointer", background: T.bgCard, border: `1px solid ${T.border}`, outline: selected ? `3px solid ${T.accent}` : "none", outlineOffset: 2 }}>
+              <div style={{ opacity: r.hiddenSlide ? 0.45 : 1 }}><GalleryThumb slide={slide} slideIdx={r.slideIdx} total={total} branding={branding} /></div>
+              <div style={{ padding: "8px 10px", display: "flex", flexDirection: "column", gap: 2 }}>
+                <div style={{ fontFamily: FONT.display, fontSize: 16, color: T.text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {r.hiddenSlide ? "Hidden · " : r.detour ? "Collapsed · " : ""}<HighlightText text={r.title} q={q} />
+                </div>
+                <div style={{ fontFamily: FONT.mono, fontSize: 14, color: T.accent, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  <HighlightText text={r.sectionTitle} q={q} /> · {r.slideIdx + 1}
+                </div>
+                {r.snippet && r.kind !== "section" && <div style={{ fontFamily: FONT.body, fontSize: 14, color: T.textDim, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {r.kind === "notes" ? "Notes · " : ""}<HighlightText text={r.snippet} q={q} />
+                </div>}
+              </div>
+            </div>
+  );
+});
 
 // ━━━ Module List (flat — no lane headers) ━━━━━━━━━━━━━━━━━━━━━━━━━
 function ModuleList({ lanes, selectedId, slideIndex, selectedSlideIndices, collapsedSections, dispatch, maxModuleTime, guidelines, reviewMode, deckEpoch }) {
@@ -18899,11 +19417,14 @@ uiSuite("Present Esc closes image zoom only", [
     document.activeElement?.blur(); await _wait(100);
     _key("f");
     await _waitFor(() => !_$("header"), 2000);
-    const zoomable = () => _$$("div").find((d) => d.style.cursor === "zoom-in" && d.getBoundingClientRect().width > 0);
+    const zoomable = () => _$$("[data-vela-zoomable]").find((d) => d.getBoundingClientRect().width > 0 && !d.closest("[data-vela-zoom]"));
+    const openZoom = (z) => _click(z.querySelector("[data-zoom-badge]"));
     for (let i = 0; i < 30 && !zoomable(); i++) { _key("ArrowRight"); await _wait(250); }
     const src = zoomable();
     if (!src) throw new Error("no zoomable block found in the demo deck");
-    _click(src);
+    _click(src); await _wait(250);
+    if (_$("[data-vela-zoom]")) throw new Error("a plain click on the block opened the zoom");
+    openZoom(src);
     const zoomed = () => document.body.textContent.includes("ESC or click to close");
     await _waitFor(zoomed, 2000);
     // The overlay must fill the window, not the scaled slide canvas.
@@ -18920,14 +19441,14 @@ uiSuite("Present Esc closes image zoom only", [
     if (_slidePos() !== before) throw new Error("ArrowRight in zoom changed the slide");
     if (isLast && zoomed()) throw new Error("ArrowRight in zoom on the last zoomable block did not close the zoom");
     if (!isLast && !zoomed()) throw new Error("ArrowRight in zoom did not step to the next zoomable block");
-    if (!zoomed()) { _click(src); await _waitFor(zoomed, 2000); }
+    if (!zoomed()) { openZoom(src); await _waitFor(zoomed, 2000); }
     _key("Escape");
     await _waitFor(() => !zoomed(), 2000);
     await _wait(200);
     if (_$("header")) throw new Error("Esc on the zoom overlay also exited Present mode");
     // Browser-fullscreen path: the browser eats Esc and only fires fullscreenchange.
     const fsExit = () => document.dispatchEvent(new Event("fullscreenchange"));
-    _click(zoomable());
+    openZoom(zoomable());
     await _waitFor(zoomed, 2000);
     fsExit();
     await _waitFor(() => !zoomed(), 2000).catch(() => { throw new Error("browser fullscreen exit did not close the zoom"); });
@@ -22076,7 +22597,7 @@ uiSuite("hunt1-fix-editor", [
       await _mrdFrame();
       for (const mode of ["editor", "present"]) {
         if (mode === "present") { document.activeElement?.blur?.(); _key("f"); await _waitFor(() => !_$("header"), 2000); }
-        const open = async () => { _click(await _waitFor(() => _hfeZoomables()[0], 2000)); await _waitFor(_hfeZoomed, 2000); document.activeElement?.blur?.(); await _mrdFrame(); };
+        const open = async () => { _click((await _waitFor(() => _hfeZoomables()[0], 2000)).querySelector("[data-zoom-badge]")); await _waitFor(_hfeZoomed, 2000); document.activeElement?.blur?.(); await _mrdFrame(); };
         await open();
         const pos = _slidePos();
         _key("ArrowRight"); await _wait(250);
@@ -22508,8 +23029,8 @@ uiSuite("wp5-story-off-unchanged", [
       await _wp5Step("ArrowRight", () => _wp5Key() !== here, "next slide");
       if (_wp5Layer()) throw new Error("story layer on a story-off slide");
       await _wp5Step("ArrowLeft", () => _wp5Key() === here, "back to the slide");
-      _click(_$$("[data-testid='image-grid-cell'] img")[0]);
-      await _waitFor(() => _$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("tile click did not open the gallery zoom"); });
+      _click(_$$("[data-testid='image-grid-cell']")[0].querySelector("[data-zoom-badge]"));
+      await _waitFor(() => _$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("the zoom badge on a tile did not open the gallery zoom"); });
       if (_$("[data-story-rail]") || _wp5Layer()) throw new Error("story rail shows on a story-off slide");
       _click(_$("[data-vela-zoom]"));
       await _waitFor(() => !_$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("gallery zoom did not close"); });
@@ -23492,7 +24013,7 @@ uiSuite("search-engine", [
     const media = { blocks: [_seH("H"), { type: "image", src: "zqxsrc", alt: "data:zqxdata", color: "zqxcolor", href: "zqxhref", style: { color: "zqxstyle" }, comments: [{ text: "zqxcomment" }] }] };
     for (const q of ["zqxsrc", "zqxdata", "zqxcolor", "zqxhref", "zqxstyle", "zqxcomment"]) if (matchSlide(media, 0, q, null) !== null) throw new Error(`skip key matched: ${q}`);
   }},
-  { name: "SE6: splitHighlight keeps the text and case; length change (U+0130) and surrogate cuts give no highlight", fn: async () => {
+  { name: "SE6: splitHighlight keeps the text and case; a length change (U+0130) maps back to the original; surrogate cuts give no highlight", fn: async () => {
     const chk = (text, q, want, what) => {
       const parts = splitHighlight(text, q);
       _seEq(parts.map((p) => (p.hit ? "[" + p.t + "]" : p.t)).join(""), want, what);
@@ -23507,7 +24028,8 @@ uiSuite("search-engine", [
     chk("", "x", "", "empty text");
     chk(null, "x", "", "non-string text");
     chk("abc", "", "abc", "empty query");
-    chk("İstanbul İzmir", "stanbul", "İstanbul İzmir", "U+0130 length change: no highlight");
+    chk("İstanbul İzmir", "stanbul", "İ[stanbul] İzmir", "U+0130 length change: hit placed in the original");
+    chk("İstanbul İzmir", "istanbul", "[İstanbul] İzmir", "U+0130 folds to i: whole word");
     if (!matchSlide({ blocks: [_seH("H"), _seT("İstanbul trip")] }, 0, "stanbul", null)) throw new Error("U+0130 text: the match must still count");
     chk("😀😁", "\uDE00", "😀😁", "lone low surrogate query");
     chk("x😀y", "😀", "x[😀]y", "emoji hit");
@@ -23629,6 +24151,18 @@ uiSuite("search-engine", [
       { id: "z", title: "Z", order: 3, slides: [{ blocks: [_seH("Z0"), _seT("zqxg zqxg zqxg zqxg zqxg")] }] },
     ];
     _seEq(searchDeck([{ id: "l", items: two }], "zqxg", null).map((r) => r.key), ["x:1", "x:0", "y:1", "y:0", "z:0"], "grouped by section, equal sections in tree order");
+    const cm = [
+      { id: "far", title: "F", order: 0, slides: [{ blocks: [_seH("Mode and code"), _seT("Pick a mode. Code, code, code.")] }] },
+      { id: "md", title: "M", order: 1, slides: [{ blocks: [_seH("Other"), _seT("Try **Code**-mode today")] }] },
+    ];
+    _seEq(searchDeck([{ id: "l", items: cm }], "code mode", null).map((r) => r.sectionId), ["md", "far"], "exact phrase through markdown first; a stop mark breaks a phrase");
+    const pt = [
+      { id: "acc", title: "A", order: 0, slides: [{ blocks: [_seH("Código fonte"), _seT("INFORMAÇÃO")] }] },
+      { id: "nfd", title: "N", order: 1, slides: [{ blocks: [_seH("Outro"), _seT("o código")] }] },
+    ];
+    _seEq(searchDeck([{ id: "l", items: pt }], "CODIGO", null).map((r) => r.sectionId), ["acc", "nfd"], "accents fold both ways (NFC and NFD text)");
+    _seEq(searchDeck([{ id: "l", items: pt }], "informacao", null).map((r) => r.sectionId), ["acc"], "accent-free query finds accented text");
+    _seEq(splitHighlight("o código", "código").map((p) => (p.hit ? "[" + p.t + "]" : p.t)).join(""), "o [código]", "highlight keeps the original NFD text");
   }},
   { name: "SE10d: several words match a slide that holds every word in any field; quotes keep the exact phrase; rank phrase > one field > spread", fn: async () => {
     const spread = { blocks: [_seH("Skill library"), _seT("intro"), { type: "bullets", items: ["Agent runtime"] }] };
@@ -23689,17 +24223,17 @@ const _psnRows = () => _$$("[data-search-row='1']").filter((r) => _hfeTocPanel()
 const _psnSelIdx = () => _psnRows().findIndex((r) => r.getAttribute("aria-selected") === "true");
 const _psnCount = () => { const a = _$("[data-testid='search-count-pos']"), b = _$("[data-testid='search-count-total']"); return a && b ? `${a.textContent}|${b.textContent}` : null; };
 // Give the first two slides of the first module a known word, then return to slide 1.
-const _psnPrepare = async () => {
+const _psnPrepare = async (t0 = "alpha zqxnav first", t1 = "beta ZQXNAV second") => {
   const past = _hooks().getHistoryCounts().past;
   const s0 = _pdSel();
   if (!s0) throw new Error("no module selected");
-  _hooks().injectBlocks([_seH("PSN one"), _seT("alpha zqxnav first")]);
+  _hooks().injectBlocks([_seH("PSN one"), _seT(t0)]);
   await _wait(120);
   document.activeElement?.blur?.();
   _key("ArrowRight");
   await _waitFor(() => { const s = _pdSel(); return s && s.itemId === s0.itemId && s.slideIdx === s0.slideIdx + 1; }, 1500)
     .catch(() => { throw new Error("the first module needs 2 or more slides"); });
-  _hooks().injectBlocks([_seH("PSN two"), _seT("beta ZQXNAV second")]);
+  _hooks().injectBlocks([_seH("PSN two"), _seT(t1)]);
   await _wait(120);
   document.activeElement?.blur?.();
   _key("ArrowLeft");
@@ -23750,6 +24284,64 @@ uiSuite("present-search-nav", [
       if (_$("header")) throw new Error("Enter left Present");
     } finally { await _exitFullscreen(); if (p) await _mrdUndoTo(p.past); }
   }},
+  { name: "PSN1G: Present search shows the same preview grid; arrows select a card; Enter opens it", fn: async () => {
+    let p = null;
+    try {
+      p = await _psnPrepare();
+      await _pdEnterPresent();
+      await _psnOpen("zqxnav");
+      const cards = () => _$$("[data-testid='present-search-card']");
+      await _waitFor(() => _$("[data-testid='present-search-grid']") && cards().length === 2, 1500).catch(() => { throw new Error("expected 2 grid cards, got " + cards().length); });
+      if (cards()[0].getAttribute("aria-selected") !== "true") throw new Error("the first card is not selected");
+      if (!cards()[0].querySelector("[data-testid='search-hit']")) throw new Error("no highlighted hit on a card");
+      _key("ArrowDown"); await _wait(80);
+      if (cards()[1].getAttribute("aria-selected") !== "true") throw new Error("ArrowDown did not select the second card");
+      _click(_$("[data-testid='present-search-grid-toggle']"));
+      await _waitFor(() => !_$("[data-testid='present-search-grid']"), 1500).catch(() => { throw new Error("Canvas button did not hide the grid"); });
+      _click(_$("[data-testid='present-search-grid-toggle']"));
+      await _waitFor(() => _$("[data-testid='present-search-grid']") && cards()[1].getAttribute("aria-selected") === "true", 1500).catch(() => { throw new Error("Grid button did not bring the grid back"); });
+      _psnInput().focus();
+      _key("Enter");
+      await _waitFor(() => !_$("[data-testid='present-search-grid']"), 1500).catch(() => { throw new Error("grid still shown after Enter"); });
+      await _waitFor(() => { const s = _pdSel(); return s && s.itemId === p.s0.itemId && s.slideIdx === p.s0.slideIdx + 1; }, 1500)
+        .catch(() => { throw new Error("Enter did not open the selected card"); });
+    } finally { await _exitFullscreen(); if (p) await _mrdUndoTo(p.past); }
+  }},
+  { name: "PSN1K: slide keys do not act on the slide behind the Present grid", fn: async () => {
+    let p = null;
+    try {
+      p = await _psnPrepare();
+      await _pdEnterPresent();
+      await _psnOpen("zqxnav");
+      await _waitFor(() => _$("[data-testid='present-search-grid']"), 1500).catch(() => { throw new Error("no Present grid"); });
+      const s0 = _pdSel(), past0 = _hooks().getHistoryCounts().past;
+      _psnInput().blur();
+      _esPress("ArrowRight"); _esPress("Delete");
+      await _wait(250);
+      if (!_pdSame(_pdSel(), s0)) throw new Error("a slide key moved the hidden slide");
+      if (_hooks().getHistoryCounts().past !== past0) throw new Error("a slide key made an undo step");
+      if (document.activeElement !== _psnInput()) throw new Error("focus did not return to the search field");
+      const g = _$("[data-testid='present-search-grid']");
+      for (let i = 0; i < 3; i++) g.dispatchEvent(new WheelEvent("wheel", { deltaY: 400, bubbles: true, cancelable: true }));
+      await _wait(300);
+      if (!_pdSame(_pdSel(), s0)) throw new Error("the wheel moved the hidden slide");
+      const tb = _$(".vela-fs-toolbar button");
+      if (!tb) throw new Error("no Present toolbar button");
+      const r = tb.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      if (!hit || !tb.closest(".vela-fs-toolbar").contains(hit)) throw new Error("the grid covers the Present toolbar");
+    } finally { await _exitFullscreen(); if (p) await _mrdUndoTo(p.past); }
+  }},
+  { name: "PSN1b: results in rank order, not tree order (exact phrase before spread words)", fn: async () => {
+    let p = null;
+    try {
+      p = await _psnPrepare("zqxra and other words then zqxrb", "the zqxra zqxrb phrase");
+      await _pdEnterPresent();
+      await _psnOpen("zqxra zqxrb");
+      await _waitFor(() => _psnRows().length === 2, 1500).catch(() => { throw new Error("expected 2 result rows, got " + _psnRows().length); });
+      const r = _psnRows().map((x) => /PSN two/.test(x.textContent) ? "two" : /PSN one/.test(x.textContent) ? "one" : "?");
+      _seEq(r.join(","), "two,one", "Present result order");
+    } finally { await _exitFullscreen(); if (p) await _mrdUndoTo(p.past); }
+  }},
   { name: "PSN2: no matches; Enter does nothing; Esc clears, then closes; Present stays", fn: async () => {
     try {
       await _pdEnterPresent();
@@ -23781,7 +24373,7 @@ uiSuite("present-search-nav", [
       _key("ArrowDown"); await _wait(60);
       if (_psnSelIdx() !== 1) throw new Error("ArrowDown did not reach the detour row");
       _key("Enter");
-      await _waitFor(() => _pdOnSlide("PDBACKUP"), 1500).catch(() => { throw new Error("Enter on the detour row did not show the hidden slide"); });
+      await _waitFor(() => !_$("[data-testid='present-search-grid']") && _pdOnSlide("PDBACKUP"), 1500).catch(() => { throw new Error("Enter on the detour row did not show the hidden slide"); });
       if (_slideCounterEl()) throw new Error("the detour slide shows a slide number");
     } finally { await _exitFullscreen(); if (past != null) await _mrdUndoTo(past); }
   }},
@@ -24124,6 +24716,353 @@ const _esfOpen = async (q, want) => {
   _key("Enter");
   await _waitFor(() => _pdSame(_pdSel(), want), 1500).catch(() => { throw new Error(`Enter did not open ${q}`); });
 };
+// v13.98 zoom overlay: takes the slide background, so a light slide's SVG text stays readable.
+uiSuite("zoom-overlay-bg", [
+  { name: "ZB1: the zoom overlay background follows a light slide; the badge opens it; Esc closes it", fn: async () => {
+    const past = _hooks().getHistoryCounts().past;
+    try {
+      await _exitFullscreen(); await _selectFirstModule();
+      _hooks().injectBlocks([{ type: "svg", markup: '<svg viewBox="0 0 100 40" xmlns="http://www.w3.org/2000/svg"><text x="5" y="25" fill="{{color}}">zqxzoom</text></svg>' }], { bg: "#f5f5f0", bgGradient: "" });
+      await _wait(300);
+      const z = await _waitFor(() => _$("[data-vela-zoomable]"), 2000).catch(() => { throw new Error("no zoomable block: " + document.querySelectorAll("[data-vela-zoomable]").length + " in DOM, svg text " + document.body.textContent.includes("zqxzoom")); });
+      _click(z.querySelector("[data-zoom-badge]"));
+      const ov = await _waitFor(() => _$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("the badge did not open the zoom"); });
+      const bg = getComputedStyle(ov).backgroundColor;
+      if (bg !== "rgb(245, 245, 240)") throw new Error("overlay background is " + bg + ", not the light slide color");
+      _key("Escape");
+      await _waitFor(() => !_$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("Esc did not close the zoom"); });
+    } finally { if (_$("[data-vela-zoom]")) { _key("Escape"); await _wait(200); } await _mrdUndoTo(past); await _selectFirstModule(); }
+  }},
+  { name: "ZB3: a dark gradient slide gets a dark opaque overlay with the slide gradient, and Esc returns focus to the badge", fn: async () => {
+    const past = _hooks().getHistoryCounts().past;
+    try {
+      await _exitFullscreen(); await _selectFirstModule();
+      _hooks().injectBlocks([{ type: "svg", markup: '<svg viewBox="0 0 100 40" xmlns="http://www.w3.org/2000/svg"><text x="5" y="25" fill="#f8fafc">zqxzoom</text></svg>' }], { bg: "", bgGradient: "linear-gradient(135deg, #0f172a, #1e293b)" });
+      await _wait(300);
+      const z = await _waitFor(() => _$("[data-vela-zoomable]"), 2000).catch(() => { throw new Error("no zoomable block"); });
+      const badge = z.querySelector("[data-zoom-badge]");
+      badge.focus();
+      badge.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      const ov = await _waitFor(() => _$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("the badge did not open the zoom"); });
+      const cs = getComputedStyle(ov);
+      if (!/^rgb\((\d+), (\d+), (\d+)\)$/.test(cs.backgroundColor)) throw new Error("overlay color is not opaque: " + cs.backgroundColor);
+      const m = cs.backgroundColor.match(/\d+/g).map(Number);
+      if (0.299 * m[0] + 0.587 * m[1] + 0.114 * m[2] > 128) throw new Error("a dark slide got a light overlay: " + cs.backgroundColor);
+      _key("Escape");
+      await _waitFor(() => !_$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("Esc did not close the zoom"); });
+      if (document.activeElement !== badge) throw new Error("focus did not return to the badge");
+    } finally { if (_$("[data-vela-zoom]")) { _key("Escape"); await _wait(200); } await _mrdUndoTo(past); await _selectFirstModule(); }
+  }},
+  { name: "ZB4: a slide with no color of its own gets the canvas color behind it; a mouse open leaves focus alone", fn: async () => {
+    const past = _hooks().getHistoryCounts().past;
+    try {
+      await _exitFullscreen(); await _selectFirstModule();
+      _hooks().injectBlocks([{ type: "svg", markup: '<svg viewBox="0 0 100 40" xmlns="http://www.w3.org/2000/svg"><text x="5" y="25" fill="{{color}}">zqxzoom</text></svg>' }], { bg: "", bgGradient: "" });
+      await _wait(300);
+      const z = await _waitFor(() => _$("[data-vela-zoomable]"), 2000).catch(() => { throw new Error("no zoomable block"); });
+      const root = z.closest("[data-vela-slide-content]");
+      let want = "";
+      for (let n = root && root.parentElement; n && !want; n = n.parentElement) { const c = getComputedStyle(n).backgroundColor; if (/^rgb\(\d+, \d+, \d+\)$/.test(c)) want = c; }
+      const badge = z.querySelector("[data-zoom-badge]");
+      document.activeElement?.blur?.();
+      _click(badge);
+      const ov = await _waitFor(() => _$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("the badge did not open the zoom"); });
+      const got = getComputedStyle(ov).backgroundColor;
+      if (want && got !== want) throw new Error("overlay " + got + ", canvas behind the slide " + want);
+      _key("Escape");
+      await _waitFor(() => !_$("[data-vela-zoom]"), 2000);
+      if (document.activeElement === badge) throw new Error("a mouse open put focus on the badge (Space would reopen the zoom)");
+    } finally { if (_$("[data-vela-zoom]")) { _key("Escape"); await _wait(200); } await _mrdUndoTo(past); await _selectFirstModule(); }
+  }},
+  { name: "ZB2: a see-through slide background never gives a see-through overlay; the hint color is fixed", fn: async () => {
+    const past = _hooks().getHistoryCounts().past;
+    try {
+      await _exitFullscreen(); await _selectFirstModule();
+      _hooks().injectBlocks([{ type: "svg", markup: '<svg viewBox="0 0 100 40" xmlns="http://www.w3.org/2000/svg"><text x="5" y="25" fill="{{color}}">zqxzoom</text></svg>' }], { bg: "rgba(255,255,255,0.01)", bgGradient: "" });
+      await _wait(300);
+      const z = await _waitFor(() => _$("[data-vela-zoomable]"), 2000).catch(() => { throw new Error("no zoomable block"); });
+      _click(z.querySelector("[data-zoom-badge]"));
+      const ov = await _waitFor(() => _$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("the badge did not open the zoom"); });
+      const bg = getComputedStyle(ov).backgroundColor;
+      if (!/^rgb\(\d+, \d+, \d+\)$/.test(bg)) throw new Error("overlay background is not opaque: " + bg);
+      const hint = Array.from(ov.querySelectorAll("div")).find((d) => d.textContent === "ESC or click to close");
+      if (!hint || !/^rgb\(\d+, \d+, \d+\)$/.test(getComputedStyle(hint).color)) throw new Error("the hint color is not an opaque fixed color");
+      _key("Escape");
+      await _waitFor(() => !_$("[data-vela-zoom]"), 2000);
+    } finally { if (_$("[data-vela-zoom]")) { _key("Escape"); await _wait(200); } await _mrdUndoTo(past); await _selectFirstModule(); }
+  }},
+  { name: "ZB5: a half-transparent dark slide tints the overlay darker than the canvas, still opaque", fn: async () => {
+    const past = _hooks().getHistoryCounts().past;
+    try {
+      await _exitFullscreen(); await _selectFirstModule();
+      _hooks().injectBlocks([{ type: "svg", markup: '<svg viewBox="0 0 100 40" xmlns="http://www.w3.org/2000/svg"><text x="5" y="25" fill="{{color}}">zqxzoom</text></svg>' }], { bg: "rgba(0,0,0,0.5)", bgGradient: "" });
+      await _wait(300);
+      const z = await _waitFor(() => _$("[data-vela-zoomable]"), 2000).catch(() => { throw new Error("no zoomable block"); });
+      const root = z.closest("[data-vela-slide-content]");
+      let canvas = null;
+      for (let n = root && root.parentElement; n && !canvas; n = n.parentElement) { const c = getComputedStyle(n).backgroundColor; if (/^rgb\(\d+, \d+, \d+\)$/.test(c)) canvas = c.match(/\d+/g).map(Number); }
+      _click(z.querySelector("[data-zoom-badge]"));
+      const ov = await _waitFor(() => _$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("the badge did not open the zoom"); });
+      const bg = getComputedStyle(ov).backgroundColor;
+      if (!/^rgb\(\d+, \d+, \d+\)$/.test(bg)) throw new Error("overlay background is not opaque: " + bg);
+      const m = bg.match(/\d+/g).map(Number);
+      if (!canvas) throw new Error("no opaque canvas color found");
+      for (let k = 0; k < 3; k++) if (m[k] > Math.round(canvas[k] * 0.5) + 1) throw new Error("overlay " + bg + " lost the slide tint (canvas " + canvas.join(",") + ")"); // the slide color may be painted on nested layers, so darker than one 50% layer is fine
+      _key("Escape");
+      await _waitFor(() => !_$("[data-vela-zoom]"), 2000);
+    } finally { if (_$("[data-vela-zoom]")) { _key("Escape"); await _wait(200); } await _mrdUndoTo(past); await _selectFirstModule(); }
+  }},
+  { name: "ZB7: an image on a see-through layer between the block and the slide never becomes the overlay image", fn: async () => {
+    const past = _hooks().getHistoryCounts().past;
+    let strayEl = null, strayPrev = "";
+    try {
+      await _exitFullscreen(); await _selectFirstModule();
+      _hooks().injectBlocks([{ type: "svg", markup: '<svg viewBox="0 0 100 40" xmlns="http://www.w3.org/2000/svg"><text x="5" y="25" fill="{{color}}">zqxzoom</text></svg>' }], { bg: "rgba(0,0,0,0.5)", bgGradient: "" });
+      await _wait(300);
+      const z = await _waitFor(() => _$("[data-vela-zoomable]"), 2000).catch(() => { throw new Error("no zoomable block"); });
+      strayEl = z.parentElement; strayPrev = strayEl.style.backgroundImage;
+      strayEl.style.backgroundImage = "linear-gradient(red, red)";
+      _click(z.querySelector("[data-zoom-badge]"));
+      const ov = await _waitFor(() => _$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("the badge did not open the zoom"); });
+      const cs = getComputedStyle(ov);
+      if (cs.backgroundImage !== "none") throw new Error("a stray inner image became the overlay image: " + cs.backgroundImage);
+      if (cs.backgroundColor === "rgb(6, 10, 20)") throw new Error("overlay fell back to the default dark base");
+      _key("Escape");
+      await _waitFor(() => !_$("[data-vela-zoom]"), 2000);
+    } finally { if (strayEl) strayEl.style.backgroundImage = strayPrev; if (_$("[data-vela-zoom]")) { _key("Escape"); await _wait(200); } await _mrdUndoTo(past); await _selectFirstModule(); }
+  }},
+  { name: "ZB6: after an arrow step between zooms, Esc returns focus to a badge (keyboard open)", fn: async () => {
+    const past = _hooks().getHistoryCounts().past;
+    try {
+      await _exitFullscreen(); await _selectFirstModule();
+      await _mrdInject([{ type: "image", src: _rfiSrc(320, 200, 0) }, { type: "image", src: _rfiSrc(200, 320, 1) }], { imageCols: undefined }, (v) => _tlLoaded(v) === 2 ? v : null);
+      await _mrdFrame();
+      await _wait(300);
+      const zs = await _waitFor(() => { const l = _$$("[data-vela-zoomable]").filter((z) => z.getBoundingClientRect().width > 0); return l.length >= 2 ? l : null; }, 2000).catch(() => { throw new Error("need two zoomable blocks"); });
+      const badge = zs[0].querySelector("[data-zoom-badge]");
+      badge.focus();
+      badge.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      const ov = await _waitFor(() => _$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("the badge did not open the zoom"); });
+      await _wait(100);
+      _key("ArrowRight");
+      await _wait(300);
+      if (!_$("[data-vela-zoom]")) throw new Error("the arrow key did not open the next zoom (zoomables " + zs.length + ", widths " + zs.map((z) => Math.round(z.getBoundingClientRect().width)).join("/") + ", active " + (document.activeElement && document.activeElement.tagName) + ")");
+      _key("Escape");
+      await _waitFor(() => !_$("[data-vela-zoom]"), 2000).catch(() => { throw new Error("Esc did not close the zoom"); });
+      if (document.activeElement !== zs[1].querySelector("[data-zoom-badge]")) throw new Error("focus did not return to the badge of the block that was zoomed last");
+    } finally { if (_$("[data-vela-zoom]")) { _key("Escape"); await _wait(200); } await _mrdUndoTo(past); await _selectFirstModule(); }
+  }},
+]);
+
+// v13.98 editor search result grid: matched slides as previews in place of the canvas.
+const _esgGrid = () => _$("[data-testid='editor-search-grid']");
+const _esgCards = () => _$$("[data-testid='editor-search-card']");
+uiSuite("editor-search-grid", [
+  { name: "ESG1: a query shows a preview grid with one card per result, highlighted hits, readable text", fn: async () => {
+    try {
+      await _esStart();
+      await _esType("the");
+      await _waitFor(() => _esgGrid(), 1500).catch(() => { throw new Error("no result grid"); });
+      const rows = _esRows().length;
+      if (!rows) throw new Error("no results for the test query");
+      if (_esgCards().length !== Math.min(rows, SEARCH_GRID_PAGE)) throw new Error(`cards ${_esgCards().length} vs rows ${rows}`);
+      if (!_esgCards()[0].querySelector("[data-testid='search-hit']")) throw new Error("no highlighted hit on a card");
+      if (_esgGrid().querySelector("[data-zoom-badge]")) throw new Error("a zoom badge shows inside a result card");
+      if (parseFloat(getComputedStyle(_esgCards()[0].querySelector("div:last-child")).fontSize) < 13) throw new Error("card text under 13 px");
+    } finally { await _esEnd(); }
+  }},
+  { name: "ESG2: Enter opens the slide and shows the canvas; the Grid button brings the grid back; Esc clears", fn: async () => {
+    try {
+      await _esStart();
+      await _esType("the");
+      await _waitFor(() => _esgGrid(), 1500).catch(() => { throw new Error("no result grid"); });
+      _key("Enter");
+      await _waitFor(() => !_esgGrid(), 1500).catch(() => { throw new Error("grid still shown after Enter"); });
+      const t = _$("[data-testid='editor-search-grid-toggle']");
+      if (!t) throw new Error("no Grid button");
+      _click(t);
+      await _waitFor(() => _esgGrid(), 1500).catch(() => { throw new Error("Grid button did not show the grid"); });
+      _esPress("Escape");
+      await _waitFor(() => !_esgGrid(), 1500).catch(() => { throw new Error("grid still shown after Escape"); });
+    } finally { await _esEnd(); }
+  }},
+  { name: "ESG5: F starts Present while the grid shows; the canvas is shown after Present", fn: async () => {
+    try {
+      await _esStart();
+      await _esType("the");
+      await _waitFor(() => _esgGrid(), 1500).catch(() => { throw new Error("no result grid"); });
+      document.activeElement?.blur?.();
+      _esPress("f");
+      await _waitFor(() => !_$("header"), 2000).catch(() => { throw new Error("F did not start Present"); });
+      await _exitFullscreen();
+      await _waitFor(() => _$("header"), 2000).catch(() => { throw new Error("Present did not end"); });
+      if (_esgGrid()) throw new Error("grid shown after Present instead of the presented slide");
+    } finally { await _exitFullscreen(); await _esEnd(); }
+  }},
+  { name: "ESG4: a card click opens that slide and shows the canvas; the Gallery view hides the grid", fn: async () => {
+    try {
+      await _esStart();
+      await _esType("the");
+      await _waitFor(() => _esgGrid(), 1500).catch(() => { throw new Error("no result grid"); });
+      _click(_$("[data-testid='view-switch-gallery']"));
+      await _waitFor(() => !_esgGrid() && _$("[data-testid='gallery-close']"), 1500).catch(() => { throw new Error("grid still covers the gallery view"); });
+      _click(_$("[data-testid='gallery-close']"));
+      await _waitFor(() => _esgGrid(), 1500).catch(() => { throw new Error("grid did not return after the gallery"); });
+      _click(_esgCards()[1]);
+      await _waitFor(() => !_esgGrid(), 1500).catch(() => { throw new Error("grid still shown after a card click"); });
+    } finally { await _esEnd(); }
+  }},
+  { name: "ESG6: arrowing past the first page adds a card; arrowing back up keeps it", fn: async () => {
+    try {
+      await _esStart();
+      await _esType("e");
+      await _waitFor(() => _esgGrid(), 1500).catch(() => { throw new Error("no result grid"); });
+      const total = _esRows().length;
+      if (total <= SEARCH_GRID_PAGE) return; // the demo deck gives fewer results: nothing to page
+      for (let i = 0; i < SEARCH_GRID_PAGE; i++) { _key("ArrowDown"); await _wait(40); }
+      const n = _esgCards().length;
+      if (n <= SEARCH_GRID_PAGE) throw new Error("no card added past the first page");
+      _key("ArrowUp"); await _wait(80);
+      if (_esgCards().length !== n) throw new Error("cards dropped after ArrowUp");
+    } finally { await _esEnd(); }
+  }},
+  { name: "ESG3: slide keys do not act on the hidden canvas while the grid shows", fn: async () => {
+    const mark = _esPast();
+    try {
+      await _esStart();
+      await _esType("the");
+      await _waitFor(() => _esgGrid(), 1500).catch(() => { throw new Error("no result grid"); });
+      const slide0 = JSON.stringify(_hooks().getCurrentSlideForTest()), n0 = _esRows().length, past0 = _esPast();
+      document.activeElement?.blur?.();
+      _esPress("Delete"); _esPress("ArrowRight");
+      await _wait(250);
+      if (!_esgGrid()) throw new Error("grid closed");
+      if (_esPast() !== past0) throw new Error("a slide key made an undo step on the hidden canvas");
+      if (JSON.stringify(_hooks().getCurrentSlideForTest()) !== slide0) throw new Error("a slide key moved or changed the hidden slide");
+      if (_esRows().length !== n0) throw new Error("result count changed");
+    } finally { await _esEnd(mark); }
+  }},
+]);
+// The editor result list follows a deferred query (React.useDeferredValue).
+// While it lags the field: no "No matches" / "0 / 0" flash, and an Enter
+// typed in the same tick opens the CURRENT query's top result.
+uiSuite("editor-search-deferred", [
+  { name: "ESD1: no 'No matches' or '0 / 0' flash on the first keystroke of a matching query", fn: async () => {
+    let obs = null;
+    try {
+      await _esStart();
+      const seen = [];
+      const check = () => {
+        if (_$("[data-testid='editor-search-no-matches']")) seen.push("no-matches");
+        const c = _esCount(); if (c && c.startsWith("0 / 0")) seen.push("count " + c);
+      };
+      obs = new MutationObserver(check);
+      obs.observe(document.body, { subtree: true, childList: true, characterData: true });
+      _type(_esInput(), "e"); check(); // one keystroke; "e" matches the demo deck
+      await _waitFor(() => _esRows().length > 0, 2000).catch(() => { throw new Error("no rows for 'e'"); });
+      await _wait(100);
+      if (seen.length) throw new Error("flashed while the list caught up: " + [...new Set(seen)].join(", "));
+    } finally { obs?.disconnect(); await _esEnd(null); }
+  }},
+  { name: "ESD2: Enter in the same tick as the last keystroke opens the current query's top result", fn: async () => {
+    let past = null;
+    try {
+      await _esStart();
+      past = _esPast();
+      _hooks().injectBlocks([_seH("zqxdq alpha")]); await _wait(150);
+      const s0 = _pdSel();
+      _key("ArrowRight"); await _wait(150);
+      _hooks().injectBlocks([_seH("zqxdqzz beta")]); await _wait(150);
+      const s1 = _pdSel();
+      _key("ArrowLeft"); await _wait(150);
+      _type(_esInput(), "zqxdq");
+      await _waitFor(() => _esRows().length === 2, 1500).catch(() => { throw new Error("no 2 rows for zqxdq"); });
+      if (!_pdSame(_pdSel(), s0)) throw new Error("setup: not on the first slide");
+      // Same tick: the deferred list still shows "zqxdq" (top row = slide 0).
+      _type(_esInput(), "zqxdqz"); _type(_esInput(), "zqxdqzz"); _key("Enter");
+      await _waitFor(() => _pdSame(_pdSel(), s1), 1500).catch(() => { throw new Error("Enter opened a stale row, not the zqxdqzz slide"); });
+    } finally { await _esEnd(past); }
+  }},
+  { name: "ESD3: a click on a row while the list is pending opens the clicked row", fn: async () => {
+    let past = null;
+    try {
+      await _esStart();
+      past = _esPast();
+      _hooks().injectBlocks([_seH("zqxdq alpha")]); await _wait(150);
+      const s0 = _pdSel();
+      _key("ArrowRight"); await _wait(150);
+      _hooks().injectBlocks([_seH("zqxdqzz beta")]); await _wait(150);
+      const s1 = _pdSel();
+      _type(_esInput(), "zqxdq");
+      await _waitFor(() => _esRows().length === 2, 1500).catch(() => { throw new Error("no 2 rows for zqxdq"); });
+      if (!_pdSame(_pdSel(), s1)) throw new Error("setup: not on the second slide");
+      const row0 = _esRows()[0];
+      if (!(row0.textContent || "").includes("alpha")) throw new Error("setup: first row is not the alpha slide");
+      // Same tick: the field says "zqxdqzz" (top result = beta) while the list
+      // still shows "zqxdq"; the user clicks the alpha row they see.
+      _type(_esInput(), "zqxdqzz"); row0.click();
+      await _waitFor(() => _pdSame(_pdSel(), s0), 1500).catch(() => { throw new Error("the click did not open the clicked (alpha) row"); });
+    } finally { await _esEnd(past); }
+  }},
+]);
+// The result grids (editor and Present) are fed by the search engine: they
+// show the ranked results with accent folding, highlight the original text,
+// and a card clicked while the list is pending opens that card.
+const _sgePrep = async () => {
+  const past = _esPast();
+  _hooks().injectBlocks([_seH("Código zqxsgefonte")]); await _wait(150);
+  const s0 = _pdSel();
+  _key("ArrowRight"); await _wait(150);
+  _hooks().injectBlocks([_seH("zqxsgefonte com codigo")]); await _wait(150);
+  const s1 = _pdSel();
+  _key("ArrowLeft"); await _wait(150);
+  return { past, s0, s1 };
+};
+const _sgeCardText = (c) => (c.textContent || "").replace(/\s+/g, " ");
+uiSuite("search-grid-engine", [
+  { name: "SGE1: editor grid: 'codigo zqxsgefonte' finds 'Código' first (phrase), cards in list order, hit on the accented original", fn: async () => {
+    let p = null;
+    try {
+      await _esStart();
+      p = await _sgePrep();
+      await _esType("codigo zqxsgefonte");
+      await _waitFor(() => _esgGrid() && _esgCards().length === 2, 1500).catch(() => { throw new Error("expected 2 grid cards, got " + _esgCards().length); });
+      const cards = _esgCards().map(_sgeCardText), rows = _esRows().map(_sgeCardText);
+      if (!/Código zqxsgefonte/.test(cards[0])) throw new Error("first card is not the phrase slide: " + cards[0]);
+      if (!/com codigo/.test(cards[1])) throw new Error("second card is not the spread slide: " + cards[1]);
+      if (!/Código/.test(rows[0]) || !/com codigo/.test(rows[1])) throw new Error("grid order differs from the list order");
+      const hits = [..._esgCards()[0].querySelectorAll("[data-testid='search-hit']")].map((h) => h.textContent);
+      if (!hits.includes("Código")) throw new Error("no hit on the accented original in the card: " + JSON.stringify(hits));
+    } finally { await _esEnd(p && p.past); }
+  }},
+  { name: "SGE2: Present grid: the same query, the same order, the accented hit", fn: async () => {
+    let p = null;
+    try {
+      await _esStart();
+      p = await _sgePrep();
+      await _pdEnterPresent();
+      await _psnOpen("codigo zqxsgefonte");
+      const cards = () => _$$("[data-testid='present-search-card']");
+      await _waitFor(() => _$("[data-testid='present-search-grid']") && cards().length === 2, 1500).catch(() => { throw new Error("expected 2 Present grid cards, got " + cards().length); });
+      if (!/Código zqxsgefonte/.test(_sgeCardText(cards()[0]))) throw new Error("first Present card is not the phrase slide");
+      const hits = [...cards()[0].querySelectorAll("[data-testid='search-hit']")].map((h) => h.textContent);
+      if (!hits.includes("Código")) throw new Error("no accented hit on the Present card: " + JSON.stringify(hits));
+    } finally { await _exitFullscreen(); await _esEnd(p && p.past); }
+  }},
+  { name: "SGE3: a grid card clicked while the list is pending opens that card", fn: async () => {
+    let p = null;
+    try {
+      await _esStart();
+      p = await _sgePrep();
+      await _esType("codigo zqxsgefonte");
+      await _waitFor(() => _esgGrid() && _esgCards().length === 2, 1500).catch(() => { throw new Error("no 2 grid cards"); });
+      const card1 = _esgCards()[1];
+      // Same tick: the field changes (the list is still the old query), then the user clicks the card they see.
+      _type(_esInput(), "codigo zqxsgefontezz"); card1.click();
+      await _waitFor(() => _pdSame(_pdSel(), p.s1), 1500).catch(() => { throw new Error("the card click did not open the clicked slide"); });
+    } finally { await _esEnd(p && p.past); }
+  }},
+]);
 uiSuite("editor-search-flash", [
   { name: "ESF1: Enter on a block match outlines that block; the outline goes within 2.5 s; no undo step, no deck change", fn: async () => {
     let p = null;
@@ -35073,8 +36012,12 @@ export default function App() {
       // Replace the current slide's blocks (Editor UX / alignment suites: place
       // a known centered heading and assert the editor path renders it centered).
       injectBlocks: (blocks, extra) => _patchCurrent({ blocks, ...(extra || {}) }),
-      // Keep the slide object identity while its block arrangement changes. This
-      // reproduces storage/live-update renders that must not reuse old image caps.
+      // Test-only: change the block arrangement while keeping the slide object
+      // identity, to prove render caches do not reuse old image caps. No
+      // production path edits a slide in place (the reducer and the Vera engine
+      // always make new slide objects; see searchSlideData in part-slides.jsx,
+      // whose per-slide search cache relies on this). This hook does not
+      // refresh that search cache, so do not search after using it.
       mutateBlocksInPlaceForTest: (blocks, extra) => {
         const s = _localSyncState.current;
         if (!s?.selectedId) return false;
@@ -35472,6 +36415,7 @@ export default function App() {
   // Editor search focus request (Ctrl+E or "/"): EditorSearch reads the ref when
   // it mounts (list opened) or when the tick changes (list already open).
   const searchFocusReq = useRef(false);
+  const [searchGrid, setSearchGrid] = useState(null); // editor search result grid payload (EditorSearch -> App)
   const [searchFocusTick, setSearchFocusTick] = useState(0);
 
   // Auto-switch tabs on select/deselect
@@ -35903,6 +36847,7 @@ export default function App() {
   const maxModuleTime = React.useMemo(() => { let m = 0; for (const l of state.lanes) for (const i of l.items) { const t = i.slides.reduce((a, s) => a + (s.duration || 0), 0); if (t > m) m = t; } return m || 1; }, [state.lanes]);
 
   // ━━━ Mobile helpers ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  const gridOn = !!searchGrid && !isMobile && !state.fullscreen && slideActionsRef.current?.viewMode !== "gallery"; // editor search result grid replaces the canvas (not over the gallery view)
   const showList = isMobile ? mobileTab === "list" : !(tocCollapsed && selectedConcept);
   const showSlides = !isMobile || mobileTab === "slides";
   const showChat = !isMobile ? state.chatOpen : mobileTab === "chat";
@@ -36140,7 +37085,7 @@ export default function App() {
               </div>
             </div>
           )}
-          {total > 0 && <EditorSearch lanes={state.lanes} selectedId={state.selectedId} slideIndex={state.slideIndex} fullscreen={state.fullscreen} isMobile={isMobile} focusReq={searchFocusReq} focusTick={searchFocusTick} onCollapse={() => setTocCollapsed(true)} onOpenResult={openSearchResult}>
+          {total > 0 && <EditorSearch lanes={state.lanes} selectedId={state.selectedId} slideIndex={state.slideIndex} fullscreen={state.fullscreen} isMobile={isMobile} focusReq={searchFocusReq} focusTick={searchFocusTick} onCollapse={() => setTocCollapsed(true)} onOpenResult={openSearchResult} onGrid={setSearchGrid}>
             <ModuleList lanes={state.lanes} selectedId={state.selectedId} slideIndex={state.slideIndex} selectedSlideIndices={state.selectedSlideIndices} collapsedSections={state.collapsedSections} dispatch={dispatch} maxModuleTime={maxModuleTime} guidelines={state.guidelines} reviewMode={state.reviewMode} deckEpoch={state._deckEpoch} />
           </EditorSearch>}
         </div>}
@@ -36177,7 +37122,8 @@ export default function App() {
         />}
 
         {/* Slides panel */}
-        {showSlides && selectedConcept && <SlidePanel state={state} concept={selectedConcept} slideIndex={state.slideIndex} fullscreen={state.fullscreen} dispatch={dispatch} lanes={state.lanes} branding={state.branding} guidelines={state.guidelines} isMobile={isMobile} fontScale={state.fontScale} actionsRef={slideActionsRef} onRibbonUpdate={forceRibbon} />}
+        {gridOn && <SearchGridView grid={searchGrid} lanes={state.lanes} branding={state.branding} />}
+        {showSlides && selectedConcept && <div style={{ display: gridOn ? "none" : "contents" }}><SlidePanel state={state} concept={selectedConcept} slideIndex={state.slideIndex} fullscreen={state.fullscreen} dispatch={dispatch} lanes={state.lanes} branding={state.branding} guidelines={state.guidelines} isMobile={isMobile} fontScale={state.fontScale} actionsRef={slideActionsRef} onRibbonUpdate={forceRibbon} canvasHidden={gridOn} /></div>}
         {showSlides && !selectedConcept && isMobile && (
           <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 8, padding: 20 }}>
             <span style={{ fontSize: 32, opacity: 0.15 }}>🎬</span>

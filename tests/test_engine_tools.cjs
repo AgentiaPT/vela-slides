@@ -415,6 +415,51 @@ const countCb = () => { let n = 0; const cb = (ev) => { if (ev.type === "calling
     eq("C3 messages-bytes cap halts loop after first over-budget turn", _stepCalls, 1);
   }
 
+  // C4. Search-cache safety: the search caches text per slide OBJECT (WeakMap in
+  //     part-slides.jsx), so the engine must never edit the caller's slides in
+  //     place. Run every slide/board-editing tool through the REAL loop and
+  //     require (a) the input lanes and every input slide object are unchanged,
+  //     and (b) a search over the result with a warm cache equals a cold search.
+  {
+    const slidesSrc = fs.readFileSync(path.join(__dirname, "..", "src/parts/part-slides.jsx"), "utf8");
+    // eslint-disable-next-line no-new-func
+    const { searchDeck } = Function(slidesSrc.slice(slidesSrc.indexOf("function getSlideSource("), slidesSrc.indexOf("// Highlighted text:")) + "\nreturn { searchDeck };")();
+    const input = fixture().lanes;
+    const slideObjs = input.flatMap((l) => l.items.flatMap((it) => it.slides));
+    const snap = slideObjs.map((o) => [o, JSON.stringify(o)]);
+    const whole = JSON.stringify(input);
+    const calls = [
+      ["edit_slide", { item_name: "Welcome", slide_index: 0, patch: { blocks: [{ type: "heading", text: "zqxedited" }] } }],
+      ["edit_slide", { item_name: "Welcome", slide_index: 1, patch: { notes: "zqxnote" } }],
+      ["find_replace", { find: "quick", replace: "zqxswap" }],
+      ["batch_restyle", { bg: "#abc", block_patch: { type: "heading", color: "#fff" } }],
+      ["add_slide", { item_name: "Welcome", slide: { blocks: [{ type: "text", text: "zqxadded" }] } }],
+      ["set_slides", { item_name: "Agenda", slides: [{ blocks: [{ type: "heading", text: "zqxset" }] }] }],
+      ["add_image_to_slide", { item_name: "Welcome", slide_index: 0, caption: "cap" }],
+      ["rename_item", { item_name: "Details", new_title: "zqxrenamed" }],
+      ["move_item", { item_name: "Welcome", target_lane_title: "Deep Dive" }],
+      ["update_status", { item_name: "Agenda", status: "done" }], ["set_importance", { item_name: "Agenda", importance: "must" }],
+      ["resolve_comment", { id: "c-open" }], ["rename_lane", { lane_title: "Intro", new_title: "Intro2" }],
+      ["add_item", { lane_title: "Intro2", title: "New Mod" }], ["batch_add_items", { lane_title: "Deep Dive", items: [{ title: "A" }] }],
+      ["set_branding", { enabled: true, accentColor: "#f00" }], ["add_lane", { title: "Outro" }],
+      ["remove_item", { item_name: "New Mod" }], ["remove_lane", { lane_title: "Outro" }],
+    ];
+    const turns = [];
+    for (let i = 0; i < calls.length; i += Math.max(1, MAX_TOOLS_PER_TURN)) turns.push({ tool_calls: calls.slice(i, i + MAX_TOOLS_PER_TURN).map(([tool, inp]) => ({ tool, input: inp })), message: "edit" });
+    turns.push({ message: "done", tool_calls: [] });
+    const Q = ["zqx", "zqxedited", "zqxnote", "zqxswap", "hello", "fox", "alpha"];
+    const search = (lanes) => Q.map((q) => searchDeck(lanes, q, { notes: true, sections: true }).map((r) => r.key + "|" + r.kind + "|" + r.snippet + "|" + r.score).join(";")).join("\n");
+    search(input); // warm the per-slide cache from the input
+    let last = null;
+    _stepCalls = 0; _stepQueue = turns;
+    await callVera("go", input, "M1", 0, (lanes) => { last = lanes; }, null, {}, "", null, [], null);
+    truthy("C4 the engine ran the edit tools", !!last && JSON.stringify(last) !== whole, "no update seen");
+    eq("C4 input lanes unchanged after every editing tool", JSON.stringify(input), whole);
+    truthy("C4 no input slide object edited in place", snap.every(([o, j]) => JSON.stringify(o) === j), "a slide object changed");
+    truthy("C4 result search: warm cache equals cold search", last && search(last) === search(JSON.parse(JSON.stringify(last))), "stale search result");
+    truthy("C4 result search sees the edits", last && ["zqxedited", "zqxswap", "zqxadded", "zqxset"].every((q) => searchDeck(last, q, { notes: true }).length > 0), search(last || []));
+  }
+
   console.log(`\n  ${pass} passed, ${fail} failed`);
   process.exit(fail ? 2 : 0);
 })();

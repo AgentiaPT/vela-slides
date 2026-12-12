@@ -42,7 +42,7 @@ that symbol in the named part for the line. No line numbers here — they rot.
 - Block Helpers: stg COL_TOOLBAR_PAD patchItemAt removeItemAt setItemLink itemLinkOf addItemAt moveItemAt _noPin reorderCtl itemReorder blankItemFor PLACEHOLDER_FIELDS cloneGridCell clonePoint newItemFor
 - Add-Item Affordance — "+ add" button shown only in edit mode: AddItem ItemText IconBubble
 - Link Badge — one placement rule for every link badge (CR17): linkBadgeTextEnd LinkBadge
-- Narrow (portrait) layout: SlideNarrowContext NARROW_SIZE_PX NARROW_SIZE_ORDER NARROW_LIGHT_TYPES NARROW_WIDE_TYPES narrowStr narrowPx narrowTextW narrowPadPx narrowTextLoad narrowTplCols narrowGap narrowGridCols NARROW_TABLE_MAX_COLS narrowTableCols narrowMaxWidth NARROW_VIEWS narrowBlockView ItemHoverContext itemChromeBtn reorderArrowBtn placeItemCluster ItemChrome
+- Narrow (portrait) layout: SlideNarrowContext ThumbNoZoomContext NARROW_SIZE_PX NARROW_SIZE_ORDER NARROW_LIGHT_TYPES NARROW_WIDE_TYPES narrowStr narrowPx narrowTextW narrowPadPx narrowTextLoad narrowTplCols narrowGap narrowGridCols NARROW_TABLE_MAX_COLS narrowTableCols narrowMaxWidth NARROW_VIEWS narrowBlockView ItemHoverContext itemChromeBtn reorderArrowBtn placeItemCluster ItemChrome
 - Icon Row Item (per-item link + delete): IconRowItem
 - Bullet Item (per-item link + delete): BulletItem
 - Grid Cell Block (with per-block link editing): GridCellBlock
@@ -81,7 +81,7 @@ that symbol in the named part for the line. No line numbers here — they rot.
 - Virtual Slide: NARROW_FILL_RATIO VirtualSlide FullscreenSlide
 - Scope Selector (shared by improve + timing): ScopeSelector BrandingPanel
 - Cinema Tip — bookmarklet helper for browser fullscreen in artifacts: CINEMA_BOOKMARKLET CinemaTip
-- Presenter TOC — slide-out panel on left edge in fullscreen: getSlideSource getSlideTitle SEARCH_PROSE_KEYS PRESENT_SEARCH_SKIP SEARCH_SLIDE_KEYS SVG_SEARCH_MAX SVG_ENTITIES svgStripTags svgSearchText SEARCH_KEY_WEIGHT slideSearchTexts SEARCH_MAX_TERMS searchTerms searchPhrase searchHasAll _searchWordCh searchHitScore searchScore searchRenderIndex searchSnippet matchSlide matchPresentSlide searchDeck splitHighlight HighlightText useSearchNav SearchResultRow detourReturnFind detourReturnIndex detourReturnName detourReturnTitle PresenterTOC
+- Presenter TOC — slide-out panel on left edge in fullscreen: getSlideSource getSlideTitle SEARCH_PROSE_KEYS PRESENT_SEARCH_SKIP SEARCH_SLIDE_KEYS SVG_SEARCH_MAX SVG_ENTITIES svgStripTags svgSearchText SEARCH_KEY_WEIGHT slideSearchTexts _searchNonAscii _searchNonAsciiRun _searchDiacritic _searchLeadDiacritic _searchIsDiacritic _searchIsLetter _searchAsciiLetter SEARCH_FOLD_CACHE_MAX _searchFoldRuns searchFoldRun searchFoldText SEARCH_FOLD_TEXT_BUDGET _searchFoldTexts _searchFoldTextSize searchFold _searchCharInfo searchCharInfo _searchSigmaIgnorable _searchCased _sigmaCasedAt searchSigmaFold searchFoldMap SEARCH_MAX_TERMS searchTerms searchPhrase searchHasAll _searchWordCh searchHitScore SEARCH_TIER_CHARS _searchStop _searchNonWord _searchSpaces searchNorm searchNormFolded SEARCH_NEAR searchNear searchFieldTier SEARCH_SLIDE_CACHE_BUDGET _searchSlideCacheBudget _searchSlideCache _searchSlideCacheSize _searchSlideCacheLastReset searchSlideCacheAdd searchSlideData searchTextNorm searchTextFlat searchIdf SEARCH_SAT_K searchScore searchRenderIndex searchSnippet matchSlide matchPresentSlide searchSectionScore searchDeck splitHighlight HighlightText useSearchNav SearchResultRow detourReturnFind detourReturnIndex detourReturnName detourReturnTitle PresenterTOC
 - Gallery Thumbnail — shimmer loading overlay until slide renders: GALLERY_SHIMMER_ID _ensureGalleryShimmer GalleryThumb
 - Comment Popover (review mode): CommentPopover
 - PresenterView — CR-08: single-screen speaker dashboard shown from: fmtElapsed PresenterSessionCard PresenterView GALLERY_MODULE_COLORS GalleryView
@@ -100,7 +100,8 @@ that symbol in the named part for the line. No line numbers here — they rot.
 - Add Menu (blank / AI / section): AddMenu
 - Slide List with AI Adder: SlideListWithAdder
 - Concept Row: ConceptRow
-- Editor search: EditorSearch
+- Editor search: editorSearchView EditorSearch
+- Editor search result grid: SEARCH_GRID_PAGE SearchGridView SearchGridCard
 - Module List (flat — no lane headers): ModuleList
 
 ### part-chat.jsx
@@ -142,7 +143,7 @@ that symbol in the named part for the line. No line numbers here — they rot.
 - WP5b: story steps by wheel and swipe, Preview, phone layout, large images: _wp5bFsEl _wp5bWheel _wp5bState _wp5bWheelStep _wp5bTouch _wp5bSwipe _wp5bSwipeStep _wp5bHold _wp5bPhone _wp5bInside _wp5bOverlap _wp5bBox _wp5bBig _wp5bLayerImg
 - Animated images: paste and drop keep every frame: _animGifUri _stillGifUri _animWebpUri _animPngUri _animBytes _animPaste1 _animFile _r1Dup _r1Store
 - Slide toolbar auto-compact: _tbEl _tbButtons _tbOneRow _tbAtWidth _pdSel _pdOnSlide _pdSame _pdPrepare _pdEnterPresent _pdJump _seEq _seLoneSurrogate _seH _seT _sePick _psnInput _psnRows _psnSelIdx _psnCount _psnPrepare _psnOpen _esInput _esRows _esSelIdx _esCount _esTreeShown _esFocused _esPast _esType _esPress _esClear _esShowToc _esStart _esEnd
-- Editor search: amber outline on the matched block (flashBlock): _esfFlashed _esfPrep _esfOpen
+- Editor search: amber outline on the matched block (flashBlock): _esfFlashed _esfPrep _esfOpen _esgGrid _esgCards _sgePrep _sgeCardText
 - Session end (v13.80): sanitizer, pace math, deck ingress: _SS_T0 _ssEq _ssNoNaN _ssSeq _ssSes
 - Host flags (v13.91): typed reads, real DOM: _hfWithSvg
 - Session end: Present-side UI (v13.80, P2): _sesUiRoot _sesUiPresent _sesUiLeave _sesUiSet _sesUiOpenPresenter _sesUiNeedHooks
@@ -347,22 +348,23 @@ add_lane add_item batch_add_items remove_item remove_lane rename_item rename_lan
 
 ## Navigability debt (WARN — candidates for banners or splits)
 
-- part-imports.jsx: 1270-line unbannered stretch after line 561
-- part-imports.jsx: 386-line unbannered stretch after line 2189
-- part-blocks.jsx: 828-line unbannered stretch after line 1422
+- part-imports.jsx: 1270-line unbannered stretch after line 563
+- part-imports.jsx: 386-line unbannered stretch after line 2191
+- part-blocks.jsx: 828-line unbannered stretch after line 1466
 - part-canvas.jsx: 688-line unbannered stretch after line 153
 - part-canvas.jsx: 358-line unbannered stretch after line 856
-- part-slides.jsx: 739-line unbannered stretch after line 396
-- part-slides.jsx: 368-line unbannered stretch after line 1202
-- part-slidepanel.jsx: 372-line unbannered stretch after line 568
-- part-slidepanel.jsx: 530-line unbannered stretch after line 1834
+- part-slides.jsx: 1107-line unbannered stretch after line 396
+- part-slides.jsx: 368-line unbannered stretch after line 1570
+- part-slidepanel.jsx: 372-line unbannered stretch after line 572
+- part-slidepanel.jsx: 530-line unbannered stretch after line 1841
 - part-uitest.jsx: 617-line unbannered stretch after line 1255
 - part-uitest2.jsx: 586-line unbannered stretch after line 2
-- part-uitest2.jsx: 593-line unbannered stretch after line 1595
-- part-uitest2.jsx: 858-line unbannered stretch after line 2514
-- part-uitest2.jsx: 376-line unbannered stretch after line 4300
-- part-uitest2.jsx: 817-line unbannered stretch after line 5204
-- part-uitest2.jsx: 1049-line unbannered stretch after line 7521
+- part-uitest2.jsx: 593-line unbannered stretch after line 1598
+- part-uitest2.jsx: 858-line unbannered stretch after line 2517
+- part-uitest2.jsx: 376-line unbannered stretch after line 4303
+- part-uitest2.jsx: 888-line unbannered stretch after line 5207
+- part-uitest2.jsx: 465-line unbannered stretch after line 6095
+- part-uitest2.jsx: 1049-line unbannered stretch after line 7942
 - part-demo.jsx: 407-line unbannered stretch after line 510
 - part-demo.jsx: 373-line unbannered stretch after line 917
 - part-pdf.jsx: 414-line unbannered stretch after line 582
@@ -370,4 +372,4 @@ add_lane add_item batch_add_items remove_item remove_lane rename_item rename_lan
 - part-pdf-vector.jsx: 490-line unbannered stretch after line 459
 - part-pdf-vector.jsx: 551-line unbannered stretch after line 1214
 - part-pptx.jsx: no level-1 banners (1192 lines)
-- part-app.jsx: 366-line unbannered stretch after line 1091
+- part-app.jsx: 368-line unbannered stretch after line 1096

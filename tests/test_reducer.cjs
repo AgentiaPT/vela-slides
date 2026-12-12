@@ -695,5 +695,87 @@ const clearTrackers = () => { _dirtyMods.clear(); _deletedMods.clear(); _loadedM
   assert("REMOVE_SLIDE reversed by ONE undo", marks(findItem(undo.present, "m1").slides).join() === "1,2,3", marks(findItem(undo.present, "m1").slides).join());
 }
 
+// ---- Search-cache safety (part-slides.jsx caches search text per slide object
+// in a WeakMap). That is only sound if no action edits a slide object in place.
+// Sweep EVERY action type: snapshot each old slide object, dispatch, and require
+// (a) every old slide object is byte-identical afterwards, and (b) a search over
+// the new state (cache warm from the old state) equals a search over a fresh
+// deep copy (cache cold). A path that mutated a slide in place fails (a), and
+// would also serve stale text in (b).
+{
+  const slidesSrc = fs.readFileSync(P("part-slides.jsx"), "utf8");
+  const sa = slidesSrc.indexOf("function getSlideSource("), sb = slidesSrc.indexOf("// Highlighted text:");
+  // eslint-disable-next-line no-new-func
+  const { searchDeck } = Function(slidesSrc.slice(sa, sb) + "\nreturn { searchDeck };")();
+  const nsl = (m, extra) => ({ ...slide(m), notes: "note" + m, blocks: [{ type: "heading", text: "H" + m }, { type: "text", text: "body zqx" + m }, { type: "bullets", items: ["pt" + m] }], ...(extra || {}) });
+  const mkState = () => present([
+    lane("l1", [item("m1", [nsl(1), nsl(2), nsl(3), nsl(4)], { comments: [{ id: "c1", text: "c", resolved: false }] }), item("m2", [nsl(5), nsl(6)]), item("A", [nsl(7)]), item("src", [nsl(8), nsl(9), nsl(10)])]),
+    lane("l2", [item("m3", [nsl(11)]), item("B", [nsl(12)])]),
+  ], "m1", 1);
+  const ACTIONS = [
+    { type: "ADD_COMMENT", itemId: "m1", text: "note" }, { type: "ADD_ITEM", laneId: "l1", title: "Sec", slides: [nsl(20)] },
+    { type: "ADD_LANE", title: "New Lane" }, { type: "ADD_MSG", role: "user", content: "hello" },
+    { type: "ADD_SLIDE", id: "m1", slide: nsl(21) }, { type: "BATCH_ADD", laneId: "l1", items: ["T", { title: "O", slides: [nsl(22)] }] },
+    { type: "CLEAR_BOOTSTRAP" }, { type: "CLEAR_RESOLVED_COMMENTS" }, { type: "CYCLE_STATUS", id: "m1" }, { type: "DESELECT" },
+    { type: "DRAG_REORDER", id: "m2", targetLaneId: "l2", beforeId: "m3" }, { type: "DUPLICATE_SLIDE", id: "m1", index: 0 },
+    { type: "FINALIZE_STREAM", content: "final", jumps: null }, { type: "IMPORT_CONCEPTS", concepts: [{ title: "C1", slides: [nsl(23)] }] },
+    { type: "INSERT_ITEM", laneId: "l1", title: "Ins", afterId: "m1" }, { type: "INSERT_SLIDE", id: "m1", index: 1, slide: nsl(24) },
+    { type: "INSERT_SLIDES", id: "m2", index: 1, slides: [nsl(25), nsl(26)] },
+    { type: "LOAD", payload: { lanes: [lane("l9", [item("m9", [nsl(27)])])], deckTitle: "Loaded" } },
+    { type: "LOAD_LANES", lanes: [lane("l9", [item("m9", [nsl(28)])])] },
+    { type: "MOVE_ITEM", id: "m1", targetLaneId: "l2" }, { type: "MOVE_SLIDE", id: "m1", from: 1, dir: -1 },
+    { type: "MOVE_SLIDES_TO_MODULE", fromId: "A", toId: "B", indices: [0] }, { type: "MOVE_SLIDE_TO_MODULE", fromId: "m1", toId: "m2", index: 0 },
+    { type: "NEW_DECK", title: "Fresh", prompt: "x", images: [] }, { type: "REMOVE_COMMENT", itemId: "m1", commentId: "c1" },
+    { type: "REMOVE_ITEM", id: "m1" }, { type: "REMOVE_LANE", id: "l1" }, { type: "REMOVE_SLIDE", id: "m1", index: 1 },
+    { type: "REMOVE_SLIDES", id: "m1", indices: [3, 1] }, { type: "RENAME_ITEM", id: "m1", title: "R" }, { type: "RENAME_LANE", id: "l1", title: "Rn" },
+    { type: "REOPEN_COMMENT", itemId: "m1", commentId: "c1" }, { type: "REORDER", id: "m2", dir: "up" }, { type: "REORDER_SLIDE", id: "m1", from: 0, to: 2 },
+    { type: "RESET" }, { type: "RESET_CHAT" }, { type: "RESOLVE_ALL_COMMENTS" }, { type: "RESOLVE_COMMENT", itemId: "m1", commentId: "c1" },
+    { type: "RESTORE_CHAT_STATE", state: {} }, { type: "RESTORE_DEMO_STATE", state: {} },
+    { type: "SELECT", id: "m1", slideIndex: 3 }, { type: "SET_AI_WORK", value: null }, { type: "SET_BRANDING", branding: { footerColor: "#fff" } },
+    { type: "SET_CHAT", open: true }, { type: "SET_COMMENTS_PANEL", open: true }, { type: "SET_DEBUG", text: "d" }, { type: "SET_FONT_SCALE", value: 1.5 },
+    { type: "SET_FULLSCREEN", value: false }, { type: "SET_GUIDELINES", guidelines: "g" }, { type: "SET_IMPORTANCE", id: "m1", importance: "must" },
+    { type: "SET_ITEM_NOTES", id: "m1", notes: "hello" }, { type: "SET_LOADING", value: true }, { type: "SET_REVIEW_MODE", value: true },
+    { type: "SET_SECTION_COLLAPSED", id: "m1", value: true }, { type: "SET_SESSION", session: null },
+    { type: "SET_SLIDES", id: "m1", slides: [nsl(29), nsl(30)] }, { type: "SET_SLIDE_INDEX", index: 2 }, { type: "SET_SLIDE_SELECTION", indices: [0, 1] },
+    { type: "SET_STATUS", id: "m1", status: "done" }, { type: "SET_TITLE", title: "T2" }, { type: "SET_VERA_MODE", mode: "teacher" },
+    { type: "SPLIT_ITEM_AT", laneId: "l1", id: "src", index: 2 },
+    { type: "STREAM_TOOL", event: { type: "calling", name: "set_slides", input: { item_name: "M-m1", slides: [nsl(31)] } } },
+    { type: "TEACHER_CLEAR", key: "k" }, { type: "TEACHER_LOADING", value: true }, { type: "TEACHER_MSG", key: "k", role: "user", content: "hi" },
+    { type: "TOGGLE_LANE", id: "l1" }, { type: "TOGGLE_PRESENT_CARD", id: "m1" }, { type: "TOGGLE_SECTION_COLLAPSE", id: "m1" },
+    { type: "TOGGLE_SLIDE_HIDDEN", id: "m1", index: 0 }, { type: "TOGGLE_SLIDE_REVIEWED", id: "m1", index: 1 },
+    { type: "UPDATE_COMMENT", itemId: "m1", commentId: "c1", text: "edited" },
+    { type: "UPDATE_SLIDE", id: "m1", index: 0, merge: true, patch: { title: "New", notes: "zqxnote", blocks: [{ type: "text", text: "zqxedit" }] } },
+    { type: "UPDATE_SLIDE", id: "m1", index: 1, patch: { blocks: [{ type: "heading", text: "zqxreplaced" }] } },
+    { type: "UNDO" }, { type: "REDO" },
+  ];
+  // Every action type in the reducer must be in the sweep (a new action is
+  // covered the day it is added).
+  const declared = [...new Set([...reducerSrc.matchAll(/case "([A-Z_]+)"/g)].map((m) => m[1]))];
+  const swept = new Set(ACTIONS.map((a) => a.type));
+  const missing = declared.filter((t) => !swept.has(t));
+  assert("search-cache sweep covers every reducer action type", missing.length === 0, "missing: " + missing.join(", "));
+  const allSlides = (st) => (st?.lanes || []).flatMap((l) => (l.items || []).flatMap((it) => it.slides || []));
+  const QUERIES = ["zqx", "zqxedit", "zqxnote", "zqxreplaced", "h1", "pt2", "body zqx3", "note4"];
+  const search = (lanes) => QUERIES.map((q) => searchDeck(lanes, q, { notes: true, sections: true }).map((r) => r.key + "|" + r.kind + "|" + r.snippet + "|" + r.score).join(";")).join("\n");
+  let mutated = [], stale = [];
+  for (const a of ACTIONS) {
+    const st0 = mkState();
+    // Undo/redo need history: one real edit first, then the action.
+    let hist = H(st0);
+    if (a.type === "UNDO" || a.type === "REDO") hist = reducer(hist, { type: "UPDATE_SLIDE", id: "m1", index: 0, patch: { blocks: [{ type: "text", text: "zqxedit" }] } });
+    if (a.type === "REDO") hist = reducer(hist, { type: "UNDO" });
+    const before = allSlides(hist.present).concat(...hist.past.map(allSlides), ...hist.future.map(allSlides));
+    const snap = before.map((o) => [o, JSON.stringify(o)]);
+    search(hist.present.lanes); // warm the per-slide cache from the old state
+    let out;
+    try { out = reducer(hist, a); } catch (e) { mutated.push(a.type + " threw " + e.message); continue; }
+    for (const [o, j] of snap) if (JSON.stringify(o) !== j) { mutated.push(a.type); break; }
+    const lanesNow = out.present.lanes;
+    if (search(lanesNow) !== search(JSON.parse(JSON.stringify(lanesNow)))) stale.push(a.type);
+  }
+  assert("no reducer action edits a slide object in place (" + ACTIONS.length + " actions)", mutated.length === 0, mutated.join(", "));
+  assert("search over the new state with a warm cache equals a cold search (every action)", stale.length === 0, stale.join(", "));
+}
+
 console.log(`\n  ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
