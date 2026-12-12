@@ -2353,8 +2353,9 @@ function sanitizeSlide(slide) {
   // a truthy string/number from a deck must not switch it on.
   if ("story" in clean) { if (clean.story === true) clean.story = true; else delete clean.story; }
   // `theme` (per-slide theme override): the shared theme sanitizer; nothing
-  // usable left -> the key is deleted.
-  if ("theme" in clean) { const th = sanitizeTheme(clean.theme); if (th) clean.theme = th; else delete clean.theme; }
+  // usable left -> the key is deleted. No `id` on a slide: a slide overrides
+  // tokens and fonts, it cannot switch the deck's preset.
+  if ("theme" in clean) { const th = sanitizeTheme(clean.theme); if (th) delete th.id; if (th) clean.theme = th; else delete clean.theme; }
   // NOTE: wrap the sanitizeBlock calls — a bare `.map(sanitizeBlock)` would pass
   // the array INDEX into the recursion-depth parameter.
   if (Array.isArray(clean.blocks)) clean.blocks = clean.blocks.slice(0, 30).map((b) => sanitizeBlock(b)).filter(Boolean);

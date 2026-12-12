@@ -3905,6 +3905,12 @@ def test_deck_theme_validate():
     else:
         fail("validate.py: a bgGradient covers the theme bg in the contrast check", r.stdout + r.stderr)
 
+    r = run_validate(deck(None, {"theme": {"id": "pop", "tokens": {"bg": "#fff"}}}))
+    if r.returncode == 0 and "theme.id ignored on a slide" in r.stdout:
+        ok("validate.py warns on a slide-level theme id")
+    else:
+        fail("validate.py warns on a slide-level theme id", r.stdout + r.stderr)
+
     for theme, why in [
         ("dark", "must be an object"),
         ({"tokens": {"bg": "url(x)"}}, "must be a hex colour"),

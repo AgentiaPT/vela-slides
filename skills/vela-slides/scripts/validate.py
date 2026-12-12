@@ -360,6 +360,8 @@ def _validate(path, errors, warnings, stats):
                 tokens = {} if own_palette else dict(deck_tokens)
                 if "theme" in slide:
                     tokens.update(_check_theme(slide["theme"], loc, warnings))
+                    if isinstance(slide["theme"], dict) and "id" in slide["theme"]:
+                        warnings.append(f"{loc}: theme.id ignored on a slide: a slide overrides tokens and fonts only")
 
                 # Background check (a theme bg token is a background too)
                 if not slide.get("bg") and not slide.get("bgGradient") and "bg" not in tokens:

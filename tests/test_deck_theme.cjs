@@ -102,6 +102,9 @@ const GOOD = {
   assert("slide.theme with nothing valid is deleted", !own(slides[1], "theme"));
   assert("slide without theme stays without", !own(slides[2], "theme"));
   assert("theme is an allowlisted slide key", SAFE_SLIDE_KEYS.has("theme"));
+  const withId = sanitizeSlide({ duration: 1, blocks: [], theme: { id: "pop", tokens: { bg: "#000" } } });
+  assert("slide.theme drops a slide-level id", !own(withId.theme, "id") && withId.theme.tokens.bg === "#000000", J(withId.theme));
+  assert("deck theme keeps its id", validateAndSanitizeDeck({ lanes: [], theme: { id: "pop", tokens: { bg: "#000" } } }).theme.id === "pop");
   assert("sanitizeSlide drops a non-object theme", !own(sanitizeSlide({ duration: 1, blocks: [], theme: "dark" }), "theme"));
 
   const stored = { lanes: [], theme: { tokens: { bg: "#ABC", fg: "expression(x)" }, fonts: { body: "nope" } } };

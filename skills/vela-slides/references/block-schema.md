@@ -54,6 +54,8 @@ Complete reference for all Vela v12 slide block types (27 total).
 - A slide that sets its own `bg`, `bgGradient` or `color` (a deck from before
   themes) keeps its own palette: the deck's colour tokens are not mixed into it.
   The deck fonts and the slide's own `theme` still apply.
+- `slide.theme` holds any subset of `tokens` and `fonts`; `id` is deck-only
+  (dropped on a slide).
 - An invalid value is dropped on load; `validate.py` warns about it.
 
 **Image runs:** two or more adjacent `image` blocks are laid out as a balanced grid whose column count is chosen automatically. Set `imageCols` to pin it.
