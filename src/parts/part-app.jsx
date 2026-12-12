@@ -467,7 +467,7 @@ export default function App() {
         document.documentElement.dataset.velaDemoRunning === "true") return;
     localSyncTimer.current = setTimeout(() => flushLocalStateRef.current?.(null), 600);
     return () => clearTimeout(localSyncTimer.current);
-  }, [state.lanes, state.branding, state.deckTitle, state.guidelines, state.session]);
+  }, [state.lanes, state.branding, state.deckTitle, state.guidelines, state.session, state.theme]);
 
   // Receive deck updates from local server (file → browser)
   useEffect(() => {
@@ -499,6 +499,7 @@ export default function App() {
           guidelines: deck.guidelines !== undefined ? sanitized.guidelines : cur.guidelines,
           // The file is authoritative: sanitized value, or null when the file has none.
           session: sanitized.session,
+          theme: sanitized.theme,
           // Reset selection when switching to a different deck so auto-select picks the first module
           ...(isDifferentDeck ? { selectedId: null, slideIndex: 0 } : {}),
         };
@@ -790,6 +791,7 @@ export default function App() {
           data.lanes = resanitizeLoadedLanes(data.lanes);
           if ("branding" in data) data.branding = resanitizeLoadedBranding(data.branding);
           resanitizeLoadedSession(data);
+          resanitizeLoadedTheme(data);
           dispatch({ type: "LOAD", payload: data });
           loadedDeck = data;
         } else if (data && data._version === 2) {
@@ -820,6 +822,7 @@ export default function App() {
           payload.lanes = resanitizeLoadedLanes(payload.lanes);
           if ("branding" in payload) payload.branding = resanitizeLoadedBranding(payload.branding);
           resanitizeLoadedSession(payload);
+          resanitizeLoadedTheme(payload);
           dispatch({ type: "LOAD", payload });
           loadedDeck = payload;
           // Clean up old distributed keys in background
@@ -837,6 +840,7 @@ export default function App() {
           data.lanes = resanitizeLoadedLanes(data.lanes);
           if ("branding" in data) data.branding = resanitizeLoadedBranding(data.branding);
           resanitizeLoadedSession(data);
+          resanitizeLoadedTheme(data);
           dispatch({ type: "LOAD", payload: data });
           loadedDeck = data;
         }
@@ -961,7 +965,7 @@ export default function App() {
         document.documentElement.dataset.velaDemoRunning === "true") return;
     saveTimer.current = setTimeout(() => flushStorageStateRef.current?.(null), 1500);
     return () => clearTimeout(saveTimer.current);
-  }, [state.lanes, state.chatMessages, state.branding, state.deckTitle, state.guidelines, state.session]);
+  }, [state.lanes, state.chatMessages, state.branding, state.deckTitle, state.guidelines, state.session, state.theme]);
 
   // Sync browser tab title with deck title
   React.useEffect(() => {
@@ -982,6 +986,7 @@ export default function App() {
     if (save.branding) deck.branding = save.branding;
     if (save.guidelines) deck.guidelines = save.guidelines;
     if (save.session) deck.session = save.session;
+    if (save.theme) deck.theme = save.theme;
     const blob = new Blob([JSON.stringify(deck, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a"); a.href = url;
@@ -1121,6 +1126,7 @@ export default function App() {
 
   return (
     <IconPickerContext.Provider value={openIconPicker}>
+    <DeckThemeContext.Provider value={state.theme || null}>
     <div style={{ width: "100vw", height: "100vh", display: "flex", flexDirection: "column", background: T.bg, color: T.text, fontFamily: FONT.body, overflow: "hidden", position: "relative" }}
       onDragEnter={handleGlobalDragEnter} onDragLeave={handleGlobalDragLeave} onDragOver={handleGlobalDragOver} onDrop={handleGlobalDrop}>
       <style>{getCss()}</style>
@@ -1458,6 +1464,7 @@ export default function App() {
       {devTestPanels}
       {!VELA_PRESENTATION_MODE && <VelaDemoRunner appState={state} dispatch={dispatch} requestPostDemoFlush={(request) => requestPostDemoFlushRef.current?.(request)} demoUi={{ tocCollapsed, setTocCollapsed, viewMenu, setViewMenu, exportMenu, setExportMenu, pptxExport, setPptxExport, pdfExport, setPdfExport }} />}
     </div>
+    </DeckThemeContext.Provider>
     </IconPickerContext.Provider>
   );
 }

@@ -164,8 +164,9 @@ const velaClipboardReadSlides = async () => {
   return [];
 };
 
-const VELA_VERSION = "13.101";
+const VELA_VERSION = "13.102";
 const VELA_CHANGELOG = [
+  { v: "13.102", d: ["Deck theme: a deck can set colour tokens (bg, fg, muted, accent, accent2, line) and fonts (display, body, mono) in `theme`; the editor and Present use them.", "A slide can override the deck theme with its own `theme`; a slide's own bg, color and accent still win.", "Theme values are checked on load: hex colours and fonts from a fixed list only."] },
   { v: "13.101", d: ["Pasted or dropped animated GIF, WebP and APNG images now keep their animation in the editor and in Present.", "Animated images up to about 2 MB and 2000×2000 px are kept as they are; a larger one, or one past the deck's image limit, is added as a still image, with a notice.", "A deck save the host refuses (for example, a deck that is too large) now shows a Save failed notice until a save succeeds.", "PPTX export: GIF images get the image/gif content type.", "validate and assemble warn when a deck is over the 5 MB Claude.ai save limit."] },
   { v: "13.100", d: ["Search: an exact phrase ranks first (also through bold, italic or hyphens), then words close together, then words in one field; title before body.", "Search: common words count less than rare words (deck-level weighting).", "Search: accents are optional — \"codigo\" finds \"código\" and the other way round; highlights keep the original text.", "Search: much faster on large decks (search text is prepared once per slide).", "Present search and the result grids use the same relevance order; the Present footer stays in slide order."] },
   { v: "13.98", d: ["Editor search: matched slides show as a preview grid in place of the canvas (desktop).", "Enter or a click opens the slide; the Grid / Canvas button switches back.", "Present search shows the same preview grid.", "Images, SVGs and diagrams: a click no longer opens the zoom (it reaches the slide); use the zoom badge (bottom right; keyboard and touch work). Thumbnails have no zoom badge.", "Zoom: the overlay now takes the slide background, so SVG text on a light slide stays readable."] },
@@ -1830,6 +1831,72 @@ function cssGradient(g) {
   return (CSS_GRADIENT_OK.test(v) && !STYLE_VALUE_REJECT.test(v)) ? v : "";
 }
 
+// ━━━ Deck theme: tokens + fonts ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// deck.theme  = { id?, tokens?: { bg, fg, muted, accent, accent2, line },
+//                 fonts?: { display, body, mono } }
+// slide.theme = the same shape, any subset: a per-slide override that is merged
+// over deck.theme (resolveSlideTheme). The slide's own bg / color / mutedColor /
+// accent still win over both, so a deck from before themes looks the same.
+// SECURITY: a token is a hex colour only (#rgb or #rrggbb), stored as lower-case
+// #rrggbb. It never holds a function, a keyword or url(, and renderers can add
+// a hex alpha suffix to it (accent + "18") safely. A font is an id from
+// THEME_FONT_STACKS: the CSS font-family stack is code-authored, so no deck
+// string reaches a font sink, and no font is fetched (each stack names fonts
+// that the app already loads or that are installed, with a generic fallback).
+const THEME_TOKEN_KEYS = ["bg", "fg", "muted", "accent", "accent2", "line"];
+const THEME_FONT_ROLES = ["display", "body", "mono"];
+const THEME_FONT_STACKS = new Map([
+  ["sora", "'Sora', sans-serif"],
+  ["dm-sans", "'DM Sans', sans-serif"],
+  ["space-mono", "'Space Mono', monospace"],
+  ["inter", "'Inter', system-ui, sans-serif"],
+  ["plus-jakarta", "'Plus Jakarta Sans', 'DM Sans', sans-serif"],
+  ["space-grotesk", "'Space Grotesk', 'DM Sans', sans-serif"],
+  ["fraunces", "'Fraunces', Georgia, serif"],
+  ["jetbrains-mono", "'JetBrains Mono', 'Space Mono', monospace"],
+  ["system-sans", "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif"],
+  ["serif", "Georgia, 'Times New Roman', serif"],
+  ["system-mono", "ui-monospace, Menlo, Consolas, monospace"],
+]);
+const THEME_ID_OK = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const THEME_HEX = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i;
+// Type check first, never coerce (a non-string gives ""). Emits the canonical
+// form, not the input bytes.
+function themeHex(v) {
+  if (typeof v !== "string") return "";
+  const m = THEME_HEX.exec(v.trim());
+  if (!m) return "";
+  const h = m[1].toLowerCase();
+  return "#" + (h.length === 3 ? h[0] + h[0] + h[1] + h[1] + h[2] + h[2] : h);
+}
+// One sanitizer for deck.theme and slide.theme, on every door (import, storage
+// reload, slide edits through sanitizeSlide). Builds a new object from the
+// allowlists above (own keys only); an invalid value is dropped, not kept.
+// Gives null when nothing usable is left.
+function sanitizeTheme(raw) {
+  if (!isPlainDeckObject(raw)) return null;
+  const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  const out = {};
+  if (own(raw, "id") && typeof raw.id === "string" && THEME_ID_OK.test(raw.id)) out.id = raw.id;
+  if (own(raw, "tokens") && isPlainDeckObject(raw.tokens)) {
+    const t = {};
+    for (const k of THEME_TOKEN_KEYS) if (own(raw.tokens, k)) { const c = themeHex(raw.tokens[k]); if (c) t[k] = c; }
+    if (Object.keys(t).length) out.tokens = t;
+  }
+  if (own(raw, "fonts") && isPlainDeckObject(raw.fonts)) {
+    const f = {};
+    for (const k of THEME_FONT_ROLES) if (own(raw.fonts, k) && typeof raw.fonts[k] === "string" && THEME_FONT_STACKS.has(raw.fonts[k])) f[k] = raw.fonts[k];
+    if (Object.keys(f).length) out.fonts = f;
+  }
+  return out.tokens || out.fonts ? out : null;
+}
+// Storage-reload backstop (same rule as resanitizeLoadedSession): only touch
+// the key when the stored deck carries one.
+function resanitizeLoadedTheme(data) {
+  if (data && typeof data === "object" && "theme" in data) data.theme = sanitizeTheme(data.theme);
+  return data;
+}
+
 // ━━━ Deck-ingress key allowlists ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // SECURITY (deck ingress): sanitizeSlide/sanitizeBlock used to start from a
 // wholesale copy of the caller's object, so ANY key an untrusted deck (file,
@@ -1856,7 +1923,7 @@ const SAFE_SLIDE_KEYS = new Set([
   // legacy top-level content fields (pre-block decks; still sanitized above)
   "title", "subtitle", "quote", "author", "bullets",
   // theme / background
-  "bg", "bgGradient", "bgImage", "color", "mutedColor", "accent",
+  "bg", "bgGradient", "bgImage", "color", "mutedColor", "accent", "theme",
   // layout & spacing
   "align", "verticalAlign", "padding", "gap",
   "splitGap", "contentFlex", "imageFlex", "imageCols",
@@ -2285,6 +2352,9 @@ function sanitizeSlide(slide) {
   // Any other shape is deleted, never coerced: it gates a presentation mode, so
   // a truthy string/number from a deck must not switch it on.
   if ("story" in clean) { if (clean.story === true) clean.story = true; else delete clean.story; }
+  // `theme` (per-slide theme override): the shared theme sanitizer; nothing
+  // usable left -> the key is deleted.
+  if ("theme" in clean) { const th = sanitizeTheme(clean.theme); if (th) clean.theme = th; else delete clean.theme; }
   // NOTE: wrap the sanitizeBlock calls — a bare `.map(sanitizeBlock)` would pass
   // the array INDEX into the recursion-depth parameter.
   if (Array.isArray(clean.blocks)) clean.blocks = clean.blocks.slice(0, 30).map((b) => sanitizeBlock(b)).filter(Boolean);
@@ -2524,7 +2594,7 @@ function adoptPriorDeckIds(sanitized, raw, cur) {
 function localDeckPayload(s) {
   // `session` only when set: a deck without one writes byte-identical JSON, so the
   // no-edit guard and existing files stay unchanged.
-  return { deckTitle: s.deckTitle, lanes: s.lanes, branding: s.branding, guidelines: s.guidelines, ...(s.session ? { session: s.session } : {}) };
+  return { deckTitle: s.deckTitle, lanes: s.lanes, branding: s.branding, guidelines: s.guidelines, ...(s.session ? { session: s.session } : {}), ...(s.theme ? { theme: s.theme } : {}) };
 }
 
 function validateAndSanitizeDeck(raw, opts) {
@@ -2571,7 +2641,9 @@ function validateAndSanitizeDeck(raw, opts) {
     chatLoading: false, lastDebug: "", branding: importedBranding,
     // Key ALWAYS present (value or null): LOAD spreads the payload over state,
     // so a missing key would keep the previous deck's session.
-    session: sanitizeSession(raw.session) };
+    session: sanitizeSession(raw.session),
+    // Same rule for the deck theme (null when the deck has none or it is invalid).
+    theme: sanitizeTheme(raw.theme) };
 }
 
 // ━━━ Image Compression ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -3198,6 +3270,28 @@ const themes = {
 let T = themes.dark;
 const statusColor = (s) => ({ todo: T.textDim, done: T.green, "signed-off": T.purple }[s]);
 const FONT = { display: "'Sora', sans-serif", body: "'DM Sans', sans-serif", mono: "'Space Mono', monospace" };
+
+// Theme that one slide renders with: deck.theme, then slide.theme over it
+// (per key). Gives { tokens, fonts }: tokens holds only the set keys (canonical
+// hex, re-checked here so a value that skipped ingress cannot reach CSS); fonts
+// always holds the three roles as font-family stacks (FONT for a role that is
+// not set). Unknown font ids give the FONT default.
+// A slide that sets its own bg / bgGradient / color (a deck from before themes)
+// keeps its own palette: the deck colour tokens are not mixed into it (a deck
+// muted or line colour made for a dark bg would be unreadable on its light bg).
+// Deck fonts and the slide's own theme still apply.
+function resolveSlideTheme(deckTheme, slide) {
+  const sl = isPlainDeckObject(slide) ? slide : {};
+  const d = isPlainDeckObject(deckTheme) ? deckTheme : {}, s = isPlainDeckObject(sl.theme) ? sl.theme : {};
+  const ownPalette = !!(sl.bg || sl.bgGradient || sl.color);
+  const tokens = {}, fonts = { ...FONT };
+  for (const src of [d, s]) {
+    const tk = isPlainDeckObject(src.tokens) && !(src === d && ownPalette) ? src.tokens : {}, fo = isPlainDeckObject(src.fonts) ? src.fonts : {};
+    for (const k of THEME_TOKEN_KEYS) { const c = Object.prototype.hasOwnProperty.call(tk, k) ? themeHex(tk[k]) : ""; if (c) tokens[k] = c; }
+    for (const k of THEME_FONT_ROLES) { const id = Object.prototype.hasOwnProperty.call(fo, k) ? fo[k] : null; if (typeof id === "string" && THEME_FONT_STACKS.has(id)) fonts[k] = THEME_FONT_STACKS.get(id); }
+  }
+  return { tokens, fonts };
+}
 
 // Auto-generated module title card ("present card"). Shown as a virtual slide in
 // presentation mode and exported to PDF so the deck exports exactly as presented.
@@ -4849,6 +4943,16 @@ function LinkBadge({ fallback, style, label, gap = 4, children, ...rest }) {
     style={{ ...style, position: "absolute", ...(pos ? { top: pos.top, left: pos.left } : fallback) }}>{children}</div>;
 }
 
+// ── Deck theme ──
+// DeckThemeContext: the sanitized deck.theme (App provides state.theme).
+// SlideFontContext: the font-family stacks ({ display, body, mono }) that one
+// slide renders with — SlideContent provides resolveSlideTheme(...).fonts. The
+// default is FONT, so a block outside a slide (or a deck with no theme) looks
+// as before. Each block component below reads it into a local `FONT`, which
+// shadows the global one for slide content only; app chrome keeps FONT.
+const DeckThemeContext = React.createContext(null);
+const SlideFontContext = React.createContext(FONT);
+
 // ━━━ Per-Item Chrome — hover toolbar (🔗 link + ✕ delete) for one item of a multi-item block ━━
 // In edit mode, hovering an item shows a small cluster to attach/edit a link or delete the item.
 // Out of edit mode, a linked item becomes clickable (and feeds PDF export via data-pdf-link).
@@ -5117,6 +5221,7 @@ function ItemChrome({ editable, presenting, onDelete, link, onSetLink, children,
 
 // ━━━ Icon Row Item (per-item link + delete) ━━━━━━━━━━━━━━━━━━━━━━━━━
 function IconRowItem({ item, index, block, editable, onChange, st, SIZES, staggerIdx, presenting = false, pin }) {
+  const FONT = React.useContext(SlideFontContext); // deck theme fonts (see SlideFontContext)
   const link = item.link;
   const editMode = editable && !presenting;
   return (
@@ -5140,6 +5245,7 @@ function IconRowItem({ item, index, block, editable, onChange, st, SIZES, stagge
 
 // ━━━ Bullet Item (per-item link + delete) ━━━━━━━━━━━━━━━━━━━━━
 function BulletItem({ item, index, block, editable, onChange, st, SIZES, staggerIdx, fontScale, presenting = false, pin }) {
+  const FONT = React.useContext(SlideFontContext); // deck theme fonts (see SlideFontContext)
   const text = typeof item === "string" ? item : item.text;
   const icon = typeof item === "object" ? item.icon : null;
   const link = itemLinkOf(item);
@@ -5175,6 +5281,7 @@ function BulletItem({ item, index, block, editable, onChange, st, SIZES, stagger
 
 // ━━━ Grid Cell Block (with per-block link editing) ━━━━━━━━━━━━━━━
 function GridCellBlock({ block, staggerIdx, slideTheme, editable, onChange, slideAlign, fontScale, presenting, stretch }) {
+  const FONT = React.useContext(SlideFontContext); // deck theme fonts (see SlideFontContext)
   const [hovered, setHovered] = useState(false);
   const [editingLink, setEditingLink] = useState(false);
   const link = block.link;
@@ -5395,6 +5502,7 @@ function ZoomWrap({ children, enabled, link, fill }) {
 
 // ━━━ Code Block (sub-component for useState copy feedback) ━━━━━━━
 function CodeBlock({ block, cls, st, editable, onChange, SIZES }) {
+  const FONT = React.useContext(SlideFontContext); // deck theme fonts (see SlideFontContext)
   const [copied, setCopied] = useState(false);
   const showCopy = !!block.copy;
   const handleCopy = () => {
@@ -5416,6 +5524,7 @@ function CodeBlock({ block, cls, st, editable, onChange, SIZES }) {
 
 // ━━━ Callout Block (sub-component for useState reveal toggle) ━━━━
 function CalloutBlock({ block, cls, st, editable, onChange, SIZES }) {
+  const FONT = React.useContext(SlideFontContext); // deck theme fonts (see SlideFontContext)
   // reveal: true → starts collapsed (open=false); reveal: false/omitted → always open
   const [open, setOpen] = useState(!block.reveal);
   const isReveal = !!block.reveal;
@@ -5437,6 +5546,7 @@ function CalloutBlock({ block, cls, st, editable, onChange, SIZES }) {
 
 // ━━━ Block Renderer ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 function RenderBlock({ block: rawBlock, staggerIdx, slideTheme, editable, onChange, slideAlign, fontScale = 1, presenting = false }) {
+  const FONT = React.useContext(SlideFontContext); // deck theme fonts (see SlideFontContext)
   // Runtime guard: ensure .style is always a plain object
   const narrowW = React.useContext(SlideNarrowContext), narrow = narrowW > 0;
   const block = useMemo(() => {
@@ -6494,7 +6604,12 @@ function InlineCommentCard({ comment, itemId, slideIndex, dispatch }) {
 const NARROW_PAD_X = 22, NARROW_PAD_TOP = 30, NARROW_PAD_TOP_WIDE = 66;
 const NARROW_PHONE_MAX_W = Math.round(MOBILE_BP / 0.92);
 function SlideContent({ slide, index, total, branding, editable, onEdit, presenting, onBlockEdit, blockEditing, fontScale = 1, reviewMode, itemId, dispatch: externalDispatch, displayIndex, displayTotal, hideSlideNumber, story, storyAnimate, onStoryJump, onStoryZoomOut, presentSurface, flashBlock = -1, narrowW = 0 }) {
-  const st = { text: slide.color || T.text, muted: slide.mutedColor || T.textMuted, textDim: T.textDim, accent: slide.accent || T.accent, border: T.border, codeBg: T.codeBg };
+  // Deck theme (deck.theme, then slide.theme over it). The slide's own colour
+  // fields still win; a token only fills a field the slide does not set.
+  const deckTheme = React.useContext(DeckThemeContext);
+  const sth = useMemo(() => resolveSlideTheme(deckTheme, slide), [deckTheme, slide.theme, slide.bg, slide.bgGradient, slide.color]);
+  const tk = sth.tokens;
+  const st = { text: slide.color || tk.fg || T.text, muted: slide.mutedColor || tk.muted || T.textMuted, textDim: T.textDim, accent: slide.accent || tk.accent || T.accent, border: tk.line || T.border, codeBg: T.codeBg };
   // Hidden elements (CR: hide any element). In presentation they are removed
   // entirely — no render, no layout — so a slide can carry a title that only
   // serves the left TOC. In the editor they stay visible (dimmed) so they can be
@@ -6558,6 +6673,7 @@ function SlideContent({ slide, index, total, branding, editable, onEdit, present
   // and bgImage already are — defense-in-depth so this fetching sink can't be
   // reached even by a future sanitizer gap, not just today's scrubber. (v13.26)
   const bgStyle = {};
+  if (tk.bg) { const c = cssColor(tk.bg); if (c) bgStyle.background = c; } // theme bg; slide bg / gradient below win
   if (slide.bg) { const c = cssColor(slide.bg); if (c) bgStyle.background = c; }
   if (slide.bgImage) { bgStyle.backgroundImage = cssUrl(slide.bgImage); bgStyle.backgroundSize = "cover"; bgStyle.backgroundPosition = "center"; }
   if (slide.bgGradient) { const g = cssGradient(slide.bgGradient); if (g) bgStyle.background = g; }
@@ -7510,11 +7626,11 @@ function SlideContent({ slide, index, total, branding, editable, onEdit, present
         <div ref={innerRef} style={{ position: "relative", zIndex: 2, display: "flex", flexDirection: rowSplit ? "row" : "column", justifyContent: rowSplit ? "stretch" : fitJustify, alignItems: rowSplit ? "stretch" : (align === "center" ? "center" : "stretch"), textAlign: align, gap: rowSplit ? (slide.splitGap || 32) : (slide.gap || 12), transform: fitK < 1 ? `${fitShrink < 1 ? `translateX(${(1 - fitShrink) / 2 * fitScale * 100}%) ` : ""}scale(${fitK})` : "none", transformOrigin: "top left", width: fitK < 1 ? `${100 / fitScale}%` : "100%", height: fitK < 1 ? `${100 / fitK}%` : "100%", maxWidth: fitK < 1 ? `${100 / fitScale}%` : "100%", flex: fitK < 1 ? undefined : 1, flexShrink: fitK < 1 && (rowSplit || rowCols || narrow) ? 0 : undefined, boxSizing: "border-box", ...(storyZoomed ? { visibility: "hidden" } : {}) }}>
           <ItemHoverContext.Provider value={setItemHovered}>
             <SlideNarrowContext.Provider value={narrow ? Math.max(240, narrowW - 2 * NARROW_PAD_X) : 0}>
-              {renderBlocks()}
+              <SlideFontContext.Provider value={sth.fonts}>{renderBlocks()}</SlideFontContext.Provider>
             </SlideNarrowContext.Provider>
           </ItemHoverContext.Provider>
         </div>
-        {storyActive && story && <StoryZoomLayer key={story.key} items={storyList} story={story} animate={!!storyAnimate} onJump={onStoryJump} onZoomOut={onStoryZoomOut} hostRef={outerRef} pad={narrow ? `${narrowPadTop}px 6px 44px` : pad} narrow={narrow} accent={cssColor(slide.accent) || T.accent} />}
+        {storyActive && story && <StoryZoomLayer key={story.key} items={storyList} story={story} animate={!!storyAnimate} onJump={onStoryJump} onZoomOut={onStoryZoomOut} hostRef={outerRef} pad={narrow ? `${narrowPadTop}px 6px 44px` : pad} narrow={narrow} accent={cssColor(st.accent) || T.accent} />}
         {/* Slide-level comments (no blockIndex) — top-right */}
         {reviewMode && externalDispatch && (() => {
           const unanchored = slideComments.filter((c) => c.blockIndex == null);
@@ -7524,7 +7640,7 @@ function SlideContent({ slide, index, total, branding, editable, onEdit, present
           </div>;
         })()}
         {branding?.enabled
-          ? <BrandingOverlay branding={branding} index={index} total={total} displayIndex={displayIndex} displayTotal={displayTotal} hideSlideNumber={hideSlideNumber} slideBg={slide.bg} />
+          ? <BrandingOverlay branding={branding} index={index} total={total} displayIndex={displayIndex} displayTotal={displayTotal} hideSlideNumber={hideSlideNumber} slideBg={slide.bg || (slide.bgGradient ? undefined : tk.bg)} />
           : hideSlideNumber ? null : (() => { const di = displayIndex != null ? displayIndex : index; const dt = displayTotal != null ? displayTotal : total; return <div data-no-pdf="" style={{ position: "absolute", bottom: 16, right: 16, fontFamily: FONT.mono, fontSize: 11, fontWeight: 600, letterSpacing: "0.04em", color: "#e2e8f0", background: "rgba(0,0,0,0.4)", padding: "3px 9px", borderRadius: 20, opacity: 0.85 }}>{String(di + 1).padStart(2, "0")} / {String(dt).padStart(2, "0")}</div>; })()
         }
       </div>
@@ -7538,7 +7654,7 @@ function SlideContent({ slide, index, total, branding, editable, onEdit, present
 // ModuleList local useState (CR2) so the TOC disclosure keys and the collapsed-header
 // current-slide marker can read/act on it.
 // aiWork (CR5): ephemeral UI signal (which slide Vera is actively editing) — never persisted.
-const init = { deckTitle: "Untitled", guidelines: "", lanes: [], selectedId: null, slideIndex: 0, selectedSlideIndices: [], collapsedSections: [], fullscreen: VELA_PRESENTATION_MODE, fontScale: 1, chatOpen: false, reviewMode: false, commentsPanelOpen: false, chatMessages: [{ role: "assistant", content: "Welcome aboard Vela. Paste your agenda or tell me where we're sailing. ⛵🖖", ts: now() }], chatLoading: false, lastDebug: "", branding: { ...defaultBranding }, session: null, veraMode: "editor", teacherHistory: {}, teacherLoading: false, aiWork: null, _deckEpoch: 0 };
+const init = { deckTitle: "Untitled", guidelines: "", lanes: [], selectedId: null, slideIndex: 0, selectedSlideIndices: [], collapsedSections: [], fullscreen: VELA_PRESENTATION_MODE, fontScale: 1, chatOpen: false, reviewMode: false, commentsPanelOpen: false, chatMessages: [{ role: "assistant", content: "Welcome aboard Vela. Paste your agenda or tell me where we're sailing. ⛵🖖", ts: now() }], chatLoading: false, lastDebug: "", branding: { ...defaultBranding }, session: null, theme: null, veraMode: "editor", teacherHistory: {}, teacherLoading: false, aiWork: null, _deckEpoch: 0 };
 let _activeDeckEpoch = init._deckEpoch;
 const velaPrepareDeckReplacement = () => { _activeDeckEpoch += 1; };
 const velaSyncDeckEpoch = (epoch) => {
@@ -9533,7 +9649,10 @@ function VirtualSlide({ slide, index, total, innerRef, branding, editable, onEdi
   // Encoder-gated the same way the main SlideContent render does (part-blocks.jsx)
   // — this thumbnail/fullscreen wrapper is a separate render sink for the same
   // deck-supplied bg/bgGradient scalars. (v13.26)
-  const bg = cssColor(slide?.bg) || cssGradient(slide?.bgGradient) || T.slideBg;
+  // The deck theme bg (deck.theme / slide.theme) comes after the slide's own bg.
+  const deckTheme = React.useContext(DeckThemeContext);
+  const themeBg = resolveSlideTheme(deckTheme, slide).tokens.bg;
+  const bg = cssColor(slide?.bg) || cssGradient(slide?.bgGradient) || cssColor(themeBg) || T.slideBg;
   const isFullscreen = mode === "fit-viewport" || isFill;
   const aspectRatio = `${vw}/${vh}`;
   // The Present surface (fullscreen, not the editor's bordered viewport). It
@@ -9792,7 +9911,7 @@ const PRESENT_SEARCH_SKIP = new Set([
 // and studyNotes (not in the search scope).
 const SEARCH_SLIDE_KEYS = {
   prose: new Set(["title", "blocks", "L", "R", "notes"]),
-  skip: new Set(["layout", "subtitle", "quote", "author", "bullets", "bg", "bgGradient", "bgImage", "color", "mutedColor", "accent",
+  skip: new Set(["layout", "subtitle", "quote", "author", "bullets", "bg", "bgGradient", "bgImage", "color", "mutedColor", "accent", "theme",
     "align", "verticalAlign", "padding", "gap", "splitGap", "contentFlex", "imageFlex", "imageCols",
     "duration", "timeLock", "hidden", "reviewed", "story", "speakerNotes", "studyNotes", "comments", "image"]),
 };
@@ -33226,6 +33345,7 @@ function StandaloneHtmlModal({ state, onClose }) {
       if (save.branding) deck.branding = save.branding;
       if (save.guidelines) deck.guidelines = save.guidelines;
       if (save.session) deck.session = save.session;
+      if (save.theme) deck.theme = save.theme;
       const html = buildStandaloneHtml(jsxSource, deck, { footer, babel: window.Babel });
       const safeTitle = deckTitle.replace(/[^a-zA-Z0-9_-]/g, "-").replace(/-{2,}/g, "-").slice(0, 60) || "vela-deck";
       const blob = new Blob([html], { type: "text/html;charset=utf-8" });
@@ -36220,7 +36340,7 @@ export default function App() {
         document.documentElement.dataset.velaDemoRunning === "true") return;
     localSyncTimer.current = setTimeout(() => flushLocalStateRef.current?.(null), 600);
     return () => clearTimeout(localSyncTimer.current);
-  }, [state.lanes, state.branding, state.deckTitle, state.guidelines, state.session]);
+  }, [state.lanes, state.branding, state.deckTitle, state.guidelines, state.session, state.theme]);
 
   // Receive deck updates from local server (file → browser)
   useEffect(() => {
@@ -36252,6 +36372,7 @@ export default function App() {
           guidelines: deck.guidelines !== undefined ? sanitized.guidelines : cur.guidelines,
           // The file is authoritative: sanitized value, or null when the file has none.
           session: sanitized.session,
+          theme: sanitized.theme,
           // Reset selection when switching to a different deck so auto-select picks the first module
           ...(isDifferentDeck ? { selectedId: null, slideIndex: 0 } : {}),
         };
@@ -36543,6 +36664,7 @@ export default function App() {
           data.lanes = resanitizeLoadedLanes(data.lanes);
           if ("branding" in data) data.branding = resanitizeLoadedBranding(data.branding);
           resanitizeLoadedSession(data);
+          resanitizeLoadedTheme(data);
           dispatch({ type: "LOAD", payload: data });
           loadedDeck = data;
         } else if (data && data._version === 2) {
@@ -36573,6 +36695,7 @@ export default function App() {
           payload.lanes = resanitizeLoadedLanes(payload.lanes);
           if ("branding" in payload) payload.branding = resanitizeLoadedBranding(payload.branding);
           resanitizeLoadedSession(payload);
+          resanitizeLoadedTheme(payload);
           dispatch({ type: "LOAD", payload });
           loadedDeck = payload;
           // Clean up old distributed keys in background
@@ -36590,6 +36713,7 @@ export default function App() {
           data.lanes = resanitizeLoadedLanes(data.lanes);
           if ("branding" in data) data.branding = resanitizeLoadedBranding(data.branding);
           resanitizeLoadedSession(data);
+          resanitizeLoadedTheme(data);
           dispatch({ type: "LOAD", payload: data });
           loadedDeck = data;
         }
@@ -36714,7 +36838,7 @@ export default function App() {
         document.documentElement.dataset.velaDemoRunning === "true") return;
     saveTimer.current = setTimeout(() => flushStorageStateRef.current?.(null), 1500);
     return () => clearTimeout(saveTimer.current);
-  }, [state.lanes, state.chatMessages, state.branding, state.deckTitle, state.guidelines, state.session]);
+  }, [state.lanes, state.chatMessages, state.branding, state.deckTitle, state.guidelines, state.session, state.theme]);
 
   // Sync browser tab title with deck title
   React.useEffect(() => {
@@ -36735,6 +36859,7 @@ export default function App() {
     if (save.branding) deck.branding = save.branding;
     if (save.guidelines) deck.guidelines = save.guidelines;
     if (save.session) deck.session = save.session;
+    if (save.theme) deck.theme = save.theme;
     const blob = new Blob([JSON.stringify(deck, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a"); a.href = url;
@@ -36874,6 +36999,7 @@ export default function App() {
 
   return (
     <IconPickerContext.Provider value={openIconPicker}>
+    <DeckThemeContext.Provider value={state.theme || null}>
     <div style={{ width: "100vw", height: "100vh", display: "flex", flexDirection: "column", background: T.bg, color: T.text, fontFamily: FONT.body, overflow: "hidden", position: "relative" }}
       onDragEnter={handleGlobalDragEnter} onDragLeave={handleGlobalDragLeave} onDragOver={handleGlobalDragOver} onDrop={handleGlobalDrop}>
       <style>{getCss()}</style>
@@ -37211,6 +37337,7 @@ export default function App() {
       {devTestPanels}
       {!VELA_PRESENTATION_MODE && <VelaDemoRunner appState={state} dispatch={dispatch} requestPostDemoFlush={(request) => requestPostDemoFlushRef.current?.(request)} demoUi={{ tocCollapsed, setTocCollapsed, viewMenu, setViewMenu, exportMenu, setExportMenu, pptxExport, setPptxExport, pdfExport, setPdfExport }} />}
     </div>
+    </DeckThemeContext.Provider>
     </IconPickerContext.Provider>
   );
 }

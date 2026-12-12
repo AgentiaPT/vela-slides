@@ -194,7 +194,10 @@ function VirtualSlide({ slide, index, total, innerRef, branding, editable, onEdi
   // Encoder-gated the same way the main SlideContent render does (part-blocks.jsx)
   // — this thumbnail/fullscreen wrapper is a separate render sink for the same
   // deck-supplied bg/bgGradient scalars. (v13.26)
-  const bg = cssColor(slide?.bg) || cssGradient(slide?.bgGradient) || T.slideBg;
+  // The deck theme bg (deck.theme / slide.theme) comes after the slide's own bg.
+  const deckTheme = React.useContext(DeckThemeContext);
+  const themeBg = resolveSlideTheme(deckTheme, slide).tokens.bg;
+  const bg = cssColor(slide?.bg) || cssGradient(slide?.bgGradient) || cssColor(themeBg) || T.slideBg;
   const isFullscreen = mode === "fit-viewport" || isFill;
   const aspectRatio = `${vw}/${vh}`;
   // The Present surface (fullscreen, not the editor's bordered viewport). It
@@ -453,7 +456,7 @@ const PRESENT_SEARCH_SKIP = new Set([
 // and studyNotes (not in the search scope).
 const SEARCH_SLIDE_KEYS = {
   prose: new Set(["title", "blocks", "L", "R", "notes"]),
-  skip: new Set(["layout", "subtitle", "quote", "author", "bullets", "bg", "bgGradient", "bgImage", "color", "mutedColor", "accent",
+  skip: new Set(["layout", "subtitle", "quote", "author", "bullets", "bg", "bgGradient", "bgImage", "color", "mutedColor", "accent", "theme",
     "align", "verticalAlign", "padding", "gap", "splitGap", "contentFlex", "imageFlex", "imageCols",
     "duration", "timeLock", "hidden", "reviewed", "story", "speakerNotes", "studyNotes", "comments", "image"]),
 };

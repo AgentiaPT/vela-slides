@@ -877,6 +877,16 @@ function LinkBadge({ fallback, style, label, gap = 4, children, ...rest }) {
     style={{ ...style, position: "absolute", ...(pos ? { top: pos.top, left: pos.left } : fallback) }}>{children}</div>;
 }
 
+// ── Deck theme ──
+// DeckThemeContext: the sanitized deck.theme (App provides state.theme).
+// SlideFontContext: the font-family stacks ({ display, body, mono }) that one
+// slide renders with — SlideContent provides resolveSlideTheme(...).fonts. The
+// default is FONT, so a block outside a slide (or a deck with no theme) looks
+// as before. Each block component below reads it into a local `FONT`, which
+// shadows the global one for slide content only; app chrome keeps FONT.
+const DeckThemeContext = React.createContext(null);
+const SlideFontContext = React.createContext(FONT);
+
 // ━━━ Per-Item Chrome — hover toolbar (🔗 link + ✕ delete) for one item of a multi-item block ━━
 // In edit mode, hovering an item shows a small cluster to attach/edit a link or delete the item.
 // Out of edit mode, a linked item becomes clickable (and feeds PDF export via data-pdf-link).
@@ -1145,6 +1155,7 @@ function ItemChrome({ editable, presenting, onDelete, link, onSetLink, children,
 
 // ━━━ Icon Row Item (per-item link + delete) ━━━━━━━━━━━━━━━━━━━━━━━━━
 function IconRowItem({ item, index, block, editable, onChange, st, SIZES, staggerIdx, presenting = false, pin }) {
+  const FONT = React.useContext(SlideFontContext); // deck theme fonts (see SlideFontContext)
   const link = item.link;
   const editMode = editable && !presenting;
   return (
@@ -1168,6 +1179,7 @@ function IconRowItem({ item, index, block, editable, onChange, st, SIZES, stagge
 
 // ━━━ Bullet Item (per-item link + delete) ━━━━━━━━━━━━━━━━━━━━━
 function BulletItem({ item, index, block, editable, onChange, st, SIZES, staggerIdx, fontScale, presenting = false, pin }) {
+  const FONT = React.useContext(SlideFontContext); // deck theme fonts (see SlideFontContext)
   const text = typeof item === "string" ? item : item.text;
   const icon = typeof item === "object" ? item.icon : null;
   const link = itemLinkOf(item);
@@ -1203,6 +1215,7 @@ function BulletItem({ item, index, block, editable, onChange, st, SIZES, stagger
 
 // ━━━ Grid Cell Block (with per-block link editing) ━━━━━━━━━━━━━━━
 function GridCellBlock({ block, staggerIdx, slideTheme, editable, onChange, slideAlign, fontScale, presenting, stretch }) {
+  const FONT = React.useContext(SlideFontContext); // deck theme fonts (see SlideFontContext)
   const [hovered, setHovered] = useState(false);
   const [editingLink, setEditingLink] = useState(false);
   const link = block.link;
@@ -1423,6 +1436,7 @@ function ZoomWrap({ children, enabled, link, fill }) {
 
 // ━━━ Code Block (sub-component for useState copy feedback) ━━━━━━━
 function CodeBlock({ block, cls, st, editable, onChange, SIZES }) {
+  const FONT = React.useContext(SlideFontContext); // deck theme fonts (see SlideFontContext)
   const [copied, setCopied] = useState(false);
   const showCopy = !!block.copy;
   const handleCopy = () => {
@@ -1444,6 +1458,7 @@ function CodeBlock({ block, cls, st, editable, onChange, SIZES }) {
 
 // ━━━ Callout Block (sub-component for useState reveal toggle) ━━━━
 function CalloutBlock({ block, cls, st, editable, onChange, SIZES }) {
+  const FONT = React.useContext(SlideFontContext); // deck theme fonts (see SlideFontContext)
   // reveal: true → starts collapsed (open=false); reveal: false/omitted → always open
   const [open, setOpen] = useState(!block.reveal);
   const isReveal = !!block.reveal;
@@ -1465,6 +1480,7 @@ function CalloutBlock({ block, cls, st, editable, onChange, SIZES }) {
 
 // ━━━ Block Renderer ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 function RenderBlock({ block: rawBlock, staggerIdx, slideTheme, editable, onChange, slideAlign, fontScale = 1, presenting = false }) {
+  const FONT = React.useContext(SlideFontContext); // deck theme fonts (see SlideFontContext)
   // Runtime guard: ensure .style is always a plain object
   const narrowW = React.useContext(SlideNarrowContext), narrow = narrowW > 0;
   const block = useMemo(() => {

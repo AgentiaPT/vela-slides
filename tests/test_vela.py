@@ -100,6 +100,7 @@ NODE_LIFEBOAT_SUITES = [
     ("tests/test_block_toolbar_clip.cjs", "Block toolbar clip (CR4)"),
     ("tests/test_icon_picker_escape.cjs", "Icon picker Escape (CR5)"),
     ("tests/test_deck_key_allowlist.cjs", "Deck-ingress key allowlist (drop/survive/clamp/depth)"),
+    ("tests/test_deck_theme.cjs",         "Deck theme tokens + fonts (sanitize, doors, per-slide merge)"),
     ("tests/test_sanitizer_robustness.cjs", "Deck sanitizer robustness (total, linear time, typed)"),
     ("tests/test_search_rank.cjs",       "Search relevance (phrase, proximity, title, idf, query safety)"),
     ("tests/test_story_logic.cjs",        "Story images (state machine, drop filter, grid plans)"),
@@ -3836,6 +3837,84 @@ def test_study_notes():
         fail("sanitizeStudyNotes not wired into sanitizeSlide")
 
 
+# ━━━ Deck theme tokens + fonts (v13.102) ━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+# validate.py: a theme bg/fg satisfies the slide bg/color checks; a bad theme
+# value is a warning (exit 0), matching the app's sanitizeTheme (drop, not fail).
+def test_deck_theme_validate():
+    print("\n── Deck Theme (validate.py) ──")
+
+    def deck(theme=None, slide_extra=None, plain=True):
+        s = {"title": "S", "duration": 60, "blocks": [{"type": "heading", "text": "Hi"}]}
+        if not plain:
+            s.update({"bg": "#0f172a", "color": "#e2e8f0"})
+        s.update(slide_extra or {})
+        d = {"deckTitle": "Theme Test",
+             "lanes": [{"title": "Main", "items": [{"title": "T", "status": "done", "slides": [s]}]}]}
+        if theme is not None:
+            d["theme"] = theme
+        return d
+
+    def run_validate(d):
+        tmpdir = tempfile.mkdtemp()
+        try:
+            p = os.path.join(tmpdir, "t.vela")
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump(d, f)
+            return subprocess.run([sys.executable, os.path.join(SCRIPTS, "validate.py"), p],
+                                  capture_output=True, text=True)
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    good = {"id": "agentia", "tokens": {"bg": "#0a0f1c", "fg": "#e3e8ff", "accent": "#38f"},
+            "fonts": {"display": "plus-jakarta", "body": "dm-sans", "mono": "jetbrains-mono"}}
+    r = run_validate(deck(good))
+    if r.returncode == 0 and "theme" not in r.stdout and "Missing 'bg'" not in r.stdout:
+        ok("validate.py: deck theme bg/fg cover slides with no bg/color")
+    else:
+        fail("validate.py: deck theme bg/fg cover slides with no bg/color", r.stdout + r.stderr)
+
+    r = run_validate(deck(None, {"theme": {"tokens": {"bg": "#fff"}}}))
+    if r.returncode == 0 and "Missing 'bg'" not in r.stdout:
+        ok("validate.py: per-slide theme bg covers that slide")
+    else:
+        fail("validate.py: per-slide theme bg covers that slide", r.stdout + r.stderr)
+
+    r = run_validate(deck(None))
+    if r.returncode != 0 and "Missing 'bg'" in r.stdout:
+        ok("validate.py: no theme and no bg is still an error")
+    else:
+        fail("validate.py: no theme and no bg is still an error", r.stdout + r.stderr)
+
+    for theme, why in [
+        ("dark", "must be an object"),
+        ({"tokens": {"bg": "url(x)"}}, "must be a hex colour"),
+        ({"tokens": {"shadow": "#000"}}, "unknown token"),
+        ({"fonts": {"body": "Comic Sans"}}, "unknown font"),
+        ({"fonts": {"title": "sora"}}, "unknown role"),
+    ]:
+        r = run_validate(deck(theme, plain=False))
+        if r.returncode == 0 and why in r.stdout:
+            ok(f"validate.py warns (exit 0) on theme: {why}")
+        else:
+            fail(f"validate.py warns (exit 0) on theme: {why}", f"rc={r.returncode} " + r.stdout + r.stderr)
+
+    # One font/token list in two languages: validate.py must match the app's.
+    src = open(os.path.join(REPO_ROOT, "src", "parts", "part-imports.jsx"), encoding="utf-8").read()
+    m = re.search(r"const THEME_FONT_STACKS = new Map\(\[(.*?)\]\);", src, re.S)
+    js_fonts = set(re.findall(r'\["([a-z0-9-]+)",', m.group(1))) if m else set()
+    m2 = re.search(r"const THEME_TOKEN_KEYS = \[(.*?)\];", src)
+    js_tokens = tuple(re.findall(r'"([a-z0-9]+)"', m2.group(1))) if m2 else ()
+    sys.path.insert(0, SCRIPTS)
+    try:
+        import validate as _v
+    finally:
+        sys.path.pop(0)
+    if js_fonts and js_fonts == set(_v.THEME_FONT_IDS) and js_tokens == tuple(_v.THEME_TOKEN_KEYS):
+        ok("validate.py theme font ids and token keys match part-imports.jsx")
+    else:
+        fail("validate.py theme font ids and token keys match part-imports.jsx", f"{js_fonts} {js_tokens}")
+
+
 # ━━━ Deck-level session (v13.80) ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 # validate.py warns (exit 0) on a session the app would drop (sanitizeSession).
 def test_deck_session():
@@ -5513,6 +5592,7 @@ if __name__ == "__main__":
         test_study_notes()
         test_slide_numeric_fields()
         test_deck_session()
+        test_deck_theme_validate()
         test_story_slide_fields()
         test_bg_gradient_validation()
         test_validate_total_on_hostile_shapes()
