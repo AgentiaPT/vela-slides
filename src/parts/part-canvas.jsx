@@ -179,7 +179,7 @@ function SlideContent({ slide, index, total, branding, editable, onEdit, present
   const deckTheme = React.useContext(DeckThemeContext);
   const sth = useMemo(() => resolveSlideTheme(deckTheme, slide), [deckTheme, slide.theme, slide.bg, slide.bgGradient, slide.color]);
   const tk = sth.tokens;
-  const st = { text: slide.color || tk.fg || T.text, muted: slide.mutedColor || tk.muted || T.textMuted, textDim: T.textDim, accent: slide.accent || tk.accent || T.accent, border: tk.line || T.border, codeBg: T.codeBg };
+  const st = { text: slide.color || tk.fg || T.text, muted: slide.mutedColor || tk.muted || T.textMuted, textDim: tk.muted || T.textDim, accent: slide.accent || tk.accent || T.accent, border: tk.line || T.border, codeBg: T.codeBg };
   // Hidden elements (CR: hide any element). In presentation they are removed
   // entirely — no render, no layout — so a slide can carry a title that only
   // serves the left TOC. In the editor they stay visible (dimmed) so they can be
@@ -252,6 +252,7 @@ function SlideContent({ slide, index, total, branding, editable, onEdit, present
   const innerRef = useRef(null);
   const layoutContentKey = JSON.stringify({
     index, presenting, reviewMode, fontScale, layout, align, narrowW,
+    fonts: sth.fonts, // theme fonts change text metrics: re-measure auto-fit
     verticalAlign: slide.verticalAlign ?? null,
     padding: slide.padding ?? null,
     gap: slide.gap ?? null,

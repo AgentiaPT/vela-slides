@@ -3885,6 +3885,13 @@ def test_deck_theme_validate():
     else:
         fail("validate.py: no theme and no bg is still an error", r.stdout + r.stderr)
 
+    # Contrast check uses the effective bg (slide.theme bg token), not the default.
+    r = run_validate(deck(None, {"color": "#000000", "theme": {"tokens": {"bg": "#ffffff"}}}))
+    if r.returncode == 0 and "Auto-fixed" not in r.stdout:
+        ok("validate.py: contrast check uses the slide theme bg")
+    else:
+        fail("validate.py: contrast check uses the slide theme bg", r.stdout + r.stderr)
+
     for theme, why in [
         ("dark", "must be an object"),
         ({"tokens": {"bg": "url(x)"}}, "must be a hex colour"),

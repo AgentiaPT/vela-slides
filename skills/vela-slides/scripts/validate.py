@@ -154,11 +154,11 @@ _THEME_HEX = re.compile(r"^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 
 
 def _check_theme(theme, where, warnings):
-    """Warn on theme values the app drops. Returns the set of usable token keys."""
+    """Warn on theme values the app drops. Returns {token: hex} for usable tokens."""
     if not isinstance(theme, dict):
         warnings.append(f"{where}: theme ignored by the app: must be an object")
-        return set()
-    ok = set()
+        return {}
+    ok = {}
     tokens = theme.get("tokens", {})
     if not isinstance(tokens, dict):
         warnings.append(f"{where}: theme.tokens ignored: must be an object")
@@ -169,7 +169,7 @@ def _check_theme(theme, where, warnings):
         elif not (isinstance(v, str) and _THEME_HEX.match(v.strip())):
             warnings.append(f"{where}: theme.tokens.{k} ignored: must be a hex colour (#rgb or #rrggbb)")
         else:
-            ok.add(k)
+            ok[k] = v.strip()
     fonts = theme.get("fonts", {})
     if not isinstance(fonts, dict):
         warnings.append(f"{where}: theme.fonts ignored: must be an object")
@@ -303,7 +303,7 @@ def _validate(path, errors, warnings, stats):
     if not deck.get("deckTitle"):
         errors.append("Missing 'deckTitle' — every deck needs a title")
     _check_session(deck, warnings)
-    deck_tokens = _check_theme(deck["theme"], "deck", warnings) if "theme" in deck else set()
+    deck_tokens = _check_theme(deck["theme"], "deck", warnings) if "theme" in deck else {}
 
     lanes = deck.get("lanes", [])
     if not isinstance(lanes, list):
@@ -356,9 +356,9 @@ def _validate(path, errors, warnings, stats):
                 # A slide with its own bg / bgGradient / color keeps its own
                 # palette: the app does not mix the deck colour tokens into it.
                 own_palette = bool(slide.get("bg") or slide.get("bgGradient") or slide.get("color"))
-                tokens = set() if own_palette else set(deck_tokens)
+                tokens = {} if own_palette else dict(deck_tokens)
                 if "theme" in slide:
-                    tokens |= _check_theme(slide["theme"], loc, warnings)
+                    tokens.update(_check_theme(slide["theme"], loc, warnings))
 
                 # Background check (a theme bg token is a background too)
                 if not slide.get("bg") and not slide.get("bgGradient") and "bg" not in tokens:
@@ -375,7 +375,8 @@ def _validate(path, errors, warnings, stats):
                         warnings.append(f"{loc}: No 'color' set — will use default")
                 else:
                     # Auto-fix low contrast: light text on light bg or dark text on dark bg
-                    bg_hex = slide.get("bg", "#0A0F1C")
+                    # Effective bg: the slide's own, else its theme bg token.
+                    bg_hex = slide.get("bg") or tokens.get("bg", "#0A0F1C")
                     color_hex = slide.get("color", "#E6F1FF")
                     if isinstance(bg_hex, str) and isinstance(color_hex, str) and bg_hex.startswith("#") and color_hex.startswith("#"):
                         try:
