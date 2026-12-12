@@ -418,7 +418,8 @@ The schema in §3. All keys optional; the canvas's six annotations map to
   **Keep as they are** (default, focused) or **Move to theme**. Move removes
   `bg`, `bgGradient`, `color`, `mutedColor` and `accent` from those slides in
   one undo step; a slide with `bgImage` is listed but kept (a picture is
-  content, not a colour). The dialog does not come back for that deck; the
+  content, not a colour). It needs no stored flag: it fires only on the
+  no-theme → theme change, which happens again only if the theme is removed. The
   banner keeps a "Move M slides to theme" link for later. Vera never moves
   them without this dialog or an explicit user ask.
 
