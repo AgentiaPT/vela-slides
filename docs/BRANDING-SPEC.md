@@ -412,6 +412,15 @@ The schema in §3. All keys optional; the canvas's six annotations map to
 - Token rows: colour picker (hex), value, contrast chip (§4.4).
 - Font dropdowns list only ids from `THEME_FONTS` valid for that slot.
 - Banner: "Theme applies to all N slides. M slides keep their own background."
+- **Migration dialog (asked once).** When a deck goes from no `theme` to a
+  theme (Theme tab, or a Vera `set_theme`) and M > 0 slides have their own
+  fill, one dialog lists them with thumbnails and offers:
+  **Keep as they are** (default, focused) or **Move to theme**. Move removes
+  `bg`, `bgGradient`, `color`, `mutedColor` and `accent` from those slides in
+  one undo step; a slide with `bgImage` is listed but kept (a picture is
+  content, not a colour). The dialog does not come back for that deck; the
+  banner keeps a "Move M slides to theme" link for later. Vera never moves
+  them without this dialog or an explicit user ask.
 
 ### 6.3 Brand pane › Background
 
@@ -594,6 +603,9 @@ phase:
 - **Per-slide theme:** a slide may carry a partial `slide.theme` (tokens and
   fonts, any subset), merged per key over the deck theme (§3.4). Decided by
   the product owner, 2026-12-12.
+- **Old slides with their own fill:** keep their look, no motif, and the
+  user is asked once when a theme is first applied (§6.2 migration dialog).
+  Decided by the product owner, 2026-12-12.
 - **Block colours and themes:** blocks follow theme changes through token
   links, shipped after v1 (phase 7). v1 blocks keep hex. Decided by the
   product owner, 2026-12-12.
@@ -606,10 +618,8 @@ phase:
 
 ## 13. Open questions
 
-- **Q4 — Legacy fill + motif.** §3.8 turns the motif off on slides with a
-  legacy fill. Alternative: draw it with that slide's text colour. Current
-  choice keeps old slides exactly as they were.
 - **Q5 — `presentOnly: false`.** Is ambient motion in the editor ever wanted?
   v1 forces `true`.
-- **Q6 — Compact / Turbo.** Should `theme` join these formats, or stay
-  Full-only like `branding`?
+- **Q6 — Compact / Turbo.** Resolved as a tech choice: `theme` stays
+  Full-only like `branding` (§1). `slide.role`, `slide.background` and
+  `slide.theme` travel in all three formats.
