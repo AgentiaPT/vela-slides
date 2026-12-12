@@ -361,12 +361,15 @@ Guards, so the text region can never collapse:
 - **Block exclusion (every canvas, every placement).** Whatever the role,
   `safeX` or fallback, `MotifLayer` receives the laid-out block boxes (the
   same measurement fit/shrink already takes) and clips the whole motif out
-  of each box plus a 16 px margin (one `clipPath`: slide rect minus the
-  block rects, even-odd). A corner motif behind a full-width or right-column
+  of each box plus a 16 px margin. It subtracts the **union** of the
+  expanded boxes: an SVG `<mask>` with a white slide rect and each expanded
+  box painted black on top (painting unions overlaps; an even-odd path would
+  re-include them). A corner motif behind a full-width or right-column
   block is therefore cut, not drawn under text. If less than 10% of the
   motif area stays visible, it is hidden. The still frame in exports uses
   the same boxes. Tests: a full-width block and a right-column block over
-  the `content` corner placement, wide and narrow. `content` slides default to
+  the `content` corner placement, wide and narrow, and two blocks whose
+  16 px margins overlap. `content` slides default to
 a small, low-opacity motif in a corner instead of a safe line. The Background
 screen draws the line dashed while the tab is open.
 
@@ -558,8 +561,12 @@ phase:
   included). The fallback when no `theme` is set stays the stack each block uses
   today (Inter for funnel and cycle, §12). A lint check lists `font-family` / `fontFamily` literals in the
   block renderers and fails on a new one outside `THEME_FONTS` and `FONT`.
-- **Secondary text follows `muted`.** The renderer's dim text colour
-  (`textDim`) uses `slide.mutedColor`, else `tokens.muted`, else `T.textDim`.
+- **Secondary text follows `muted`, only where the theme applies.** The
+  renderer's dim text colour (`textDim`) is `tokens.muted` when a `theme` is
+  present **and** the slide has no legacy fill (§3.8). In every other case it
+  stays `T.textDim`, as today; `slide.mutedColor` does not feed `textDim`
+  (it never did). This keeps old decks pixel-identical and old-fill slides
+  at their old contrast.
 - **Auto-fit re-measures on font change.** The layout key that triggers
   fit/shrink includes the resolved fonts, so a font-only change re-fits.
 - **Contrast checks use resolved values.** Any contrast warning or auto-fix
