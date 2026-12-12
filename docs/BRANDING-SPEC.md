@@ -118,7 +118,7 @@ the previous layer, never to an empty string.
 | `roles.<role>.anchor` | `[x, y]` | numbers, `x` clamp `[0, 960]`, `y` clamp `[0, 540]` | per-motif |
 | `roles.<role>.scale` | number | clamp `[0.25, 2]` | `1` |
 | `roles.<role>.opacity` | number | clamp `[0, 1]` | `1` (`content`: `0.6`) |
-| `roles.<role>.safeX` | number | clamp `[0, 960]`; boundary between text (left) and dense motif (right), §5.2 | none |
+| `roles.<role>.safeX` | number | clamp `[480, 960]`; boundary between text (left) and dense motif (right), §5.2 | none |
 
 `background` sits inside `branding` because it is chrome drawn behind the
 slide, like the accent bar and footer, and it is stored, reloaded and exported
@@ -168,21 +168,36 @@ Other motif = `background.motif: "<id>"`; No motif = `background.motif: "none"`.
 When `slide.role` is absent:
 
 1. the first visible slide of the deck → `title`;
-2. a section title card (`item.presentCard`) → `section`;
+2. a generated section title card (`buildTitleCardSlide`, from
+   `item.presentCard`) → `section` (see §3.7);
 3. the last visible slide of the deck → `closing`;
 4. any other slide → `content`.
 
 Inference runs at render time only; it is never written back to the deck.
 The slide list shows the resolved role as a chip (Toc component on the canvas).
 
-### 3.6 Precedence on one slide
+### 3.7 Generated section cards
+
+Present and the PDF export insert section title cards built by
+`buildTitleCardSlide`, with fixed light colours and `branding: null`. Rule:
+
+- **No `theme` and no `branding.background`:** unchanged, same colours and
+  look as today.
+- **Otherwise:** the builder leaves out its fixed fill and text colours, so
+  the card resolves them from the tokens (§3.8 row 2/3); it is not a
+  "legacy fill" slide. It gets role `section`, the section motif and
+  placement. The caller passes the resolved theme and
+  `branding.background`, but still no footer or logo overlay (today's
+  `branding: null` keeps that meaning for the overlay only).
+
+### 3.8 Precedence on one slide
 
 From strongest to weakest:
 
 | Concern | 1 (wins) | 2 | 3 | 4 |
 |---|---|---|---|---|
 | Slide background fill | `slide.bgImage` / `bgGradient` / `bg` (legacy) | `tokens.bg` | app default `T.*` | — |
-| Text colours | `slide.color` / `mutedColor` / `accent` | `T.*`, if the slide has a legacy fill (row 1) | `tokens.fg` / `muted` / `accent` | `T.*` |
+| Text colours | `slide.color` / `mutedColor` / `accent` | `T.*`, if the slide has a legacy fill (row 1; generated cards excepted, §3.7) | `tokens.fg` / `muted` / `accent` | `T.*` |
 | Block colours | block's own colour fields | slide colours (row above) | — | — |
 | Motif | `slide.background.motif` | none, if the slide has a legacy fill (row 1) | `branding.background.motif` | `none` |
 | Motif placement | `slide.background` placement keys | `background.roles[role]` | per-motif default for that role | — |
@@ -227,6 +242,11 @@ Field rules:
 
 - `validateAndSanitizeDeck` returns an explicit object, so `theme` must be
   added there (and to `LOAD`). Without that line the key is silently lost.
+- Every save and export path carries `theme`, each with a round-trip test
+  (save → reload, download → re-import): the artifact autosave effect in
+  `part-app.jsx` adds `state.theme` to its dependency list (else a theme-only
+  edit never schedules a save), and the `.vela` download (`exportDeck` in
+  `part-app.jsx`) writes `theme` like it writes `branding`.
 - `localDeckPayload` writes `theme` only when set, so decks without it stay
   byte-identical (same rule as `session`).
 - `SAFE_SLIDE_KEYS` gains `role` and `background`; the `lint.py` key-drift
@@ -304,7 +324,21 @@ the dense motif at `x ≥ safeX`. Both sides are enforced:
   `960 − safeX` to the slide's right padding on that role, so blocks lay out
   to the left of the line. The existing fit/shrink logic handles overflow.
 
-A role without `safeX` reserves nothing. `content` slides default to
+A role without `safeX` reserves nothing.
+
+Guards, so the text region can never collapse:
+
+- `safeX` is clamped to `[480, 960]`, so at least half the canvas stays for
+  text.
+- At render time the reserve is applied only when the content box left of
+  the line is still at least 320 px wide after the slide's own padding;
+  otherwise no reserve is added and the dense motif is drawn in its
+  `content`-role corner placement instead.
+- **Narrow canvas** (portrait / phone, `narrow: true`, 400–620 px wide): no
+  side reserve at all. Every role uses its `content` placement (corner,
+  reduced scale and opacity), and the motif is clipped below the last
+  block when that leaves room, else hidden. Tests cover `safeX` 480, 960,
+  the 320 px threshold and a 400 px narrow canvas. `content` slides default to
 a small, low-opacity motif in a corner instead of a safe line. The Background
 screen draws the line dashed while the tab is open.
 
@@ -455,7 +489,7 @@ follow the security-fix disclosure rules in `CLAUDE.md`.
 - `tests/test_vela.py`: `validate.py` accepts the canvas example and rejects
   each malformed field (wrong type, out-of-range number, unknown enum, colour
   with function syntax, extra key, `_` key, array where an object is due).
-- UI-test suites (`part-uitest2.jsx`): `theme-tokens` (precedence table §3.6),
+- UI-test suites (`part-uitest2.jsx`): `theme-tokens` (precedence table §3.8),
   `motif-roles` (inference §3.5, safe zone), `motif-motion` (reduced motion
   stops it; never moves outside Present), `theme-doors` (the same malformed
   input through import, reload, `SET_THEME` / `SET_BRANDING` and a Vera tool
@@ -467,7 +501,10 @@ follow the security-fix disclosure rules in `CLAUDE.md`.
   deck carries hostile values in every new field.
 - Export checks: one motif deck through PDF vector, PDF image, PPTX and HTML;
   PPTX opens and shapes carry the token colours.
-- Back-compat: demo deck screenshot unchanged; save round-trip byte-identical.
+- Back-compat: demo deck screenshot unchanged (section cards included); save
+  round-trip byte-identical.
+- Persistence: theme-only edit → autosave fires → reload keeps it; `.vela`
+  download → re-import keeps `theme` and `branding.background`.
 
 ## 10. Delivery phases
 
@@ -476,7 +513,7 @@ bullets.
 
 1. **Schema + sanitizers**: `sanitizeTheme`, `sanitizeBackground`, deck
    plumbing (§4.2), `validate.py`, docs. No rendering change.
-2. **Tokens + fonts render**: precedence §3.6, Theme tab, accent-bar coupling.
+2. **Tokens + fonts render**: precedence §3.8, Theme tab, accent-bar coupling.
 3. **Motif engine**: `MotifLayer`, roles, safe zone, Background tab,
    per-slide override, slide-list chips.
 4. **Present + motion**: ambient motion, reduced-motion stop, progress.
@@ -497,7 +534,7 @@ bullets.
 - **Q3 — Token references in blocks.** Allow `"$accent"`-style values in block
   colour fields so a theme change also restyles blocks that set colours? Out
   of v1; needs its own resolver at every colour sink.
-- **Q4 — Legacy fill + motif.** §3.6 turns the motif off on slides with a
+- **Q4 — Legacy fill + motif.** §3.8 turns the motif off on slides with a
   legacy fill. Alternative: draw it with that slide's text colour. Current
   choice keeps old slides exactly as they were.
 - **Q5 — `presentOnly: false`.** Is ambient motion in the editor ever wanted?
