@@ -157,6 +157,13 @@ the difference through import, save and reload:
 | `slide.role` | enum | `title` `section` `content` `closing` | inferred (§3.5) |
 | `slide.background.motif` | enum | same enum as §3.2 | inherits deck motif |
 | `slide.background.anchor` / `scale` / `opacity` / `safeX` | as §3.2 | same clamps | inherits the role's placement |
+| `slide.theme` | object | same shape and rules as §3.1 `theme`, **any subset**; no `id` (a slide cannot switch preset, only override keys) | none |
+
+`slide.theme` is a partial override: each token or font it sets replaces the
+deck value for that slide only, per key (`{ "tokens": { "bg": "#0a0f1c",
+"fg": "#e3e8ff" } }` makes one dark slide in a light deck). Motif colour slots
+on that slide resolve against the merged tokens. A slide with `slide.theme`
+gets the `custom` chip, and contrast is checked on the merged tokens.
 
 A slide `background` with no keys is the same as no `background` ("Follow
 theme"). The Per-slide screen's three options map to: Follow theme = no key;
@@ -196,8 +203,8 @@ From strongest to weakest:
 
 | Concern | 1 (wins) | 2 | 3 | 4 |
 |---|---|---|---|---|
-| Slide background fill | `slide.bgImage` / `bgGradient` / `bg` (legacy) | `tokens.bg` | app default `T.*` | — |
-| Text colours | `slide.color` / `mutedColor` / `accent` | `T.*`, if the slide has a legacy fill (row 1; generated cards excepted, §3.7) | `tokens.fg` / `muted` / `accent` | `T.*` |
+| Slide background fill | `slide.bgImage` / `bgGradient` / `bg` (legacy) | `slide.theme.tokens.bg` | deck `tokens.bg` | app default `T.*` |
+| Text colours | `slide.color` / `mutedColor` / `accent` | `T.*`, if the slide has a legacy fill (row 1; generated cards excepted, §3.7) | `slide.theme` tokens, then deck tokens (per key) | `T.*` |
 | Block colours | block's own colour fields | slide colours (row above) | — | — |
 | Motif | `slide.background.motif` | none, if the slide has a legacy fill (row 1) | `branding.background.motif` | `none` |
 | Motif placement | `slide.background` placement keys | `background.roles[role]` | per-motif default for that role | — |
@@ -218,7 +225,7 @@ the same field rules on each door.
 
 | Function (new) | Guards | Doors |
 |---|---|---|
-| `sanitizeTheme(raw, fill)` | `theme` | `validateAndSanitizeDeck` (fill), storage reload (`resanitizeLoadedTheme`), new `SET_THEME` reducer action |
+| `sanitizeTheme(raw, fill)` | `theme` and `slide.theme` (slide form: no `id`, never filled) | deck: `validateAndSanitizeDeck` (fill), storage reload (`resanitizeLoadedTheme`), new `SET_THEME` reducer action; slide: called by `sanitizeSlide`, so every slide door and every Vera slide edit |
 | `sanitizeBackground(raw, fill)` | `branding.background` and `slide.background` (slide form: no `colors` / `progress` / `motion` / `roles`) | called by `sanitizeBranding` and `sanitizeSlide`, so it inherits all their doors, including `SET_BRANDING` and every Vera slide edit |
 
 Field rules:
@@ -249,7 +256,7 @@ Field rules:
   `part-app.jsx`) writes `theme` like it writes `branding`.
 - `localDeckPayload` writes `theme` only when set, so decks without it stay
   byte-identical (same rule as `session`).
-- `SAFE_SLIDE_KEYS` gains `role` and `background`; the `lint.py` key-drift
+- `SAFE_SLIDE_KEYS` gains `role`, `background` and `theme`; the `lint.py` key-drift
   check then covers every renderer read.
 - `skills/vela-slides/scripts/validate.py`: same enums, clamps and hex grammar,
   plus warnings for low contrast (§4.4). Exit code 4 for a hard error only.
@@ -577,6 +584,9 @@ phase:
 
 - **Presets (v1):** `agentia`, `editorial`, `health`, `pop`, `light`, `dark`.
   Decided by the product owner, 2026-12-12.
+- **Per-slide theme:** a slide may carry a partial `slide.theme` (tokens and
+  fonts, any subset), merged per key over the deck theme (§3.4). Decided by
+  the product owner, 2026-12-12.
 - **Font delivery:** web fonts in the Claude.ai artifact; bundled files in the
   desktop app and the standalone HTML export (§4.3). Decided by the product
   owner, 2026-12-12.
