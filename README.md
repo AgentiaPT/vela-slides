@@ -156,7 +156,7 @@ Fullscreen presentation with arrow keys (Up/Down/Left/Right), Space, and Escape 
 Set a session end time (a clock button before **Present**, or the Presenter View panel) and Present shows the current time, the time left, and whether you are ahead of or behind your slides — with a thin pace bar on the slide's bottom edge (`T` hides it) and an optional clock chip (`C`). The times are saved in the deck as an optional `session` field.
 
 ### Slide Search
-Search slide titles and content from the editor's slide list or in Present (`Ctrl+E` or `/`, then ↑ ↓ Enter). Opening a result outlines the matched block on the slide.
+Search slide titles and content from the editor's slide list or in Present (`Ctrl+E` or `/`, then ↑ ↓ Enter). On desktop, matched slides show as a preview grid in place of the canvas; Enter or a click opens a slide, and the Grid / Canvas button switches views. Opening a result outlines the matched block on the slide.
 
 ### Vector PDF Export
 Canvas-rendered PDF output with clickable links, branding overlays, and watermarks. Every slide exports as a crisp vector page.
