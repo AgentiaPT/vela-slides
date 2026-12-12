@@ -413,6 +413,12 @@ renders("render <bullets> in presenting mode", BASE_BLOCKS.bullets, { presenting
   if (!/Fraunces/.test(h) || /Sora/.test(h)) bad("heading uses the theme display font", h.slice(0, 200)); else ok();
   const c = inCtx({ type: "code", text: "x = 1" });
   if (!/ui-monospace/.test(c) || /Space Mono/.test(c)) bad("code block uses the theme mono font", c.slice(0, 300)); else ok();
+  const fun = { type: "funnel", items: [{ label: "Lead", value: "100" }, { label: "Win", value: "10" }] };
+  const funPlain = render(fun);
+  if (!/Inter, sans-serif/.test(funPlain)) bad("funnel without theme keeps Inter", funPlain.slice(0, 300)); else ok();
+  const funThemed = renderToStaticMarkup(React.createElement(SlideFontContext.Provider, { value: Object.assign({}, themed, { svg: themed.body }) },
+    React.createElement(RenderBlock, { block: fun, staggerIdx: 0, slideTheme: ST, editable: false, slideAlign: "left", fontScale: 1, presenting: false })));
+  if (!/Times New Roman/.test(funThemed) || /Inter, sans-serif/.test(funThemed)) bad("funnel uses the theme body font", funThemed.slice(0, 300)); else ok();
   const b = inCtx({ type: "bullets", items: ["a", "b"] });
   if (!/Times New Roman/.test(b)) bad("bullets use the theme body font", b.slice(0, 300)); else ok();
 }

@@ -46,7 +46,8 @@ Complete reference for all Vela v12 slide block types (27 total).
 - **Fonts:** one id per role, from: `sora`, `dm-sans`, `space-mono`, `inter`,
   `plus-jakarta`, `space-grotesk`, `fraunces`, `jetbrains-mono`, `system-sans`,
   `serif`, `system-mono`. The app loads Sora, DM Sans and Space Mono; the
-  other fonts show when they are installed, else a similar fallback.
+  other fonts show when they are installed, else a similar fallback. Funnel
+  and cycle labels use the theme `body` font when one is set, else Inter.
 - **Order:** a slide's own `bg` / `bgGradient` / `color` / `mutedColor` /
   `accent` win, then the slide's `theme`, then the deck's `theme`, then the
   app default. So a slide with no colour fields follows the deck theme.

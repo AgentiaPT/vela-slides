@@ -3288,8 +3288,10 @@ function resolveSlideTheme(deckTheme, slide) {
   for (const src of [d, s]) {
     const tk = isPlainDeckObject(src.tokens) && !(src === d && ownPalette) ? src.tokens : {}, fo = isPlainDeckObject(src.fonts) ? src.fonts : {};
     for (const k of THEME_TOKEN_KEYS) { const c = Object.prototype.hasOwnProperty.call(tk, k) ? themeHex(tk[k]) : ""; if (c) tokens[k] = c; }
-    for (const k of THEME_FONT_ROLES) { const id = Object.prototype.hasOwnProperty.call(fo, k) ? fo[k] : null; if (typeof id === "string" && THEME_FONT_STACKS.has(id)) fonts[k] = THEME_FONT_STACKS.get(id); }
+    for (const k of THEME_FONT_ROLES) { const id = Object.prototype.hasOwnProperty.call(fo, k) ? fo[k] : null; if (typeof id === "string" && THEME_FONT_STACKS.has(id)) { fonts[k] = THEME_FONT_STACKS.get(id); if (k === "body") fonts.svg = fonts.body; } }
   }
+  // `svg` (set above): the SVG diagram labels (funnel, cycle) keep Inter unless
+  // a theme sets a body font; then they use it.
   return { tokens, fonts };
 }
 

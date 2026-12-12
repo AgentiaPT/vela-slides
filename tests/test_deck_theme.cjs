@@ -136,6 +136,8 @@ const GOOD = {
   assert("bgGradient alone also keeps the slide palette", J(gradOnly.tokens) === "{}");
   const accentOnly = resolveSlideTheme(deckT, { accent: "#ff0000" });
   assert("accent alone does not opt out of the deck palette", accentOnly.tokens.bg === "#0a0f1c");
+  assert("svg labels: no key without a theme body font", !own(r0.fonts, "svg") && !own(resolveSlideTheme({ fonts: { display: "serif" } }, {}).fonts, "svg"));
+  assert("svg labels: theme body font sets svg", r1.fonts.svg === THEME_FONT_STACKS.get("dm-sans") && resolveSlideTheme(null, { theme: { fonts: { body: "serif" } } }).fonts.svg === THEME_FONT_STACKS.get("serif"));
   const allStacks = new Set([...THEME_FONT_STACKS.values(), ...Object.values(FONT)]);
   assert("every font output is a code-authored stack", Object.values(r2.fonts).every((f) => allStacks.has(f)));
 }
