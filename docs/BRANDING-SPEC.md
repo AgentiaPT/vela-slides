@@ -222,13 +222,16 @@ keeps its own background") and the slide list marks them with a `custom` chip.
 
 ### 4.1 One sanitizer per object, every door
 
-Follow the `sanitizeBranding(raw, fill)` pattern: one function, a `fill` flag,
-the same field rules on each door.
+Follow the `sanitizeBranding(raw, fill)` pattern, with two independent
+options: `scope` (`"deck"` or `"slide"`) picks the allowlist, a frozen
+per-scope key set; `fill` picks the fallback (import fills defaults). The
+caller always passes `scope` explicitly; a missing or unknown scope is the
+stricter `"slide"` allowlist.
 
 | Function (new) | Guards | Doors |
 |---|---|---|
-| `sanitizeTheme(raw, fill)` | `theme` and `slide.theme` (slide form: no `id`, never filled) | deck: `validateAndSanitizeDeck` (fill), storage reload (`resanitizeLoadedTheme`), new `SET_THEME` reducer action; slide: called by `sanitizeSlide`, so every slide door and every Vera slide edit |
-| `sanitizeBackground(raw, fill)` | `branding.background` and `slide.background` (slide form: no `colors` / `progress` / `motion` / `roles`) | called by `sanitizeBranding` and `sanitizeSlide`, so it inherits all their doors, including `SET_BRANDING` and every Vera slide edit |
+| `sanitizeTheme(raw, { scope, fill })` | `theme` (`scope: "deck"`) and `slide.theme` (`scope: "slide"`: no `id`, `fill` always false) | deck: `validateAndSanitizeDeck` (fill), storage reload (`resanitizeLoadedTheme`), new `SET_THEME` reducer action; slide: called by `sanitizeSlide`, so every slide door and every Vera slide edit |
+| `sanitizeBackground(raw, { scope, fill })` | `branding.background` (`scope: "deck"`) and `slide.background` (`scope: "slide"`: no `colors` / `progress` / `motion` / `roles`) | called by `sanitizeBranding` and `sanitizeSlide`, so it inherits all their doors, including `SET_BRANDING` and every Vera slide edit |
 
 Field rules:
 
@@ -640,8 +643,11 @@ follow the security-fix disclosure rules in `CLAUDE.md`.
   each malformed field (wrong type, out-of-range number, unknown enum, colour
   with function syntax, extra key, `_` key, array where an object is due).
 - UI-test suites (`part-uitest2.jsx`): `theme-tokens` (precedence table §3.8),
-  `motif-roles` (inference §3.5, safe zone), `motif-motion` (reduced motion
-  stops it; never moves outside Present), `theme-doors` (the same malformed
+  `motif-roles` (inference §3.5, safe zone), `motif-motion` (moves on the Present
+  and presenter main stage; in the editor only with the per-user toggle on,
+  paused while a block is edited or dragged; stops for reduced motion and a
+  hidden tab; thumbnails, gallery, presenter previews and every export always
+  still), `theme-doors` (the same malformed
   input through import, reload, `SET_THEME` / `SET_BRANDING` and a Vera tool
   result: every door rejects the same fields and applies the same clamps;
   then each door's own fallback from §4.1 is asserted separately: import
