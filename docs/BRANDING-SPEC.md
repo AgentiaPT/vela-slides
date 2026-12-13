@@ -352,6 +352,12 @@ Rules for the bundled files:
   family has it). Budget: at most 4 font files and 400 KB of font data per
   export; over budget, the export uses the system fallback for the rest and
   says so in the dialog.
+- **Bundled faces use theme-only aliases.** Each bundled `@font-face`
+  registers a private family name (`"VelaTheme Sora"`, `"VelaTheme DM Sans"`,
+  …), and only `THEME_FONTS` stacks name it. `FONT` (app chrome) and the
+  stacks of unthemed decks keep their current family names, so the desktop
+  app chrome and unthemed decks keep today's system fallback (§8). A test
+  checks that no `FONT` stack resolves to a bundled face.
 - **Where the HTML-export bytes come from.** The woff2 files are part of the
   build (the desktop bundle and the shipped monolith's font table). They are
   never fetched at export time. If a runtime does not carry them (decided per
