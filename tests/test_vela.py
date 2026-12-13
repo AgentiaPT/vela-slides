@@ -3917,6 +3917,8 @@ def test_deck_theme_validate():
         ({"tokens": {"shadow": "#000"}}, "unknown token"),
         ({"fonts": {"body": "Comic Sans"}}, "unknown font"),
         ({"fonts": {"title": "sora"}}, "unknown role"),
+        ({"id": ["pop"], "tokens": {"bg": "#000"}}, "theme.id ignored"),
+        ({"id": {"x": 1}, "tokens": {"bg": "#000"}}, "theme.id ignored"),
     ]:
         r = run_validate(deck(theme, plain=False))
         if r.returncode == 0 and why in r.stdout:

@@ -160,7 +160,7 @@ def _check_theme(theme, where, warnings):
         warnings.append(f"{where}: theme ignored by the app: must be an object")
         return {}
     ok = {}
-    if "id" in theme and theme["id"] not in THEME_PRESET_IDS:
+    if "id" in theme and not (isinstance(theme["id"], str) and theme["id"] in THEME_PRESET_IDS):
         warnings.append(f"{where}: theme.id ignored: use a preset ({', '.join(sorted(THEME_PRESET_IDS))})")
     tokens = theme.get("tokens", {})
     if not isinstance(tokens, dict):
