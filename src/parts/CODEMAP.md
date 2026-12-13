@@ -15,6 +15,7 @@ that symbol in the named part for the line. No line numbers here — they rot.
 - Distributed Storage: dirty tracking: _dirtyMods _deletedMods _loadedMods _autoEditItemId _fullRewrite now
 - Validation Constants: MAX_IMPORT_SIZE VALID_STATUSES VALID_IMPORTANCES SAFE_BLOCK_TYPES defaultBranding linkPreview
 - Sanitizers: sanitizeString deckText isPlainDeckObject isReservedObjectKey withoutReservedKeys sanitizeDeckTitle SESSION_EPOCH_MIN SESSION_EPOCH_MAX SESSION_LEN_MIN SESSION_LEN_MAX SESSION_STALE_MS sanitizeSession resanitizeLoadedSession sanitizeUrl LINK_HOST_LABEL LINK_HOST LINK_BARE_EMAIL LINK_BARE_HOST linkFromInput openExternalLink SVG_ALLOWED_TAGS SVG_URL_REF_ATTRS SVG_ALLOWED_ATTRS CSS_FETCH_SCHEME SVG_VALUE_FNS SVG_STYLE_PROPS SVG_ROOT_BLOCKED isSvgStyleSafe isSvgInlineStyleSafe sanitizeSvgMarkup SAFE_RASTER_DATA_IMAGE sanitizeImageDataUri SAFE_STYLE_KEYS STYLE_VALUE_REJECT sanitizeStyle CSS_COLOR_KEY scrubCssFields scrubColorFields CSS_LAYOUT_KEY scrubLayoutFields CSS_PAINT_KEY cssKeyStem scrubPaintFields velaTestSurfaceEnabled MAX_SUBOBJECT_DEPTH scrubSubObject cssUrl CSS_COLOR_OK cssColor CSS_GRADIENT_OK cssGradient
+- Deck theme: tokens + fonts: THEME_TOKEN_KEYS THEME_FONT_ROLES THEME_FONT_STACKS THEME_PRESET_IDS THEME_HEX themeHex sanitizeTheme resanitizeLoadedTheme
 - Deck-ingress key allowlists: SAFE_SLIDE_KEYS SAFE_BLOCK_KEYS SLIDE_NUMERIC_BOUNDS SLIDE_KEYWORD_OK clampDeckNumber MAX_BLOCK_DEPTH BLOCK_ARRAY_KEYS BLOCK_TEXT_LIMITS BLOCK_TOKEN_MAX BLOCK_STRING_TOKEN_KEYS BLOCK_SIZE_TOKEN_KEYS BLOCK_STRING_KEYS
 - Block sub-items (elements of `items` / `quadrants`, and their nested `items`): SUBITEM_MAX_COUNT SUBITEM_MAX_STRING SUBITEM_ICON_MAX SUBITEM_TEXT_KEYS SUBITEM_LIST_LIMITS SUBITEM_POINT_RULE SUBITEM_SIDE_RULE SUBITEM_LIST_RULE SUBITEM_DEFAULT_RULE SUBITEM_QUADRANT_RULE SUBITEM_RULES sanitizeSubItem sanitizeSubItems sanitizeBlock VALID_COMMENT_STATUSES MAX_COMMENTS sanitizeComment
 - Offline Study Notes sanitizer: sanitizeStudyNotes sanitizeSlide stableIdFrom sanitizeItem resanitizeLoadedLanes clampBrandingNumber BRANDING_NUMERIC_BOUNDS BRANDING_TEXT_LIMITS BRANDING_TEXT_MAX BRANDING_COLOR_KEYS BRANDING_LOGO_POSITIONS sanitizeBranding resanitizeLoadedBranding KEEPABLE_DECK_ID isKeepableDeckId adoptPriorDeckIds localDeckPayload validateAndSanitizeDeck
@@ -23,7 +24,7 @@ that symbol in the named part for the line. No line numbers here — they rot.
 - Image settings & paste helpers: IMG_SETTINGS compressSlideImage imageAspect imageNaturalSize PASTE_TITLE_BLOCKS pasteImageLayout pasteSplitFlex PASTE_TEXT_METRICS pasteBodyEstimate pasteLayoutArea pasteBodyProbe gridColsFor IMAGE_LEAD_AREA_SHARE imageGridPlan bestImageGridCols
 - Story images (present a slide's images one by one): PASTE_MAX_IMAGES IMAGE_DROP_MIME IMAGE_DROP_MAX_BYTES IMAGE_DROP_MAX_FILES IMAGE_MAX_PIXELS storyImageList storyIsActive storyEntry storyNext storyPrev storyEsc imageDropFiles deckSlideNumber IMAGE_ASPECT_CACHE rememberImageAspect PASTE_LAYOUT_OWNED pasteLayoutSig rememberPasteLayout PASTE_SLIDE_SUCC pasteResolveTarget pasteRecordSuccessor
 - Status & Importance Meta: STATUSES STATUS_META IMP
-- Themes: themes T statusColor FONT buildTitleCardSlide
+- Themes: themes T statusColor FONT resolveSlideTheme buildTitleCardSlide
 - Vela Logo Icon: VelaIcon BASE_SIZES
 - Style Factories & Helpers: velaSaveEvent VELA_SAVE_SEQ saveKV delKV extractSave extractMaster collectComments formatCommentsForAgent allItemIds findItem fmtSize fmtTime fmtTimeMin visibleSlides sumDurations sumVisibleDurations
 - Session end: pure pace helpers (v13.80): liveSession presentSequence sessionSeqIndex sessionEstimates SESSION_PACE_COLORS pad2 fmtClock fmtCountdown sessionOnSlideSec computeSessionPace sessionBarGeom SESSION_HHMM resolveSessionTimes sessionDialogBase resolveSessionDialogSet S
@@ -42,6 +43,7 @@ that symbol in the named part for the line. No line numbers here — they rot.
 - Block Helpers: stg COL_TOOLBAR_PAD patchItemAt removeItemAt setItemLink itemLinkOf addItemAt moveItemAt _noPin reorderCtl itemReorder blankItemFor PLACEHOLDER_FIELDS cloneGridCell clonePoint newItemFor
 - Add-Item Affordance — "+ add" button shown only in edit mode: AddItem ItemText IconBubble
 - Link Badge — one placement rule for every link badge (CR17): linkBadgeTextEnd LinkBadge
+- Deck theme: DeckThemeContext SlideFontContext
 - Narrow (portrait) layout: SlideNarrowContext ThumbNoZoomContext NARROW_SIZE_PX NARROW_SIZE_ORDER NARROW_LIGHT_TYPES NARROW_WIDE_TYPES narrowStr narrowPx narrowTextW narrowPadPx narrowTextLoad narrowTplCols narrowGap narrowGridCols NARROW_TABLE_MAX_COLS narrowTableCols narrowMaxWidth NARROW_VIEWS narrowBlockView ItemHoverContext itemChromeBtn reorderArrowBtn placeItemCluster ItemChrome
 - Icon Row Item (per-item link + delete): IconRowItem
 - Bullet Item (per-item link + delete): BulletItem
@@ -348,13 +350,13 @@ add_lane add_item batch_add_items remove_item remove_lane rename_item rename_lan
 
 ## Navigability debt (WARN — candidates for banners or splits)
 
-- part-imports.jsx: 1270-line unbannered stretch after line 563
-- part-imports.jsx: 386-line unbannered stretch after line 2191
-- part-blocks.jsx: 828-line unbannered stretch after line 1466
-- part-canvas.jsx: 688-line unbannered stretch after line 153
-- part-canvas.jsx: 358-line unbannered stretch after line 856
-- part-slides.jsx: 1107-line unbannered stretch after line 396
-- part-slides.jsx: 368-line unbannered stretch after line 1570
+- part-imports.jsx: 1270-line unbannered stretch after line 564
+- part-imports.jsx: 392-line unbannered stretch after line 2261
+- part-blocks.jsx: 829-line unbannered stretch after line 1481
+- part-canvas.jsx: 695-line unbannered stretch after line 153
+- part-canvas.jsx: 358-line unbannered stretch after line 863
+- part-slides.jsx: 1107-line unbannered stretch after line 399
+- part-slides.jsx: 368-line unbannered stretch after line 1573
 - part-slidepanel.jsx: 372-line unbannered stretch after line 572
 - part-slidepanel.jsx: 530-line unbannered stretch after line 1841
 - part-uitest.jsx: 617-line unbannered stretch after line 1255
@@ -372,4 +374,4 @@ add_lane add_item batch_add_items remove_item remove_lane rename_item rename_lan
 - part-pdf-vector.jsx: 490-line unbannered stretch after line 459
 - part-pdf-vector.jsx: 551-line unbannered stretch after line 1214
 - part-pptx.jsx: no level-1 banners (1192 lines)
-- part-app.jsx: 368-line unbannered stretch after line 1096
+- part-app.jsx: 370-line unbannered stretch after line 1101

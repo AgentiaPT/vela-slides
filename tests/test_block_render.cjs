@@ -125,7 +125,7 @@ const wrapped =
   "(function (React, DOMParser) {\n" +
   preamble + "\n" +
   blocksSrc + "\n" +
-  "return { RenderBlock, sanitizeSvgMarkup, parseInline };\n" +
+  "return { RenderBlock, sanitizeSvgMarkup, parseInline, SlideFontContext };\n" +
   "})";
 
 let factory;
@@ -139,11 +139,12 @@ try {
   console.error("Failed to transpile/evaluate part-blocks.jsx:", e.stack || e.message);
   process.exit(3);
 }
-let RenderBlock, realSanitizeSvg;
+let RenderBlock, realSanitizeSvg, SlideFontContext;
 try {
   const mod = factory(React, DOMParser);
   RenderBlock = mod.RenderBlock;
   realSanitizeSvg = mod.sanitizeSvgMarkup;
+  SlideFontContext = mod.SlideFontContext;
   if (typeof RenderBlock !== "function") throw new Error("RenderBlock is not a function");
 } catch (e) {
   console.error("Block module did not initialize:", e.stack || e.message);
@@ -398,6 +399,28 @@ renders("render <bullets> in presenting mode", BASE_BLOCKS.bullets, { presenting
     }
     console.log(`  render totality: ${cases} cases, ${seen.size} distinct sanitized blocks rendered, ${failures.size} distinct failures`);
   }
+}
+
+// ── 6. Deck theme fonts: blocks read SlideFontContext, default stays FONT ────
+{
+  const FONT_DISPLAY = "'Sora', sans-serif";
+  const themed = { display: "'Fraunces', Georgia, serif", body: "Georgia, 'Times New Roman', serif", mono: "ui-monospace, Menlo, Consolas, monospace" };
+  const inCtx = (block) => renderToStaticMarkup(React.createElement(SlideFontContext.Provider, { value: themed },
+    React.createElement(RenderBlock, { block, staggerIdx: 0, slideTheme: ST, editable: false, slideAlign: "left", fontScale: 1, presenting: false })));
+  const plain = render({ type: "heading", text: "Hi" });
+  if (!plain.includes(FONT_DISPLAY.replace(/'/g, "&#x27;")) && !plain.includes(FONT_DISPLAY)) bad("heading without theme uses FONT.display", plain.slice(0, 200)); else ok();
+  const h = inCtx({ type: "heading", text: "Hi" });
+  if (!/Fraunces/.test(h) || /Sora/.test(h)) bad("heading uses the theme display font", h.slice(0, 200)); else ok();
+  const c = inCtx({ type: "code", text: "x = 1" });
+  if (!/ui-monospace/.test(c) || /Space Mono/.test(c)) bad("code block uses the theme mono font", c.slice(0, 300)); else ok();
+  const fun = { type: "funnel", items: [{ label: "Lead", value: "100" }, { label: "Win", value: "10" }] };
+  const funPlain = render(fun);
+  if (!/Inter, sans-serif/.test(funPlain)) bad("funnel without theme keeps Inter", funPlain.slice(0, 300)); else ok();
+  const funThemed = renderToStaticMarkup(React.createElement(SlideFontContext.Provider, { value: Object.assign({}, themed, { svg: themed.body }) },
+    React.createElement(RenderBlock, { block: fun, staggerIdx: 0, slideTheme: ST, editable: false, slideAlign: "left", fontScale: 1, presenting: false })));
+  if (!/Times New Roman/.test(funThemed) || /Inter, sans-serif/.test(funThemed)) bad("funnel uses the theme body font", funThemed.slice(0, 300)); else ok();
+  const b = inCtx({ type: "bullets", items: ["a", "b"] });
+  if (!/Times New Roman/.test(b)) bad("bullets use the theme body font", b.slice(0, 300)); else ok();
 }
 
 console.log(`\n  ${pass} passed, ${fail} failed`);

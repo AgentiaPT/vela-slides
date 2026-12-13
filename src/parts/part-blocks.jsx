@@ -877,6 +877,16 @@ function LinkBadge({ fallback, style, label, gap = 4, children, ...rest }) {
     style={{ ...style, position: "absolute", ...(pos ? { top: pos.top, left: pos.left } : fallback) }}>{children}</div>;
 }
 
+// ── Deck theme ──
+// DeckThemeContext: the sanitized deck.theme (App provides state.theme).
+// SlideFontContext: the font-family stacks ({ display, body, mono }) that one
+// slide renders with — SlideContent provides resolveSlideTheme(...).fonts. The
+// default is FONT, so a block outside a slide (or a deck with no theme) looks
+// as before. Each block component below reads it into a local `FONT`, which
+// shadows the global one for slide content only; app chrome keeps FONT.
+const DeckThemeContext = React.createContext(null);
+const SlideFontContext = React.createContext(FONT);
+
 // ━━━ Per-Item Chrome — hover toolbar (🔗 link + ✕ delete) for one item of a multi-item block ━━
 // In edit mode, hovering an item shows a small cluster to attach/edit a link or delete the item.
 // Out of edit mode, a linked item becomes clickable (and feeds PDF export via data-pdf-link).
@@ -1145,6 +1155,7 @@ function ItemChrome({ editable, presenting, onDelete, link, onSetLink, children,
 
 // ━━━ Icon Row Item (per-item link + delete) ━━━━━━━━━━━━━━━━━━━━━━━━━
 function IconRowItem({ item, index, block, editable, onChange, st, SIZES, staggerIdx, presenting = false, pin }) {
+  const FONT = React.useContext(SlideFontContext); // deck theme fonts (see SlideFontContext)
   const link = item.link;
   const editMode = editable && !presenting;
   return (
@@ -1168,6 +1179,7 @@ function IconRowItem({ item, index, block, editable, onChange, st, SIZES, stagge
 
 // ━━━ Bullet Item (per-item link + delete) ━━━━━━━━━━━━━━━━━━━━━
 function BulletItem({ item, index, block, editable, onChange, st, SIZES, staggerIdx, fontScale, presenting = false, pin }) {
+  const FONT = React.useContext(SlideFontContext); // deck theme fonts (see SlideFontContext)
   const text = typeof item === "string" ? item : item.text;
   const icon = typeof item === "object" ? item.icon : null;
   const link = itemLinkOf(item);
@@ -1203,6 +1215,7 @@ function BulletItem({ item, index, block, editable, onChange, st, SIZES, stagger
 
 // ━━━ Grid Cell Block (with per-block link editing) ━━━━━━━━━━━━━━━
 function GridCellBlock({ block, staggerIdx, slideTheme, editable, onChange, slideAlign, fontScale, presenting, stretch }) {
+  const FONT = React.useContext(SlideFontContext); // deck theme fonts (see SlideFontContext)
   const [hovered, setHovered] = useState(false);
   const [editingLink, setEditingLink] = useState(false);
   const link = block.link;
@@ -1423,6 +1436,7 @@ function ZoomWrap({ children, enabled, link, fill }) {
 
 // ━━━ Code Block (sub-component for useState copy feedback) ━━━━━━━
 function CodeBlock({ block, cls, st, editable, onChange, SIZES }) {
+  const FONT = React.useContext(SlideFontContext); // deck theme fonts (see SlideFontContext)
   const [copied, setCopied] = useState(false);
   const showCopy = !!block.copy;
   const handleCopy = () => {
@@ -1444,6 +1458,7 @@ function CodeBlock({ block, cls, st, editable, onChange, SIZES }) {
 
 // ━━━ Callout Block (sub-component for useState reveal toggle) ━━━━
 function CalloutBlock({ block, cls, st, editable, onChange, SIZES }) {
+  const FONT = React.useContext(SlideFontContext); // deck theme fonts (see SlideFontContext)
   // reveal: true → starts collapsed (open=false); reveal: false/omitted → always open
   const [open, setOpen] = useState(!block.reveal);
   const isReveal = !!block.reveal;
@@ -1465,6 +1480,7 @@ function CalloutBlock({ block, cls, st, editable, onChange, SIZES }) {
 
 // ━━━ Block Renderer ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 function RenderBlock({ block: rawBlock, staggerIdx, slideTheme, editable, onChange, slideAlign, fontScale = 1, presenting = false }) {
+  const FONT = React.useContext(SlideFontContext); // deck theme fonts (see SlideFontContext)
   // Runtime guard: ensure .style is always a plain object
   const narrowW = React.useContext(SlideNarrowContext), narrow = narrowW > 0;
   const block = useMemo(() => {
@@ -2067,11 +2083,11 @@ function RenderBlock({ block: rawBlock, staggerIdx, slideTheme, editable, onChan
                 fill={`${col}${isHighlight ? "22" : "18"}`} stroke={`${col}80`} strokeWidth={isHighlight ? 2 : 1.5}
                 strokeDasharray={isHighlight ? "8,4" : "none"} />
               <SvgEditText text={item.label} editable={textEditable} onSave={(v) => patchItemAt(block, onChange, i, { label: v })} suffix={isHighlight ? " \u26A0" : ""} x="350" y={y + stageH * 0.38} textAnchor="middle" fill={`${col}dd`}
-                fontSize="14" fontWeight="600" fontFamily="Inter, sans-serif" />
+                fontSize="14" fontWeight="600" fontFamily={FONT.svg || "Inter, sans-serif"} />
               {(item.value || textEditable) && <SvgEditText text={item.value} editable={textEditable} onSave={(v) => patchItemAt(block, onChange, i, { value: v })} x="350" y={y + stageH * 0.72} textAnchor="middle" fill={col}
-                fontSize="20" fontWeight="800" fontFamily="Inter, sans-serif" />}
+                fontSize="20" fontWeight="800" fontFamily={FONT.svg || "Inter, sans-serif"} />}
               {(item.drop || textEditable) && <SvgEditText text={item.drop} editable={textEditable} onSave={(v) => patchItemAt(block, onChange, i, { drop: v })} x={x4 + 16} y={y + stageH * 0.55} textAnchor="start" fill={isHighlight ? col : st.muted}
-                fontSize="12" fontWeight={isHighlight ? 700 : 400} fontFamily="Inter, sans-serif" />}
+                fontSize="12" fontWeight={isHighlight ? 700 : 400} fontFamily={FONT.svg || "Inter, sans-serif"} />}
             </g>;
           })}
         </svg>
@@ -2097,8 +2113,8 @@ function RenderBlock({ block: rawBlock, staggerIdx, slideTheme, editable, onChan
             })}
           </defs>
           {(block.centerLabel || textEditable) && <>
-            <SvgEditText text={block.centerLabel} editable={textEditable} onSave={(v) => onChange?.({ centerLabel: v })} x={cx} y={cy - 8} textAnchor="middle" fill={st.border || "#475569"} fontSize="16" fontWeight="700" fontFamily="Inter, sans-serif" letterSpacing="3" />
-            {(block.centerSub || textEditable) && <SvgEditText text={block.centerSub} editable={textEditable} onSave={(v) => onChange?.({ centerSub: v })} x={cx} y={cy + 14} textAnchor="middle" fill={st.muted} fontSize="13" fontFamily="Inter, sans-serif" />}
+            <SvgEditText text={block.centerLabel} editable={textEditable} onSave={(v) => onChange?.({ centerLabel: v })} x={cx} y={cy - 8} textAnchor="middle" fill={st.border || "#475569"} fontSize="16" fontWeight="700" fontFamily={FONT.svg || "Inter, sans-serif"} letterSpacing="3" />
+            {(block.centerSub || textEditable) && <SvgEditText text={block.centerSub} editable={textEditable} onSave={(v) => onChange?.({ centerSub: v })} x={cx} y={cy + 14} textAnchor="middle" fill={st.muted} fontSize="13" fontFamily={FONT.svg || "Inter, sans-serif"} />}
           </>}
           {items.map((item, i) => {
             const angle = (2 * Math.PI * i / n) - Math.PI / 2;
@@ -2121,9 +2137,9 @@ function RenderBlock({ block: rawBlock, staggerIdx, slideTheme, editable, onChan
                 fill="none" stroke={col} strokeWidth="2.5" strokeOpacity="0.6"
                 markerEnd={`url(#cyc-arr-${staggerIdx}-${i})`} />
               <circle cx={nx} cy={ny} r={nodeR} fill={`${col}15`} stroke={col} strokeWidth="2.5" />
-              {item.icon && <text x={nx} y={ny - 6} textAnchor="middle" fontSize="18" fontFamily="Inter, sans-serif">{item.icon}</text>}
+              {item.icon && <text x={nx} y={ny - 6} textAnchor="middle" fontSize="18" fontFamily={FONT.svg || "Inter, sans-serif"}>{item.icon}</text>}
               <SvgEditText text={item.label} editable={textEditable} onSave={(v) => patchItemAt(block, onChange, i, { label: v })} x={nx} y={ny + (item.icon ? 14 : 5)} textAnchor="middle" fill={`${col}dd`}
-                fontSize="12" fontWeight="700" fontFamily="Inter, sans-serif" />
+                fontSize="12" fontWeight="700" fontFamily={FONT.svg || "Inter, sans-serif"} />
             </g>;
           })}
         </svg>

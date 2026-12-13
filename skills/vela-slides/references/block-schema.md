@@ -24,9 +24,40 @@ Complete reference for all Vela v12 slide block types (27 total).
   "imageFlex": 1,                               // flex ratio for right column (cols/split layouts)
   "splitGap": 32,                               // gap between columns in px (cols/split layouts)
   "imageCols": 3,                               // pin the column count for a run of adjacent image blocks (integer 1-6; omit = auto)
-  "story": true                                 // present the slide's images one by one (strict boolean; needs 2+ images)
+  "story": true,                                // present the slide's images one by one (strict boolean; needs 2+ images)
+  "theme": { "tokens": { "bg": "#ffffff" } }    // per-slide override of the deck theme (see Deck theme)
 }
 ```
+
+## Deck theme (`theme`, deck level and slide level)
+
+```
+"theme": {
+  "id": "agentia",                               // optional preset: agentia|editorial|health|pop|light|dark
+  "tokens": { "bg": "#0a0f1c", "fg": "#e3e8ff", "muted": "#8b9bc4",
+              "accent": "#3b82f6", "accent2": "#a78bfa", "line": "#2a3756" },
+  "fonts":  { "display": "plus-jakarta", "body": "dm-sans", "mono": "jetbrains-mono" }
+}
+```
+
+- **Tokens:** `bg` slide background, `fg` text, `muted` secondary text, `accent`
+  highlights, `line` borders and dividers, `accent2` second accent (kept for
+  later use). Hex only: `#rgb` or `#rrggbb`.
+- **Fonts:** one id per role, from: `sora`, `dm-sans`, `space-mono`, `inter`,
+  `plus-jakarta`, `space-grotesk`, `fraunces`, `jetbrains-mono`, `system-sans`,
+  `serif`, `system-mono`. In Claude.ai the app loads these web fonts from one
+  fixed Google Fonts URL; the deck never supplies a font name or URL. Where
+  web fonts are blocked, a similar fallback shows. Funnel
+  and cycle labels use the theme `body` font when one is set, else Inter.
+- **Order:** a slide's own `bg` / `bgGradient` / `color` / `mutedColor` /
+  `accent` win, then the slide's `theme`, then the deck's `theme`, then the
+  app default. So a slide with no colour fields follows the deck theme.
+- A slide that sets its own `bg`, `bgGradient` or `color` (a deck from before
+  themes) keeps its own palette: the deck's colour tokens are not mixed into it.
+  The deck fonts and the slide's own `theme` still apply.
+- `slide.theme` holds any subset of `tokens` and `fonts`; `id` is deck-only
+  (dropped on a slide).
+- An invalid value is dropped on load; `validate.py` warns about it.
 
 **Image runs:** two or more adjacent `image` blocks are laid out as a balanced grid whose column count is chosen automatically. Set `imageCols` to pin it.
 

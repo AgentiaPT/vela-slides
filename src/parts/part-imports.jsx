@@ -164,8 +164,9 @@ const velaClipboardReadSlides = async () => {
   return [];
 };
 
-const VELA_VERSION = "13.101";
+const VELA_VERSION = "13.102";
 const VELA_CHANGELOG = [
+  { v: "13.102", d: ["Deck theme: a deck can set colour tokens (bg, fg, muted, accent, accent2, line) and fonts (display, body, mono) in `theme`; the editor and Present use them.", "A slide can override the deck theme with its own `theme`; a slide's own bg, color and accent still win.", "Theme values are checked on load: hex colours, a preset id and fonts from a fixed list only.", "Theme fonts (Inter, Plus Jakarta Sans, Space Grotesk, Fraunces, JetBrains Mono) load with the app fonts."] },
   { v: "13.101", d: ["Pasted or dropped animated GIF, WebP and APNG images now keep their animation in the editor and in Present.", "Animated images up to about 2 MB and 2000×2000 px are kept as they are; a larger one, or one past the deck's image limit, is added as a still image, with a notice.", "A deck save the host refuses (for example, a deck that is too large) now shows a Save failed notice until a save succeeds.", "PPTX export: GIF images get the image/gif content type.", "validate and assemble warn when a deck is over the 5 MB Claude.ai save limit."] },
   { v: "13.100", d: ["Search: an exact phrase ranks first (also through bold, italic or hyphens), then words close together, then words in one field; title before body.", "Search: common words count less than rare words (deck-level weighting).", "Search: accents are optional — \"codigo\" finds \"código\" and the other way round; highlights keep the original text.", "Search: much faster on large decks (search text is prepared once per slide).", "Present search and the result grids use the same relevance order; the Present footer stays in slide order."] },
   { v: "13.98", d: ["Editor search: matched slides show as a preview grid in place of the canvas (desktop).", "Enter or a click opens the slide; the Grid / Canvas button switches back.", "Present search shows the same preview grid.", "Images, SVGs and diagrams: a click no longer opens the zoom (it reaches the slide); use the zoom badge (bottom right; keyboard and touch work). Thumbnails have no zoom badge.", "Zoom: the overlay now takes the slide background, so SVG text on a light slide stays readable."] },
@@ -1830,6 +1831,75 @@ function cssGradient(g) {
   return (CSS_GRADIENT_OK.test(v) && !STYLE_VALUE_REJECT.test(v)) ? v : "";
 }
 
+// ━━━ Deck theme: tokens + fonts ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// deck.theme  = { id?, tokens?: { bg, fg, muted, accent, accent2, line },
+//                 fonts?: { display, body, mono } }
+// slide.theme = the same shape, any subset: a per-slide override that is merged
+// over deck.theme (resolveSlideTheme). The slide's own bg / color / mutedColor /
+// accent still win over both, so a deck from before themes looks the same.
+// SECURITY: a token is a hex colour only (#rgb or #rrggbb), stored as lower-case
+// #rrggbb. It never holds a function, a keyword or url(, and renderers can add
+// a hex alpha suffix to it (accent + "18") safely. A font is an id from
+// THEME_FONT_STACKS: the CSS font-family stack is code-authored, so no deck
+// string reaches a font sink. The web fonts come from the ONE constant @import
+// in getCss() (it lists every family below); no fetch depends on the deck.
+const THEME_TOKEN_KEYS = ["bg", "fg", "muted", "accent", "accent2", "line"];
+const THEME_FONT_ROLES = ["display", "body", "mono"];
+const THEME_FONT_STACKS = new Map([
+  ["sora", "'Sora', sans-serif"],
+  ["dm-sans", "'DM Sans', sans-serif"],
+  ["space-mono", "'Space Mono', monospace"],
+  ["inter", "'Inter', system-ui, sans-serif"],
+  ["plus-jakarta", "'Plus Jakarta Sans', 'DM Sans', sans-serif"],
+  ["space-grotesk", "'Space Grotesk', 'DM Sans', sans-serif"],
+  ["fraunces", "'Fraunces', Georgia, serif"],
+  ["jetbrains-mono", "'JetBrains Mono', 'Space Mono', monospace"],
+  ["system-sans", "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif"],
+  ["serif", "Georgia, 'Times New Roman', serif"],
+  ["system-mono", "ui-monospace, Menlo, Consolas, monospace"],
+]);
+// deck.theme.id: one of the v1 presets only (spec §3). A label today; the
+// preset token tables come in a later slice.
+const THEME_PRESET_IDS = new Set(["agentia", "editorial", "health", "pop", "light", "dark"]);
+const THEME_HEX = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i;
+// Type check first, never coerce (a non-string gives ""). Emits the canonical
+// form, not the input bytes.
+function themeHex(v) {
+  if (typeof v !== "string") return "";
+  const m = THEME_HEX.exec(v.trim());
+  if (!m) return "";
+  const h = m[1].toLowerCase();
+  return "#" + (h.length === 3 ? h[0] + h[0] + h[1] + h[1] + h[2] + h[2] : h);
+}
+// One sanitizer for deck.theme and slide.theme, on every door (import, storage
+// reload, slide edits through sanitizeSlide). Builds a new object from the
+// allowlists above (own keys only); an invalid value is dropped, not kept.
+// Gives null when nothing usable is left.
+function sanitizeTheme(raw) {
+  if (!isPlainDeckObject(raw)) return null;
+  const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  const out = {};
+  if (own(raw, "id") && typeof raw.id === "string" && THEME_PRESET_IDS.has(raw.id)) out.id = raw.id;
+  if (own(raw, "tokens") && isPlainDeckObject(raw.tokens)) {
+    const t = {};
+    for (const k of THEME_TOKEN_KEYS) if (own(raw.tokens, k)) { const c = themeHex(raw.tokens[k]); if (c) t[k] = c; }
+    if (Object.keys(t).length) out.tokens = t;
+  }
+  if (own(raw, "fonts") && isPlainDeckObject(raw.fonts)) {
+    const f = {};
+    for (const k of THEME_FONT_ROLES) if (own(raw.fonts, k) && typeof raw.fonts[k] === "string" && THEME_FONT_STACKS.has(raw.fonts[k])) f[k] = raw.fonts[k];
+    if (Object.keys(f).length) out.fonts = f;
+  }
+  return out.tokens || out.fonts ? out : null;
+}
+// Storage-reload backstop. The key is ALWAYS set (value or null): LOAD spreads
+// the payload over state, so a stored deck without a theme must not keep the
+// theme of the deck that was open before.
+function resanitizeLoadedTheme(data) {
+  if (data && typeof data === "object") data.theme = sanitizeTheme(data.theme);
+  return data;
+}
+
 // ━━━ Deck-ingress key allowlists ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // SECURITY (deck ingress): sanitizeSlide/sanitizeBlock used to start from a
 // wholesale copy of the caller's object, so ANY key an untrusted deck (file,
@@ -1856,7 +1926,7 @@ const SAFE_SLIDE_KEYS = new Set([
   // legacy top-level content fields (pre-block decks; still sanitized above)
   "title", "subtitle", "quote", "author", "bullets",
   // theme / background
-  "bg", "bgGradient", "bgImage", "color", "mutedColor", "accent",
+  "bg", "bgGradient", "bgImage", "color", "mutedColor", "accent", "theme",
   // layout & spacing
   "align", "verticalAlign", "padding", "gap",
   "splitGap", "contentFlex", "imageFlex", "imageCols",
@@ -2285,6 +2355,10 @@ function sanitizeSlide(slide) {
   // Any other shape is deleted, never coerced: it gates a presentation mode, so
   // a truthy string/number from a deck must not switch it on.
   if ("story" in clean) { if (clean.story === true) clean.story = true; else delete clean.story; }
+  // `theme` (per-slide theme override): the shared theme sanitizer; nothing
+  // usable left -> the key is deleted. No `id` on a slide: a slide overrides
+  // tokens and fonts, it cannot switch the deck's preset.
+  if ("theme" in clean) { const th = sanitizeTheme(clean.theme); if (th) delete th.id; if (th) clean.theme = th; else delete clean.theme; }
   // NOTE: wrap the sanitizeBlock calls — a bare `.map(sanitizeBlock)` would pass
   // the array INDEX into the recursion-depth parameter.
   if (Array.isArray(clean.blocks)) clean.blocks = clean.blocks.slice(0, 30).map((b) => sanitizeBlock(b)).filter(Boolean);
@@ -2524,7 +2598,7 @@ function adoptPriorDeckIds(sanitized, raw, cur) {
 function localDeckPayload(s) {
   // `session` only when set: a deck without one writes byte-identical JSON, so the
   // no-edit guard and existing files stay unchanged.
-  return { deckTitle: s.deckTitle, lanes: s.lanes, branding: s.branding, guidelines: s.guidelines, ...(s.session ? { session: s.session } : {}) };
+  return { deckTitle: s.deckTitle, lanes: s.lanes, branding: s.branding, guidelines: s.guidelines, ...(s.session ? { session: s.session } : {}), ...(s.theme ? { theme: s.theme } : {}) };
 }
 
 function validateAndSanitizeDeck(raw, opts) {
@@ -2571,7 +2645,9 @@ function validateAndSanitizeDeck(raw, opts) {
     chatLoading: false, lastDebug: "", branding: importedBranding,
     // Key ALWAYS present (value or null): LOAD spreads the payload over state,
     // so a missing key would keep the previous deck's session.
-    session: sanitizeSession(raw.session) };
+    session: sanitizeSession(raw.session),
+    // Same rule for the deck theme (null when the deck has none or it is invalid).
+    theme: sanitizeTheme(raw.theme) };
 }
 
 // ━━━ Image Compression ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -3199,6 +3275,30 @@ let T = themes.dark;
 const statusColor = (s) => ({ todo: T.textDim, done: T.green, "signed-off": T.purple }[s]);
 const FONT = { display: "'Sora', sans-serif", body: "'DM Sans', sans-serif", mono: "'Space Mono', monospace" };
 
+// Theme that one slide renders with: deck.theme, then slide.theme over it
+// (per key). Gives { tokens, fonts }: tokens holds only the set keys (canonical
+// hex, re-checked here so a value that skipped ingress cannot reach CSS); fonts
+// always holds the three roles as font-family stacks (FONT for a role that is
+// not set). Unknown font ids give the FONT default.
+// A slide that sets its own bg / bgGradient / color (a deck from before themes)
+// keeps its own palette: the deck colour tokens are not mixed into it (a deck
+// muted or line colour made for a dark bg would be unreadable on its light bg).
+// Deck fonts and the slide's own theme still apply.
+function resolveSlideTheme(deckTheme, slide) {
+  const sl = isPlainDeckObject(slide) ? slide : {};
+  const d = isPlainDeckObject(deckTheme) ? deckTheme : {}, s = isPlainDeckObject(sl.theme) ? sl.theme : {};
+  const ownPalette = !!(sl.bg || sl.bgGradient || sl.color);
+  const tokens = {}, fonts = { ...FONT };
+  for (const src of [d, s]) {
+    const tk = isPlainDeckObject(src.tokens) && !(src === d && ownPalette) ? src.tokens : {}, fo = isPlainDeckObject(src.fonts) ? src.fonts : {};
+    for (const k of THEME_TOKEN_KEYS) { const c = Object.prototype.hasOwnProperty.call(tk, k) ? themeHex(tk[k]) : ""; if (c) tokens[k] = c; }
+    for (const k of THEME_FONT_ROLES) { const id = Object.prototype.hasOwnProperty.call(fo, k) ? fo[k] : null; if (typeof id === "string" && THEME_FONT_STACKS.has(id)) { fonts[k] = THEME_FONT_STACKS.get(id); if (k === "body") fonts.svg = fonts.body; } }
+  }
+  // `svg` (set above): the SVG diagram labels (funnel, cycle) keep Inter unless
+  // a theme sets a body font; then they use it.
+  return { tokens, fonts };
+}
+
 // Auto-generated module title card ("present card"). Shown as a virtual slide in
 // presentation mode and exported to PDF so the deck exports exactly as presented.
 function buildTitleCardSlide(item, lane, branding) {
@@ -3508,7 +3608,7 @@ const S = {
 
 // ━━━ CSS Generator ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 const getCss = () => `
-@import url('https://fonts.googleapis.com/css2?family=Sora:wght@400;500;600;700;800&family=DM+Sans:wght@400;500;600;700&family=Space+Mono:wght@400;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Sora:wght@400;500;600;700;800&family=DM+Sans:wght@400;500;600;700&family=Space+Mono:wght@400;700&family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@400;500;600;700&family=Fraunces:wght@400;600;700;800&family=JetBrains+Mono:wght@400;700&display=swap');
 *{box-sizing:border-box;margin:0;padding:0}
 @keyframes spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
 @keyframes pulse{0%,100%{opacity:0.4;transform:scale(1)}50%{opacity:1;transform:scale(1.15)}}

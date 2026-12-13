@@ -174,7 +174,12 @@ function InlineCommentCard({ comment, itemId, slideIndex, dispatch }) {
 const NARROW_PAD_X = 22, NARROW_PAD_TOP = 30, NARROW_PAD_TOP_WIDE = 66;
 const NARROW_PHONE_MAX_W = Math.round(MOBILE_BP / 0.92);
 function SlideContent({ slide, index, total, branding, editable, onEdit, presenting, onBlockEdit, blockEditing, fontScale = 1, reviewMode, itemId, dispatch: externalDispatch, displayIndex, displayTotal, hideSlideNumber, story, storyAnimate, onStoryJump, onStoryZoomOut, presentSurface, flashBlock = -1, narrowW = 0 }) {
-  const st = { text: slide.color || T.text, muted: slide.mutedColor || T.textMuted, textDim: T.textDim, accent: slide.accent || T.accent, border: T.border, codeBg: T.codeBg };
+  // Deck theme (deck.theme, then slide.theme over it). The slide's own colour
+  // fields still win; a token only fills a field the slide does not set.
+  const deckTheme = React.useContext(DeckThemeContext);
+  const sth = useMemo(() => resolveSlideTheme(deckTheme, slide), [deckTheme, slide.theme, slide.bg, slide.bgGradient, slide.color]);
+  const tk = sth.tokens;
+  const st = { text: slide.color || tk.fg || T.text, muted: slide.mutedColor || tk.muted || T.textMuted, textDim: tk.muted || T.textDim, accent: slide.accent || tk.accent || T.accent, border: tk.line || T.border, codeBg: T.codeBg };
   // Hidden elements (CR: hide any element). In presentation they are removed
   // entirely — no render, no layout — so a slide can carry a title that only
   // serves the left TOC. In the editor they stay visible (dimmed) so they can be
@@ -238,6 +243,7 @@ function SlideContent({ slide, index, total, branding, editable, onEdit, present
   // and bgImage already are — defense-in-depth so this fetching sink can't be
   // reached even by a future sanitizer gap, not just today's scrubber. (v13.26)
   const bgStyle = {};
+  if (tk.bg) { const c = cssColor(tk.bg); if (c) bgStyle.background = c; } // theme bg; slide bg / gradient below win
   if (slide.bg) { const c = cssColor(slide.bg); if (c) bgStyle.background = c; }
   if (slide.bgImage) { bgStyle.backgroundImage = cssUrl(slide.bgImage); bgStyle.backgroundSize = "cover"; bgStyle.backgroundPosition = "center"; }
   if (slide.bgGradient) { const g = cssGradient(slide.bgGradient); if (g) bgStyle.background = g; }
@@ -246,6 +252,7 @@ function SlideContent({ slide, index, total, branding, editable, onEdit, present
   const innerRef = useRef(null);
   const layoutContentKey = JSON.stringify({
     index, presenting, reviewMode, fontScale, layout, align, narrowW,
+    fonts: sth.fonts, // theme fonts change text metrics: re-measure auto-fit
     verticalAlign: slide.verticalAlign ?? null,
     padding: slide.padding ?? null,
     gap: slide.gap ?? null,
@@ -1190,11 +1197,11 @@ function SlideContent({ slide, index, total, branding, editable, onEdit, present
         <div ref={innerRef} style={{ position: "relative", zIndex: 2, display: "flex", flexDirection: rowSplit ? "row" : "column", justifyContent: rowSplit ? "stretch" : fitJustify, alignItems: rowSplit ? "stretch" : (align === "center" ? "center" : "stretch"), textAlign: align, gap: rowSplit ? (slide.splitGap || 32) : (slide.gap || 12), transform: fitK < 1 ? `${fitShrink < 1 ? `translateX(${(1 - fitShrink) / 2 * fitScale * 100}%) ` : ""}scale(${fitK})` : "none", transformOrigin: "top left", width: fitK < 1 ? `${100 / fitScale}%` : "100%", height: fitK < 1 ? `${100 / fitK}%` : "100%", maxWidth: fitK < 1 ? `${100 / fitScale}%` : "100%", flex: fitK < 1 ? undefined : 1, flexShrink: fitK < 1 && (rowSplit || rowCols || narrow) ? 0 : undefined, boxSizing: "border-box", ...(storyZoomed ? { visibility: "hidden" } : {}) }}>
           <ItemHoverContext.Provider value={setItemHovered}>
             <SlideNarrowContext.Provider value={narrow ? Math.max(240, narrowW - 2 * NARROW_PAD_X) : 0}>
-              {renderBlocks()}
+              <SlideFontContext.Provider value={sth.fonts}>{renderBlocks()}</SlideFontContext.Provider>
             </SlideNarrowContext.Provider>
           </ItemHoverContext.Provider>
         </div>
-        {storyActive && story && <StoryZoomLayer key={story.key} items={storyList} story={story} animate={!!storyAnimate} onJump={onStoryJump} onZoomOut={onStoryZoomOut} hostRef={outerRef} pad={narrow ? `${narrowPadTop}px 6px 44px` : pad} narrow={narrow} accent={cssColor(slide.accent) || T.accent} />}
+        {storyActive && story && <StoryZoomLayer key={story.key} items={storyList} story={story} animate={!!storyAnimate} onJump={onStoryJump} onZoomOut={onStoryZoomOut} hostRef={outerRef} pad={narrow ? `${narrowPadTop}px 6px 44px` : pad} narrow={narrow} accent={cssColor(st.accent) || T.accent} />}
         {/* Slide-level comments (no blockIndex) — top-right */}
         {reviewMode && externalDispatch && (() => {
           const unanchored = slideComments.filter((c) => c.blockIndex == null);
@@ -1204,7 +1211,7 @@ function SlideContent({ slide, index, total, branding, editable, onEdit, present
           </div>;
         })()}
         {branding?.enabled
-          ? <BrandingOverlay branding={branding} index={index} total={total} displayIndex={displayIndex} displayTotal={displayTotal} hideSlideNumber={hideSlideNumber} slideBg={slide.bg} />
+          ? <BrandingOverlay branding={branding} index={index} total={total} displayIndex={displayIndex} displayTotal={displayTotal} hideSlideNumber={hideSlideNumber} slideBg={slide.bg || (slide.bgGradient ? undefined : tk.bg)} />
           : hideSlideNumber ? null : (() => { const di = displayIndex != null ? displayIndex : index; const dt = displayTotal != null ? displayTotal : total; return <div data-no-pdf="" style={{ position: "absolute", bottom: 16, right: 16, fontFamily: FONT.mono, fontSize: 11, fontWeight: 600, letterSpacing: "0.04em", color: "#e2e8f0", background: "rgba(0,0,0,0.4)", padding: "3px 9px", borderRadius: 20, opacity: 0.85 }}>{String(di + 1).padStart(2, "0")} / {String(dt).padStart(2, "0")}</div>; })()
         }
       </div>

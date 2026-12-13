@@ -141,6 +141,51 @@ def _check_session(deck, warnings):
         warnings.append(f"session ignored by the app: {reason}")
 
 
+# Optional `theme` on the deck and on a slide (per-slide override). Same rule as
+# the app's sanitizeTheme (part-imports.jsx): tokens are #rgb / #rrggbb hex,
+# fonts are ids from a fixed list. A bad value is a WARNING (the app drops it).
+THEME_TOKEN_KEYS = ("bg", "fg", "muted", "accent", "accent2", "line")
+THEME_FONT_ROLES = ("display", "body", "mono")
+THEME_FONT_IDS = frozenset({
+    "sora", "dm-sans", "space-mono", "inter", "plus-jakarta", "space-grotesk",
+    "fraunces", "jetbrains-mono", "system-sans", "serif", "system-mono",
+})
+THEME_PRESET_IDS = frozenset({"agentia", "editorial", "health", "pop", "light", "dark"})
+_THEME_HEX = re.compile(r"^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+
+
+def _check_theme(theme, where, warnings):
+    """Warn on theme values the app drops. Returns {token: hex} for usable tokens."""
+    if not isinstance(theme, dict):
+        warnings.append(f"{where}: theme ignored by the app: must be an object")
+        return {}
+    ok = {}
+    if "id" in theme and not (isinstance(theme["id"], str) and theme["id"] in THEME_PRESET_IDS):
+        warnings.append(f"{where}: theme.id ignored: use a preset ({', '.join(sorted(THEME_PRESET_IDS))})")
+    tokens = theme.get("tokens", {})
+    if not isinstance(tokens, dict):
+        warnings.append(f"{where}: theme.tokens ignored: must be an object")
+        tokens = {}
+    for k, v in tokens.items():
+        if k not in THEME_TOKEN_KEYS:
+            warnings.append(f"{where}: theme.tokens.{k} ignored: unknown token (use {', '.join(THEME_TOKEN_KEYS)})")
+        elif not (isinstance(v, str) and _THEME_HEX.match(v.strip())):
+            warnings.append(f"{where}: theme.tokens.{k} ignored: must be a hex colour (#rgb or #rrggbb)")
+        else:
+            h = v.strip()[1:].lower()  # canonical #rrggbb, as the app stores it
+            ok[k] = "#" + ("".join(c * 2 for c in h) if len(h) == 3 else h)
+    fonts = theme.get("fonts", {})
+    if not isinstance(fonts, dict):
+        warnings.append(f"{where}: theme.fonts ignored: must be an object")
+        fonts = {}
+    for k, v in fonts.items():
+        if k not in THEME_FONT_ROLES:
+            warnings.append(f"{where}: theme.fonts.{k} ignored: unknown role (use {', '.join(THEME_FONT_ROLES)})")
+        elif not (isinstance(v, str) and v in THEME_FONT_IDS):
+            warnings.append(f"{where}: theme.fonts.{k} ignored: unknown font (use {', '.join(sorted(THEME_FONT_IDS))})")
+    return ok
+
+
 def _is_number(v):
     """A finite JSON number. bool is an int subclass in Python: reject it."""
     return (not isinstance(v, bool)) and isinstance(v, (int, float)) and v == v and v not in (float("inf"), float("-inf"))
@@ -262,6 +307,7 @@ def _validate(path, errors, warnings, stats):
     if not deck.get("deckTitle"):
         errors.append("Missing 'deckTitle' — every deck needs a title")
     _check_session(deck, warnings)
+    deck_tokens = _check_theme(deck["theme"], "deck", warnings) if "theme" in deck else {}
 
     lanes = deck.get("lanes", [])
     if not isinstance(lanes, list):
@@ -310,8 +356,18 @@ def _validate(path, errors, warnings, stats):
                     if dur > 300:
                         warnings.append(f"{loc}: Duration {dur}s seems too long")
 
-                # Background check
-                if not slide.get("bg") and not slide.get("bgGradient"):
+                # Theme: deck.theme, then slide.theme over it (per-slide override)
+                # A slide with its own bg / bgGradient / color keeps its own
+                # palette: the app does not mix the deck colour tokens into it.
+                own_palette = bool(slide.get("bg") or slide.get("bgGradient") or slide.get("color"))
+                tokens = {} if own_palette else dict(deck_tokens)
+                if "theme" in slide:
+                    tokens.update(_check_theme(slide["theme"], loc, warnings))
+                    if isinstance(slide["theme"], dict) and "id" in slide["theme"]:
+                        warnings.append(f"{loc}: theme.id ignored on a slide: a slide overrides tokens and fonts only")
+
+                # Background check (a theme bg token is a background too)
+                if not slide.get("bg") and not slide.get("bgGradient") and "bg" not in tokens:
                     errors.append(f"{loc}: Missing 'bg' or 'bgGradient'")
                 if _is_gradient(slide.get("bg")):
                     errors.append(
@@ -321,10 +377,14 @@ def _validate(path, errors, warnings, stats):
 
                 # Color check + contrast auto-fix
                 if not slide.get("color"):
-                    warnings.append(f"{loc}: No 'color' set — will use default")
+                    if "fg" not in tokens:
+                        warnings.append(f"{loc}: No 'color' set — will use default")
                 else:
                     # Auto-fix low contrast: light text on light bg or dark text on dark bg
-                    bg_hex = slide.get("bg", "#0A0F1C")
+                    # Effective bg: the slide's own, else its theme bg token. A
+                    # bgGradient covers the theme bg, so it keeps the old default.
+                    theme_bg = None if slide.get("bgGradient") else tokens.get("bg")
+                    bg_hex = slide.get("bg") or theme_bg or "#0A0F1C"
                     color_hex = slide.get("color", "#E6F1FF")
                     if isinstance(bg_hex, str) and isinstance(color_hex, str) and bg_hex.startswith("#") and color_hex.startswith("#"):
                         try:
