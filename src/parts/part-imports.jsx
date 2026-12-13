@@ -166,7 +166,7 @@ const velaClipboardReadSlides = async () => {
 
 const VELA_VERSION = "13.102";
 const VELA_CHANGELOG = [
-  { v: "13.102", d: ["Deck theme: a deck can set colour tokens (bg, fg, muted, accent, accent2, line) and fonts (display, body, mono) in `theme`; the editor and Present use them.", "A slide can override the deck theme with its own `theme`; a slide's own bg, color and accent still win.", "Theme values are checked on load: hex colours and fonts from a fixed list only."] },
+  { v: "13.102", d: ["Deck theme: a deck can set colour tokens (bg, fg, muted, accent, accent2, line) and fonts (display, body, mono) in `theme`; the editor and Present use them.", "A slide can override the deck theme with its own `theme`; a slide's own bg, color and accent still win.", "Theme values are checked on load: hex colours, a preset id and fonts from a fixed list only.", "Theme fonts (Inter, Plus Jakarta Sans, Space Grotesk, Fraunces, JetBrains Mono) load with the app fonts."] },
   { v: "13.101", d: ["Pasted or dropped animated GIF, WebP and APNG images now keep their animation in the editor and in Present.", "Animated images up to about 2 MB and 2000×2000 px are kept as they are; a larger one, or one past the deck's image limit, is added as a still image, with a notice.", "A deck save the host refuses (for example, a deck that is too large) now shows a Save failed notice until a save succeeds.", "PPTX export: GIF images get the image/gif content type.", "validate and assemble warn when a deck is over the 5 MB Claude.ai save limit."] },
   { v: "13.100", d: ["Search: an exact phrase ranks first (also through bold, italic or hyphens), then words close together, then words in one field; title before body.", "Search: common words count less than rare words (deck-level weighting).", "Search: accents are optional — \"codigo\" finds \"código\" and the other way round; highlights keep the original text.", "Search: much faster on large decks (search text is prepared once per slide).", "Present search and the result grids use the same relevance order; the Present footer stays in slide order."] },
   { v: "13.98", d: ["Editor search: matched slides show as a preview grid in place of the canvas (desktop).", "Enter or a click opens the slide; the Grid / Canvas button switches back.", "Present search shows the same preview grid.", "Images, SVGs and diagrams: a click no longer opens the zoom (it reaches the slide); use the zoom badge (bottom right; keyboard and touch work). Thumbnails have no zoom badge.", "Zoom: the overlay now takes the slide background, so SVG text on a light slide stays readable."] },
@@ -1841,8 +1841,8 @@ function cssGradient(g) {
 // #rrggbb. It never holds a function, a keyword or url(, and renderers can add
 // a hex alpha suffix to it (accent + "18") safely. A font is an id from
 // THEME_FONT_STACKS: the CSS font-family stack is code-authored, so no deck
-// string reaches a font sink, and no font is fetched (each stack names fonts
-// that the app already loads or that are installed, with a generic fallback).
+// string reaches a font sink. The web fonts come from the ONE constant @import
+// in getCss() (it lists every family below); no fetch depends on the deck.
 const THEME_TOKEN_KEYS = ["bg", "fg", "muted", "accent", "accent2", "line"];
 const THEME_FONT_ROLES = ["display", "body", "mono"];
 const THEME_FONT_STACKS = new Map([
@@ -1858,7 +1858,9 @@ const THEME_FONT_STACKS = new Map([
   ["serif", "Georgia, 'Times New Roman', serif"],
   ["system-mono", "ui-monospace, Menlo, Consolas, monospace"],
 ]);
-const THEME_ID_OK = /^[a-z0-9][a-z0-9-]{0,39}$/;
+// deck.theme.id: one of the v1 presets only (spec §3). A label today; the
+// preset token tables come in a later slice.
+const THEME_PRESET_IDS = new Set(["agentia", "editorial", "health", "pop", "light", "dark"]);
 const THEME_HEX = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i;
 // Type check first, never coerce (a non-string gives ""). Emits the canonical
 // form, not the input bytes.
@@ -1877,7 +1879,7 @@ function sanitizeTheme(raw) {
   if (!isPlainDeckObject(raw)) return null;
   const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
   const out = {};
-  if (own(raw, "id") && typeof raw.id === "string" && THEME_ID_OK.test(raw.id)) out.id = raw.id;
+  if (own(raw, "id") && typeof raw.id === "string" && THEME_PRESET_IDS.has(raw.id)) out.id = raw.id;
   if (own(raw, "tokens") && isPlainDeckObject(raw.tokens)) {
     const t = {};
     for (const k of THEME_TOKEN_KEYS) if (own(raw.tokens, k)) { const c = themeHex(raw.tokens[k]); if (c) t[k] = c; }
@@ -1890,10 +1892,11 @@ function sanitizeTheme(raw) {
   }
   return out.tokens || out.fonts ? out : null;
 }
-// Storage-reload backstop (same rule as resanitizeLoadedSession): only touch
-// the key when the stored deck carries one.
+// Storage-reload backstop. The key is ALWAYS set (value or null): LOAD spreads
+// the payload over state, so a stored deck without a theme must not keep the
+// theme of the deck that was open before.
 function resanitizeLoadedTheme(data) {
-  if (data && typeof data === "object" && "theme" in data) data.theme = sanitizeTheme(data.theme);
+  if (data && typeof data === "object") data.theme = sanitizeTheme(data.theme);
   return data;
 }
 
@@ -3605,7 +3608,7 @@ const S = {
 
 // ━━━ CSS Generator ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 const getCss = () => `
-@import url('https://fonts.googleapis.com/css2?family=Sora:wght@400;500;600;700;800&family=DM+Sans:wght@400;500;600;700&family=Space+Mono:wght@400;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Sora:wght@400;500;600;700;800&family=DM+Sans:wght@400;500;600;700&family=Space+Mono:wght@400;700&family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@400;500;600;700&family=Fraunces:wght@400;600;700;800&family=JetBrains+Mono:wght@400;700&display=swap');
 *{box-sizing:border-box;margin:0;padding:0}
 @keyframes spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
 @keyframes pulse{0%,100%{opacity:0.4;transform:scale(1)}50%{opacity:1;transform:scale(1.15)}}

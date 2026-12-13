@@ -150,6 +150,7 @@ THEME_FONT_IDS = frozenset({
     "sora", "dm-sans", "space-mono", "inter", "plus-jakarta", "space-grotesk",
     "fraunces", "jetbrains-mono", "system-sans", "serif", "system-mono",
 })
+THEME_PRESET_IDS = frozenset({"agentia", "editorial", "health", "pop", "light", "dark"})
 _THEME_HEX = re.compile(r"^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 
 
@@ -159,6 +160,8 @@ def _check_theme(theme, where, warnings):
         warnings.append(f"{where}: theme ignored by the app: must be an object")
         return {}
     ok = {}
+    if "id" in theme and theme["id"] not in THEME_PRESET_IDS:
+        warnings.append(f"{where}: theme.id ignored: use a preset ({', '.join(sorted(THEME_PRESET_IDS))})")
     tokens = theme.get("tokens", {})
     if not isinstance(tokens, dict):
         warnings.append(f"{where}: theme.tokens ignored: must be an object")

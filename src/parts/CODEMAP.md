@@ -15,7 +15,7 @@ that symbol in the named part for the line. No line numbers here — they rot.
 - Distributed Storage: dirty tracking: _dirtyMods _deletedMods _loadedMods _autoEditItemId _fullRewrite now
 - Validation Constants: MAX_IMPORT_SIZE VALID_STATUSES VALID_IMPORTANCES SAFE_BLOCK_TYPES defaultBranding linkPreview
 - Sanitizers: sanitizeString deckText isPlainDeckObject isReservedObjectKey withoutReservedKeys sanitizeDeckTitle SESSION_EPOCH_MIN SESSION_EPOCH_MAX SESSION_LEN_MIN SESSION_LEN_MAX SESSION_STALE_MS sanitizeSession resanitizeLoadedSession sanitizeUrl LINK_HOST_LABEL LINK_HOST LINK_BARE_EMAIL LINK_BARE_HOST linkFromInput openExternalLink SVG_ALLOWED_TAGS SVG_URL_REF_ATTRS SVG_ALLOWED_ATTRS CSS_FETCH_SCHEME SVG_VALUE_FNS SVG_STYLE_PROPS SVG_ROOT_BLOCKED isSvgStyleSafe isSvgInlineStyleSafe sanitizeSvgMarkup SAFE_RASTER_DATA_IMAGE sanitizeImageDataUri SAFE_STYLE_KEYS STYLE_VALUE_REJECT sanitizeStyle CSS_COLOR_KEY scrubCssFields scrubColorFields CSS_LAYOUT_KEY scrubLayoutFields CSS_PAINT_KEY cssKeyStem scrubPaintFields velaTestSurfaceEnabled MAX_SUBOBJECT_DEPTH scrubSubObject cssUrl CSS_COLOR_OK cssColor CSS_GRADIENT_OK cssGradient
-- Deck theme: tokens + fonts: THEME_TOKEN_KEYS THEME_FONT_ROLES THEME_FONT_STACKS THEME_ID_OK THEME_HEX themeHex sanitizeTheme resanitizeLoadedTheme
+- Deck theme: tokens + fonts: THEME_TOKEN_KEYS THEME_FONT_ROLES THEME_FONT_STACKS THEME_PRESET_IDS THEME_HEX themeHex sanitizeTheme resanitizeLoadedTheme
 - Deck-ingress key allowlists: SAFE_SLIDE_KEYS SAFE_BLOCK_KEYS SLIDE_NUMERIC_BOUNDS SLIDE_KEYWORD_OK clampDeckNumber MAX_BLOCK_DEPTH BLOCK_ARRAY_KEYS BLOCK_TEXT_LIMITS BLOCK_TOKEN_MAX BLOCK_STRING_TOKEN_KEYS BLOCK_SIZE_TOKEN_KEYS BLOCK_STRING_KEYS
 - Block sub-items (elements of `items` / `quadrants`, and their nested `items`): SUBITEM_MAX_COUNT SUBITEM_MAX_STRING SUBITEM_ICON_MAX SUBITEM_TEXT_KEYS SUBITEM_LIST_LIMITS SUBITEM_POINT_RULE SUBITEM_SIDE_RULE SUBITEM_LIST_RULE SUBITEM_DEFAULT_RULE SUBITEM_QUADRANT_RULE SUBITEM_RULES sanitizeSubItem sanitizeSubItems sanitizeBlock VALID_COMMENT_STATUSES MAX_COMMENTS sanitizeComment
 - Offline Study Notes sanitizer: sanitizeStudyNotes sanitizeSlide stableIdFrom sanitizeItem resanitizeLoadedLanes clampBrandingNumber BRANDING_NUMERIC_BOUNDS BRANDING_TEXT_LIMITS BRANDING_TEXT_MAX BRANDING_COLOR_KEYS BRANDING_LOGO_POSITIONS sanitizeBranding resanitizeLoadedBranding KEEPABLE_DECK_ID isKeepableDeckId adoptPriorDeckIds localDeckPayload validateAndSanitizeDeck
@@ -351,7 +351,7 @@ add_lane add_item batch_add_items remove_item remove_lane rename_item rename_lan
 ## Navigability debt (WARN — candidates for banners or splits)
 
 - part-imports.jsx: 1270-line unbannered stretch after line 564
-- part-imports.jsx: 392-line unbannered stretch after line 2258
+- part-imports.jsx: 392-line unbannered stretch after line 2261
 - part-blocks.jsx: 829-line unbannered stretch after line 1481
 - part-canvas.jsx: 695-line unbannered stretch after line 153
 - part-canvas.jsx: 358-line unbannered stretch after line 863

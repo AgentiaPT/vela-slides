@@ -79,6 +79,14 @@ const GOOD = {
   assert("valid keys survive next to invalid ones", mixed.tokens.bg === "#ffffff" && !own(mixed.tokens, "fg") && !own(mixed.tokens, "accent"), J(mixed));
   assert("prototype-named font id dropped", !own(mixed.fonts, "body") && mixed.fonts.mono === "system-mono", J(mixed.fonts));
   assert("id dropped when not a short slug", !own(sanitizeTheme({ id: "x".repeat(41), tokens: { bg: "#000" } }), "id"));
+  for (const id of ["agentia", "editorial", "health", "pop", "light", "dark"]) assert("preset id kept: " + id, sanitizeTheme({ id, tokens: { bg: "#000" } }).id === id);
+  for (const id of ["custom", "Pop", "__proto__", "constructor", "toString", "agentia "]) assert("non-preset id dropped: " + J(id), !own(sanitizeTheme({ id, tokens: { bg: "#000" } }), "id"));
+  for (const v of ["__proto__", "constructor", "toString", "hasOwnProperty"]) {
+    const t = sanitizeTheme({ tokens: { bg: "#000" }, fonts: { display: v, body: v, mono: v } });
+    assert("prototype-named font id dropped: " + v, !own(t, "fonts"), J(t));
+    const r = resolveSlideTheme({ fonts: { body: v } }, { theme: { fonts: { display: v } } });
+    assert("prototype-named font id gives the default at render: " + v, r.fonts.body === FONT.body && r.fonts.display === FONT.display && !own(r.fonts, "svg"));
+  }
   const proto = sanitizeTheme(JSON.parse('{"tokens":{"bg":"#000","__proto__":{"fg":"#fff"}},"__proto__":{"fonts":{"body":"sora"}}}'));
   assert("__proto__ keys do not add tokens or fonts", J(proto) === J({ tokens: { bg: "#000000" } }), J(proto));
   const inherited = sanitizeTheme(Object.assign(Object.create({ tokens: { bg: "#000" } }), { fonts: { body: "sora" } }));
@@ -94,6 +102,7 @@ const GOOD = {
     { duration: 30, blocks: [] },
   ] }] }] };
   const out = validateAndSanitizeDeck(deck);
+  assert("deck theme keeps a preset id", out.theme.id === "agentia");
   assert("validateAndSanitizeDeck keeps a sanitized deck theme", out.theme && out.theme.tokens.bg === "#0a0f1c");
   assert("validateAndSanitizeDeck always sets the theme key", own(validateAndSanitizeDeck({ lanes: [] }), "theme") && validateAndSanitizeDeck({ lanes: [] }).theme === null);
   assert("invalid deck theme gives null", validateAndSanitizeDeck({ lanes: [], theme: { tokens: { bg: "red" } } }).theme === null);
@@ -112,7 +121,7 @@ const GOOD = {
   assert("storage reload re-sanitizes theme", J(stored.theme) === J({ tokens: { bg: "#aabbcc" } }), J(stored.theme));
   const noKey = { lanes: [] };
   resanitizeLoadedTheme(noKey);
-  assert("storage reload leaves a deck without theme unchanged", !own(noKey, "theme"));
+  assert("storage reload sets theme: null on a deck without one (no carry-over on LOAD)", own(noKey, "theme") && noKey.theme === null);
 
   const payload = localDeckPayload({ deckTitle: "T", lanes: [], branding: {}, guidelines: "", theme: out.theme });
   assert("local file payload carries theme when set", payload.theme === out.theme);
@@ -143,6 +152,18 @@ const GOOD = {
   assert("svg labels: theme body font sets svg", r1.fonts.svg === THEME_FONT_STACKS.get("dm-sans") && resolveSlideTheme(null, { theme: { fonts: { body: "serif" } } }).fonts.svg === THEME_FONT_STACKS.get("serif"));
   const allStacks = new Set([...THEME_FONT_STACKS.values(), ...Object.values(FONT)]);
   assert("every font output is a code-authored stack", Object.values(r2.fonts).every((f) => allStacks.has(f)));
+}
+
+// ── 5. Font delivery: one constant @import lists every theme web font ─────
+{
+  const m = /@import url\('(https:\/\/fonts\.googleapis\.com\/css2\?[^']+)'\)/.exec(importsSrc);
+  assert("getCss has one constant Google Fonts @import", !!m && (importsSrc.match(/fonts\.googleapis\.com/g) || []).length === 1);
+  const url = m ? m[1] : "";
+  const generic = new Set(["sans-serif", "serif", "monospace", "system-ui", "-apple-system", "Segoe UI", "Roboto", "Georgia", "Times New Roman", "ui-monospace", "Menlo", "Consolas"]);
+  const families = new Set();
+  for (const stack of THEME_FONT_STACKS.values()) for (const f of stack.split(",")) { const n = f.trim().replace(/^'|'$/g, ""); if (!generic.has(n)) families.add(n); }
+  for (const f of families) assert("@import loads theme font: " + f, url.includes("family=" + f.replace(/ /g, "+") + ":"));
+  assert("@import URL has no template interpolation", m && !m[1].includes("${"));
 }
 
 console.log(`\nDeck theme: ${pass} passed, ${fail} failed`);
