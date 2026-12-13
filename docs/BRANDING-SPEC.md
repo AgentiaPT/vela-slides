@@ -165,7 +165,11 @@ on that slide resolve against the merged tokens. A slide with `slide.theme`
 gets the `custom` chip, and contrast is checked on the merged tokens.
 
 A slide `background` with no keys is the same as no `background` ("Follow
-theme"). The Per-slide screen's three options map to: Follow theme = no key;
+theme"). **Clearing is explicit:** a patch value of `null` deletes the key
+(`slide.background: null`, `slide.theme: null`, `branding.accentColor: null`);
+an omitted key or `{}` changes nothing, and a rejected value keeps the old
+one. The Per-slide screen's three options map to: Follow theme =
+`background: null`;
 Other motif = `background.motif: "<id>"`; No motif = `background.motif: "none"`.
 "Custom placement…" writes the placement keys.
 
@@ -255,11 +259,13 @@ Field rules:
   never its valid siblings; a value that is not a plain object where an
   object is due is dropped whole. Fallback for a dropped key: import → the
   §3.1 merge layer below it (preset, then `dark`); reload and reducer → the
-  previous value, which requires a **deep** merge for `theme`,
-  `branding.background` and `slide.background` in `SET_THEME`,
-  `SET_BRANDING`, the slide actions and `set_background` (today
-  `SET_BRANDING` merges shallowly, so a bad sub-object would replace a good
-  one). An unknown motif is a dropped key like any other: theme default on
+  previous value. Order on those doors: **sanitize the incoming patch
+  first** (rejected keys simply vanish from it), **then deep-merge** only the
+  accepted keys into the current value, then apply explicit `null` clears
+  (§3.4). This applies to `theme`, `branding.background`, `slide.background`
+  and `slide.theme` in `SET_THEME`, `SET_BRANDING`, the slide actions and
+  `set_background` (today `SET_BRANDING` merges shallowly and sanitizes after,
+  so a bad sub-object would replace a good one). An unknown motif is a dropped key like any other: theme default on
   import, previous value elsewhere.
 - **Lookups never see prototype members.** `THEME_FONTS`, `MOTIF_DEFAULTS`,
   preset and bounds tables are frozen `Map`s (or `Object.create(null)`).
@@ -280,7 +286,7 @@ Every door by function, each with its sanitizer and its rule. The
 | Merge patch | `MergePatchDialog` | same as import on the incoming deck | the local deck's `theme` / `branding.background` win unless the user picks the incoming look; a per-key merge is never done silently |
 | Storage reload (all format versions) | `resanitizeLoadedTheme`, `resanitizeLoadedBranding` | `fill = false` | a non-plain value gives `null` (theme) or today's default (branding) without `accentColor` |
 | `LOAD`, `NEW_DECK`, `RESET` | `part-reducer.jsx` | payload already sanitized | `theme` key always set; a new or reset deck has `theme: null`, so nothing leaks from the previous deck |
-| `SET_THEME`, `SET_BRANDING`, slide actions | `part-reducer.jsx` | `fill = false`, after a deep merge | previous value on reject |
+| `SET_THEME`, `SET_BRANDING`, slide actions | `part-reducer.jsx` | `fill = false` on the patch, then deep merge of accepted keys | previous value on reject; `null` clears |
 | Vera tools, in-loop | `executeTool` working state `ws` | the same sanitizers **before** writing `ws` | the prompt's `## BRANDING` / theme block and later tools (`check_contrast`) see only sanitized, resolved values |
 | Vera result | applied to state | one compound reducer action, `APPLY_LOOK`, that runs every sanitizer | one undo step (see §6.5) |
 | CLI `vela.py` edit / patch / insert | `skills/vela-slides/scripts/` | `validate.py` rules | the app re-sanitizes on load anyway |
@@ -409,7 +415,9 @@ numbers. Only the sanitizer rules in §4.1 can reject a value.
   covered by their parent box), at most 32; more → the motif is hidden on that
   slide. Motif element count per motif is fixed in code (no deck number scales
   it past its bound). Thumbnails, gallery and slide strip render the still
-  frame without a mask, and hide dense motifs below 240 px width.
+  frame **with** the same block-exclusion mask (top-level boxes only, so it
+  stays cheap); a view that cannot measure the boxes hides the motif instead.
+  Dense motifs are hidden below 240 px width.
 - **Motion is cheap by construction**: a CSS/SVG transform on one group, no
   React re-render per frame, no mask recomputation per frame; at most one
   animated instance on screen; `prefers-reduced-motion` and
@@ -640,8 +648,11 @@ follow the security-fix disclosure rules in `CLAUDE.md`.
 ## 9. Tests
 
 - `tests/test_vela.py`: `validate.py` accepts the canvas example and rejects
-  each malformed field (wrong type, out-of-range number, unknown enum, colour
-  with function syntax, extra key, `_` key, array where an object is due).
+  each malformed field (wrong type, numeric string, NaN/Infinity, unknown
+  enum, colour with function syntax, extra key, `_` key, array where an
+  object is due). Finite out-of-range numbers are **clamped**, not rejected:
+  the tests assert the clamped value (for example `scale: 9` → `2`,
+  `opacity: -1` → `0`), the same in JS and Python.
 - UI-test suites (`part-uitest2.jsx`): `theme-tokens` (precedence table §3.8),
   `motif-roles` (inference §3.5, safe zone), `motif-motion` (moves on the Present
   and presenter main stage; in the editor only with the per-user toggle on,
