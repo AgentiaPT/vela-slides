@@ -29,8 +29,8 @@ validated, and how each screen reads and writes them.
 - Generating a theme from a logo image (the "New theme from logo" card on the
   Theme screen). Planned later; it only writes the keys below.
 - Compact and Turbo formats. Like `branding` today, `theme` is a Full-format
-  key (`references/formats.md`). The new slide keys (§3.4) do travel in all
-  three formats.
+  key (`references/formats.md`). The new slide keys (§3.4) travel in Full and
+  Compact; Turbo drops them with a warning (§13).
 
 ## 2. Today (baseline)
 
@@ -74,7 +74,7 @@ All new keys are optional. Absent key = today's behaviour.
 | `tokens.accent` | colour | highlights, accent bar, motif dots | preset / `dark` |
 | `tokens.accent2` | colour | second accent | `accent` |
 | `tokens.line` | colour | rules, borders, motif strokes (decorative) | preset / `dark` |
-| `fonts.display` / `fonts.body` / `fonts.mono` | string | id from `THEME_FONTS` (§4.3) | preset fonts |
+| `fonts.display` / `fonts.body` / `fonts.mono` | string | id from `THEME_FONTS` (§4.4) | preset fonts |
 | `strokeWeight` | number | clamp `[0.5, 4]`, motif line width in canvas px | `2` |
 
 **Colour values are hex only** (`#rgb` or `#rrggbb`, lower-cased on import).
@@ -189,7 +189,10 @@ Present and the PDF export insert section title cards built by
 
 - **No `theme` and no `branding.background`:** unchanged, same colours and
   look as today.
-- **Otherwise:** the builder leaves out its fixed fill and text colours, so
+- **`branding.background` but no `theme`:** the card keeps today's colours
+  and gets the section motif drawn with the default (`dark`) token colours
+  only for the motif strokes; its fill and text stay as today.
+- **`theme` present:** the builder leaves out its fixed fill and text colours, so
   the card resolves them from the tokens (§3.8 row 2/3); it is not a
   "legacy fill" slide. It gets role `section`, the section motif and
   placement. The caller passes the resolved theme and
@@ -238,13 +241,51 @@ Field rules:
 - **Enums** (`motif`, `motion.type`, role names, colour-slot names, token
   names, font ids, `id`): exact match against a frozen `Set`. Unknown motif →
   the theme default (import) or dropped (reload / reducer), never passed on.
-- **Numbers** through the existing `clampDeckNumber` with a new
-  `THEME_NUMERIC_BOUNDS` table (single source for the clamps in §3).
+- **Numbers**: a new number-type-only clamp, `clampThemeNumber(v, min, max)`:
+  `typeof v === "number"` and finite, else rejected (a numeric string is
+  rejected, unlike `clampDeckNumber`); `0` is a valid value (never replaced
+  by a default); `-0` becomes `0`. Bounds live in one `THEME_NUMERIC_BOUNDS`
+  table; `validate.py` reads the same values (parity test).
 - **Colours**: hex grammar of §3.1, then `cssColor` at the sink.
-- **Fail closed**: an invalid sub-object is dropped whole; import then fills
-  defaults, reload and reducer keep the previous value.
+- **Fail closed, per key at every level**: an invalid value is dropped at
+  the smallest level that holds it (one token, one role field, one number),
+  never its valid siblings; a value that is not a plain object where an
+  object is due is dropped whole. Fallback for a dropped key: import → the
+  §3.1 merge layer below it (preset, then `dark`); reload and reducer → the
+  previous value, which requires a **deep** merge for `theme`,
+  `branding.background` and `slide.background` in `SET_THEME`,
+  `SET_BRANDING`, the slide actions and `set_background` (today
+  `SET_BRANDING` merges shallowly, so a bad sub-object would replace a good
+  one). An unknown motif is a dropped key like any other: theme default on
+  import, previous value elsewhere.
+- **Lookups never see prototype members.** `THEME_FONTS`, `MOTIF_DEFAULTS`,
+  preset and bounds tables are frozen `Map`s (or `Object.create(null)`).
+  Input objects are read only by iterating the allowlist with own-property
+  checks; never `in`, never a truthy `obj[key]` on deck input. Tests use
+  `__proto__`, `constructor` and `toString` as token, role, slot, font and
+  preset values.
 
-### 4.2 Deck plumbing that must change in the same change
+### 4.2 Door inventory
+
+Every door by function, each with its sanitizer and its rule. The
+`theme-doors` UI suite runs the same hostile vectors through each one.
+
+| Door | Where | Sanitizer | Rule |
+|---|---|---|---|
+| File / paste import, startup patch | `validateAndSanitizeDeck` | `sanitizeTheme(…, true)`, `sanitizeBranding(…, true)` | returns `theme` **always** (value or `null`), like `session` |
+| Live file update | `__velaReceiveDeckUpdate` (`part-app.jsx`) | same as import | sets `theme` explicitly (never inherits `...cur`); its `{ ...defaultBranding, ...branding }` re-fill must not re-add `accentColor` (§3.3) |
+| Merge patch | `MergePatchDialog` | same as import on the incoming deck | the local deck's `theme` / `branding.background` win unless the user picks the incoming look; a per-key merge is never done silently |
+| Storage reload (all format versions) | `resanitizeLoadedTheme`, `resanitizeLoadedBranding` | `fill = false` | a non-plain value gives `null` (theme) or today's default (branding) without `accentColor` |
+| `LOAD`, `NEW_DECK`, `RESET` | `part-reducer.jsx` | payload already sanitized | `theme` key always set; a new or reset deck has `theme: null`, so nothing leaks from the previous deck |
+| `SET_THEME`, `SET_BRANDING`, slide actions | `part-reducer.jsx` | `fill = false`, after a deep merge | previous value on reject |
+| Vera tools, in-loop | `executeTool` working state `ws` | the same sanitizers **before** writing `ws` | the prompt's `## BRANDING` / theme block and later tools (`check_contrast`) see only sanitized, resolved values |
+| Vera result | applied to state | one compound reducer action, `APPLY_LOOK`, that runs every sanitizer | one undo step (see §6.5) |
+| CLI `vela.py` edit / patch / insert | `skills/vela-slides/scripts/` | `validate.py` rules | the app re-sanitizes on load anyway |
+
+A test switches from a themed deck to an unthemed deck on every door and
+checks that no `theme` survives.
+
+### 4.3 Deck plumbing that must change in the same change
 
 - `validateAndSanitizeDeck` returns an explicit object, so `theme` must be
   added there (and to `LOAD`). Without that line the key is silently lost.
@@ -257,15 +298,17 @@ Field rules:
   byte-identical (same rule as `session`).
 - `SAFE_SLIDE_KEYS` gains `role`, `background` and `theme`; the `lint.py` key-drift
   check then covers every renderer read.
-- `skills/vela-slides/scripts/validate.py`: same enums, clamps and hex grammar,
-  plus warnings for low contrast (§4.4). Exit code 4 for a hard error only.
+- `skills/vela-slides/scripts/validate.py`: same enums, clamps and hex grammar
+  (`re.fullmatch`, never `$`, which also matches before a trailing newline;
+  a parity test runs one vector list through the JS and Python rules),
+  plus warnings for low contrast (§4.5). Exit code 4 for a hard error only.
 - `references/block-schema.md`, `references/formats.md`, `references/themes.md`
-  (themes become a `theme` object, not per-slide repetition), compact/turbo
-  key maps for `role` and `background`.
+  (themes become a `theme` object, not per-slide repetition), compact key
+  maps for `role`, `background` and `slide.theme`, Turbo drop warning (§13).
 - `vela.py`: `deck stats` reports theme id, motif and the count of slides
   with their own background.
 
-### 4.3 Fonts
+### 4.4 Fonts
 
 `fonts.*` holds an **id**, never a family name, URL or `@font-face` rule. A
 frozen table in `part-imports.jsx` maps each id to a CSS family stack with a
@@ -290,10 +333,10 @@ to the preset font.
 
 | Runtime | How the font arrives |
 |---|---|
-| Claude.ai artifact | Google Fonts `css2` URL built by Vela code from the id table (no size cost) |
-| `serve.py` preview | same as artifact (its CSP already allows the font host) |
-| Desktop (Neutralino) | bundled woff2 files served from the app (`font-src 'self'`); no CSP change, no external fetch |
-| Standalone HTML export | the woff2 of the fonts the deck uses, inlined as `data:` URIs in `@font-face`; works offline |
+| Claude.ai artifact | the **one existing, constant** `@import` in `getCss()` is extended to list every `THEME_FONTS` family. The URL is a compile-time constant: it never depends on the deck, so a deck cannot choose what is fetched or when. No per-deck URL is ever built |
+| `serve.py` preview | same constant `@import` (its CSP already allows the font host) |
+| Desktop (Neutralino) | bundled woff2 files served from the app (`font-src 'self'`); the `@import` stays blocked by the existing CSP, as today; no CSP change, no external fetch |
+| Standalone HTML export | the woff2 of the fonts the deck uses, inlined as `data:` URIs in code-authored `@font-face` rules |
 
 Rules for the bundled files:
 
@@ -305,9 +348,24 @@ Rules for the bundled files:
   supplies a family name, URL, `src`, `unicode-range` or bytes. This keeps the
   font-driven exfil class in `docs/SECURITY.md` closed.
 - HTML export inlines only the families the deck resolves to, not the whole
-  set, to bound file size.
+  set, to bound file size. Weights: 400 and 700 (display 700/800 where the
+  family has it). Budget: at most 4 font files and 400 KB of font data per
+  export; over budget, the export uses the system fallback for the rest and
+  says so in the dialog.
+- **Where the HTML-export bytes come from.** The woff2 files are part of the
+  build (the desktop bundle and the shipped monolith's font table). They are
+  never fetched at export time. If a runtime does not carry them (decided per
+  build in phase 2; measure the monolith size cost first), its HTML export
+  uses the system fallback stack and the dialog says so.
+- **The standalone HTML export** strips the `@import` line and adds a
+  restrictive CSP `<meta>` (no `font-src` / `img-src` outside `data:`). It
+  still loads React from its CDN today, so the spec does not claim it works
+  offline; that is a separate follow-up.
+- `docs/SECURITY.md` records the constant font `@import` as a named,
+  deck-independent exception to "no new external fetch", with the list of
+  families it may name.
 
-### 4.4 Contrast
+### 4.5 Contrast
 
 Computed (WCAG 2.x relative luminance) for `fg`, `muted`, `accent` and
 `accent2` against `bg`. `line` is decorative and is not checked.
@@ -336,7 +394,21 @@ numbers. Only the sanitizer rules in §4.1 can reject a value.
 - Per-motif defaults (colour slots and role placements) live in one frozen
   table, `MOTIF_DEFAULTS`, which the Background screen reads for its "reset".
 - `mesh` uses a blur filter that Vela defines; this is the one motif that
-  exports as an image (§6.7).
+  exports as an image (§6.7). Blur radius is capped in code; `mesh` never
+  animates (still only).
+- **Budgets.** Exclusion boxes: top-level blocks only (grid-cell children are
+  covered by their parent box), at most 32; more → the motif is hidden on that
+  slide. Motif element count per motif is fixed in code (no deck number scales
+  it past its bound). Thumbnails, gallery and slide strip render the still
+  frame without a mask, and hide dense motifs below 240 px width.
+- **Motion is cheap by construction**: a CSS/SVG transform on one group, no
+  React re-render per frame, no mask recomputation per frame; at most one
+  animated instance on screen; `prefers-reduced-motion` and
+  `visibilitychange` are subscribed to (not read once).
+- **SVG ids are unique per instance.** `clipPath`, `mask` and `filter` ids use
+  React `useId()` plus a reserved prefix (`vela-motif-`).
+  `sanitizeSvgMarkup` refuses that prefix in deck `svg` block ids, so deck
+  markup can neither collide with nor point at a motif definition.
 
 ### 5.2 Text-safe zone
 
@@ -382,7 +454,10 @@ screen draws the line dashed while the tab is open.
 ### 5.3 Progress and motion
 
 - **Progress** (`progress: true`): `t = index / max(1, total − 1)` over the
-  visible slides. The motif uses `t` for a fixed offset (for example the orbit
+  visible **authored** slides. Generated section cards are excluded from
+  `index`, `total` and role inference (§3.5) on every surface (editor,
+  Present, PDF), and take the `t` of the slide that follows them, so every
+  surface computes the same value. The motif uses `t` for a fixed offset (for example the orbit
   dot angle). It is a still value per slide, so it renders in thumbnails,
   gallery and every export exactly as shown.
 - **Ambient motion** (`motion.type` ≠ `none`, `speed` > 0): runs on the
@@ -405,7 +480,7 @@ screen draws the line dashed while the tab is open.
 ### 6.1 Config (deck JSON)
 
 The schema in §3. All keys optional; the canvas's six annotations map to
-§3.1 (tokens), §4.3 (fonts), §5.1 (motif enum), §3.2 roles, §3.4 per-slide,
+§3.1 (tokens), §4.4 (fonts), §5.1 (motif enum), §3.2 roles, §3.4 per-slide,
 §4.1 (same rules on every door).
 
 ### 6.2 Brand pane › Theme
@@ -415,7 +490,7 @@ The schema in §3. All keys optional; the canvas's six annotations map to
   `SET_THEME`. Editing one token keeps `id` (the base preset, which still supplies the
   default motif and any token not set) and stores the edited token; the card
   then shows "agentIA (edited)". There is no `"custom"` id.
-- Token rows: colour picker (hex), value, contrast chip (§4.4).
+- Token rows: colour picker (hex), value, contrast chip (§4.5).
 - Font dropdowns list only ids from `THEME_FONTS` valid for that slot.
 - Banner: "Theme applies to all N slides. M slides keep their own background."
 - **Migration dialog (asked once).** When a deck goes from no `theme` to a
@@ -457,15 +532,23 @@ prompt's tool contract change together:
 |---|---|---|
 | `set_theme` | `{ base?, tokens?, fonts?, strokeWeight? }` | `base` = preset id; merges, then `SET_THEME` |
 | `set_background` | `{ motif?, colors?, progress?, motion?, roles? }` | merges into `branding.background`, then `SET_BRANDING` |
-| `check_contrast` | `{}` | read-only; returns the §4.4 ratios |
+| `check_contrast` | `{}` | read-only; returns the §4.5 ratios |
 
 - Tool results go through the same reducer actions, so the same sanitizers;
   a Vera result is as untrusted as a deck file.
 - The `## BRANDING` state block in the system prompt also shows the resolved
   theme, so Vera does not re-apply colours per slide.
 - One Vera turn that changes the look is **one** undo step ("Undo (one step)"
-  on the canvas): the engine groups its `SET_THEME` / `SET_BRANDING` / slide
-  edits under one history entry.
+  on the canvas). Today each dispatch makes its own history entry and chat
+  dispatches lanes and branding separately, so this needs a new compound
+  reducer action, `APPLY_LOOK { theme?, branding?, slides? }`, that runs every
+  sanitizer and makes one history entry. "Move to theme" (§6.2) and "Apply to
+  all content slides" (§6.4) use the same action.
+- Tool handlers run `sanitizeTheme` / `sanitizeBackground` **before** they
+  write the in-loop working state. Today `set_branding` writes raw model
+  arguments into it, and that state is echoed into the next system prompt;
+  the new tools must not copy that pattern, and `set_branding` is moved to
+  the same rule in phase 1.
 - Vera keeps slides with a legacy fill unchanged unless the user asks; its
   closing summary says how many it kept.
 - Tools that write raw per-slide colours (`edit_slide`, `batch_restyle`) stay, but the
@@ -487,13 +570,19 @@ prompt's tool contract change together:
 | Mesh (blur) | image, 2× | in the image | picture | live SVG |
 | Ambient motion | still frame | still frame | still frame | plays in Present |
 | Progress position | kept | kept | kept | kept |
-| Theme fonts | embedded | in the image | mapped + warning | bundled (inline `data:` woff2, §4.3) |
+| Theme fonts | embedded | in the image | mapped + warning | bundled (inline `data:` woff2, §4.4) |
 | Text-safe zone | kept | kept | kept | kept |
 
-- PDF vector: `MotifLayer` output is plain SVG geometry, so `extractBoxes` /
-  `extractCircles` gain a path extractor, or the layer is rasterised per slide
-  when a motif has no vector form. Every string still goes through
-  `pdfStringEncode`.
+- PDF vector: a path extractor reads `MotifLayer` geometry **after** the
+  block-exclusion and `safeX` clipping has been applied to the geometry (or,
+  when a mask is active and geometry cannot be pre-clipped, the motif is
+  rasterised at 2× and placed as an image under the vector text). Every
+  number written into a path operator goes through a fixed-decimal encoder
+  (`pdfNum`, finite only, no exponent, clamped to the page box); every string
+  still goes through `pdfStringEncode`.
+- PPTX has no mask: when block exclusion or `safeX` clipping is active the
+  motif is exported as one picture (still frame); otherwise as native shapes.
+  "Text-safe zone: kept" in the table depends on this rule.
 - PPTX: circles and lines become `p:sp` shapes; colours are the resolved hex
   tokens; text goes through `pptxEsc`. A theme font that PowerPoint may not
   have is mapped to a safe family and the export dialog lists the swaps.
@@ -522,7 +611,8 @@ prompt's tool contract change together:
    drawing code. An old per-slide `bg` still wins.
 6. **Same rules on every door.** Import, storage reload, reducer and Vera
    results use one sanitizer per object; `validate.py` checks the same rules;
-   an unknown motif gives the theme default.
+   fallbacks follow §4.1 (per key; import → defaults, other doors → previous
+   value).
 
 Plus, from `docs/SECURITY.md`: no new value may reach a sink that fetches on
 render, and nothing here may restyle the app chrome — `MotifLayer` renders
@@ -566,7 +656,7 @@ Each phase is one PR with its own `VELA_VERSION` minor bump and changelog
 bullets.
 
 1. **Schema + sanitizers**: `sanitizeTheme`, `sanitizeBackground`, deck
-   plumbing (§4.2), `validate.py`, docs. No rendering change.
+   plumbing and door inventory (§4.2, §4.3), `validate.py`, docs. No rendering change.
 2. **Tokens + fonts render**: precedence §3.8, Theme tab, accent-bar coupling.
 3. **Motif engine**: `MotifLayer`, roles, safe zone, Background tab,
    per-slide override, slide-list chips.
@@ -603,6 +693,14 @@ phase:
   compares the effective text colour with the effective background after
   §3.8, never a fixed default.
 
+### 11.1 Alignment with the first slice (PR 209)
+
+This spec is authoritative. PR 209 must match it, or this spec records the
+change. Known gaps at the time of writing: the deck `theme.id` accepts any
+well-formed id instead of the six presets (§3.1); there is no `fill` mode and
+no `SET_THEME` action (§4.1); the door inventory (§4.2) and number rule
+(§4.1) apply to it as well.
+
 ## 12. Decisions log
 
 - **Presets (v1):** `agentia`, `editorial`, `health`, `pop`, `light`, `dark`.
@@ -620,14 +718,20 @@ phase:
   links, shipped after v1 (phase 7). v1 blocks keep hex. Decided by the
   product owner, 2026-12-12.
 - **Font delivery:** web fonts in the Claude.ai artifact; bundled files in the
-  desktop app and the standalone HTML export (§4.3). Decided by the product
+  desktop app and the standalone HTML export (§4.4). Decided by the product
   owner, 2026-12-12.
 - **Diagram fonts:** funnel and cycle diagrams follow the theme fonts. Decks
   without a `theme` keep Inter there, as today. Decided by the product
   owner, 2026-12-12.
 
-## 13. Open questions
+## 13. Resolved technical questions
 
 - **Q6 — Compact / Turbo.** Resolved as a tech choice: `theme` stays
-  Full-only like `branding` (§1). `slide.role`, `slide.background` and
-  `slide.theme` travel in all three formats.
+  Full-only like `branding` (§1). Compact carries `slide.role`,
+  `slide.background` and `slide.theme` under new short keys chosen in phase 1
+  (not `t`, which compact already uses for a theme reference, and not `T`).
+  Turbo is positional and already drops `branding` and unknown slide keys:
+  it also drops `theme`, `role`, `background` and `slide.theme`, and
+  `vela deck turbo` prints a warning when it does. Phase 7 token links use
+  `$` names that are reserved against compact palette aliases, and the
+  palette expansion must stop using substring replace on them.
