@@ -42,7 +42,7 @@ before it continues. Do not ask an over-limit agent to do more work.
 
 ## What is Vela?
 
-AI-native presentation engine for Claude.ai. Single-file React app (~1.3MB, 18,421 lines) that runs inside Claude.ai artifacts. Users describe slides in conversation, Vela renders them with 27 semantic block types.
+AI-native presentation engine for Claude.ai. Single-file React app (~2.7MB, ~37,000 lines) that runs inside Claude.ai artifacts. Users describe slides in conversation, Vela renders them with 27 semantic block types.
 
 ## Architecture
 
@@ -68,7 +68,7 @@ build order, and each part's purpose — `concat.py`, `lint.py` and
 same change, or the lint fails.
 
 ```
-imports → icons → blocks → reducer → engine → slides → list → chat → test → uitest → demo → pdf → pptx → app
+imports → icons → blocks → branding → canvas → reducer → engine → slides → slidepanel → list → chat → test → uitest → uitest2 → demo → pdf-fonts → pdf → pdf-extract → pdf-vector → export-md → pptx → app-modals → app
 ```
 
 Read `src/parts/MANIFEST.txt` for the per-part purpose line. For a size/section
@@ -108,7 +108,7 @@ there replaces a tree scan for any change this table doesn't cover.
 | Add / change a **block renderer** (new block type, block layout) | `src/parts/part-blocks.jsx` | `RenderBlock` — the `switch (block.type)`; new-item defaults `newItemFor` / `blankItemFor` / `PLACEHOLDER_FIELDS`. A new deck field also needs `SAFE_BLOCK_KEYS`, `skills/vela-slides/scripts/validate.py` and `references/block-schema.md` |
 | **Sanitization / allowlists / a new slide or block field** | `src/parts/part-imports.jsx` | `SAFE_SLIDE_KEYS`, `SAFE_BLOCK_KEYS`, `sanitizeBlock`, `sanitizeSlide`, `validateAndSanitizeDeck`, `cssColor` / `cssGradient` / `cssUrl`, `sanitizeStyle`; storage-reload path `resanitizeLoadedLanes` / `resanitizeLoadedBranding` / `resanitizeLoadedSession`. Read `.claude/skills/vela-secure-coding/SKILL.md` first |
 | **Slide chrome** — accent bar, footer, slide numbers, logo | `src/parts/part-branding.jsx` | `BrandingOverlay` (renders accent bar, footer strip, `NN / NN` slide number, logo) |
-| **Lane / module / slide list (TOC)**, incl. per-row action controls | `src/parts/part-list.jsx` | `ModuleList` → `ConceptRow` (module row: collapse caret, ▲/▼ move glyphs, `REORDER`) → `SlideListWithAdder` (slide rows); menus `ContextMenu` / `CtxItem` / `AddMenu`; inline AI add `AiSlideAdder`; editor slide search `EditorSearch` (wraps `ModuleList`) — shared engine `searchDeck` / `useSearchNav` / `SearchResultRow` in `src/parts/part-slides.jsx`, keys and `openSearchResult` in `src/parts/part-app.jsx`; matched-block outline `flashBlock` (`SlidePanel` actions → `SlideContent` prop) |
+| **Lane / module / slide list (TOC)**, incl. per-row action controls | `src/parts/part-list.jsx` | `ModuleList` → `ConceptRow` (module row: collapse caret, ▲/▼ move glyphs, `REORDER`) → `SlideListWithAdder` (slide rows); menus `ContextMenu` / `CtxItem` / `AddMenu`; inline AI add `AiSlideAdder`; editor slide search `EditorSearch` (wraps `ModuleList`) and its matched-slide preview grid `SearchGridView` — shared engine `searchDeck` / `useSearchNav` / `SearchResultRow` in `src/parts/part-slides.jsx`, keys and `openSearchResult` in `src/parts/part-app.jsx`; matched-block outline `flashBlock` (`SlidePanel` actions → `SlideContent` prop) |
 | **Block toolbar & in-slide editing UX** | `src/parts/part-canvas.jsx` | `renderBlockItem` (per-block hover toolbar + block AI-prompt popup) inside `SlideContent`; inline text `EditableText`/`ItemChrome` stay in `part-blocks.jsx`. The AI driver `runBlockEdit` lives in `part-slidepanel.jsx` |
 | **Portrait / phone layout** (narrow canvas: one stacked column) | `src/parts/part-blocks.jsx` (per-block rules), `src/parts/part-canvas.jsx` (stack + fit), `src/parts/part-slides.jsx` (canvas size) | `narrowBlockView` / `narrowGridCols` / `SlideNarrowContext` (render-only block view — never change `items`); `narrowW` in `SlideContent` (stack order, `fitShrink`, tight image grids); `NARROW_FILL_RATIO` in `VirtualSlide`; the phone Present bar (previous / count / next / exit) is in `src/parts/part-slidepanel.jsx` (`goNext` / `goPrev`). Tests: `tests/test_narrow_layout.cjs`, UI suite `narrow-layout` |
 | **Fullscreen / presenter / gallery** | `src/parts/part-slidepanel.jsx` (`SlidePanel`: arrow/space nav, wheel nav, Fullscreen-API sync), `src/parts/part-slides.jsx` (`PresenterView`, Presenter TOC, Gallery View, `StudentPanel`) | `SlidePanel` renders the others; state via `SET_FULLSCREEN` in `part-reducer.jsx` |

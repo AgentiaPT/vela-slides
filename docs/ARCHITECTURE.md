@@ -2,10 +2,10 @@
 
 ## Overview
 
-Vela Slides is a **single-file React application** (18,421 lines, ~1.3 MB) designed to run inside Claude.ai's artifact sandbox. The sandbox requires all code to be in one `.jsx` file with no external module imports between files — so Vela uses a **modular source / concatenated output** architecture.
+Vela Slides is a **single-file React application** (~37,000 lines, ~2.7 MB) designed to run inside Claude.ai's artifact sandbox. The sandbox requires all code to be in one `.jsx` file with no external module imports between files — so Vela uses a **modular source / concatenated output** architecture.
 
 ```
-Source (16 part-files)  →  concat.py  →  vela.jsx  →  assemble.py  →  final.jsx
+Source (23 part-files)  →  concat.py  →  vela.jsx  →  assemble.py  →  final.jsx
      ↑ edit these                         ↑ monolith                  ↑ with deck data
 ```
 
@@ -28,23 +28,29 @@ The dependency graph is fixed and acyclic. Concatenation is the simplest correct
 ### Dependency Graph
 
 ```
-part-imports    → Constants, sanitizers, helpers, storage
-part-icons      → Icon resolution system (270+ icons)
-part-blocks     → 27 block-type renderers (RenderBlock switch)
-part-branding   → BrandingOverlay slide chrome (accent bar, footer, slide number, logo)
-part-canvas     → SlideContent slide canvas, per-block editing chrome
-part-reducer    → State management, dispatch actions
-part-engine     → Vera AI engine, system prompts, API calls
-part-slides     → Slide panel, fullscreen, branding overlay
-part-list       → Lane/module list, drag & drop
-part-chat       → Chat panel, tool trace cards
-part-test       → Battery tests
-part-uitest     → UI integration tests (185 tests in 33 suites)
-part-demo       → Cinematic demo mode (18 scenes)
-part-pdf-fonts  → Offline font fallback data (compressed TTF blobs)
-part-pdf        → PDF export (raster + vector), markdown export
-part-pptx       → Native editable PowerPoint (.pptx) export
-part-app        → Top-level shell, modals, shortcuts
+part-imports      → Constants, sanitizers, helpers, storage, animated-image budget
+part-icons        → Icon resolution system (270+ icons)
+part-blocks       → 27 block-type renderers (RenderBlock switch), portrait per-block view
+part-branding     → BrandingOverlay slide chrome (accent bar, footer, slide number, logo)
+part-canvas       → SlideContent slide canvas, per-block editing chrome
+part-reducer      → State management, dispatch actions, undo/redo
+part-engine       → Vera AI engine, system prompts, API calls
+part-slides       → Fullscreen/presenter/gallery views, shared slide search engine
+part-slidepanel   → SlidePanel editor view, keyboard/wheel nav, per-slide AI actions
+part-list         → Lane/module list, drag & drop, editor search + result grid
+part-chat         → Chat panel, tool trace cards
+part-test         → Battery render tests (dev only)
+part-uitest       → UI test registry/runner + early suites (dev only)
+part-uitest2      → Later UI test suites + test runner component (dev only)
+part-demo         → Product tour demo mode
+part-pdf-fonts    → Offline font fallback data (compressed TTF blobs)
+part-pdf          → Canvas (raster) PDF export
+part-pdf-extract  → PDF/PPTX shared DOM extractors and PDF string encoder
+part-pdf-vector   → Vector PDF export
+part-export-md    → Markdown and standalone HTML export
+part-pptx         → Native editable PowerPoint (.pptx) export
+part-app-modals   → App-level modals and dialogs
+part-app          → Top-level shell, storage effects, shortcuts
 ```
 
 Dependencies flow strictly **top-down**. No circular dependencies. Each part can reference anything defined in parts above it in the concat order.
@@ -56,30 +62,36 @@ build order, and each part's purpose line — read it directly rather than a
 copy here, which can drift:
 
 ```
-imports → icons → blocks → canvas → reducer → engine → slides → list → chat → test → uitest → demo → pdf-fonts → pdf → pptx → app
+imports → icons → blocks → branding → canvas → reducer → engine → slides → slidepanel → list → chat → test → uitest → uitest2 → demo → pdf-fonts → pdf → pdf-extract → pdf-vector → export-md → pptx → app-modals → app
 ```
 
 ### Part Responsibilities
 
 | Part | Lines | What it owns |
 |---|---|---|
-| `part-imports.jsx` | ~1,940 | Constants (FONT, SIZES, COLORS), deck sanitization (incl. the deck-level `session` end time), session pace math (`computeSessionPace`), import/export helpers, storage API, Levenshtein matching, startup patch system |
+| `part-imports.jsx` | ~3,680 | Constants (FONT, SIZES, COLORS), deck sanitization (incl. the deck-level `session` end time), session pace math (`computeSessionPace`), storage API and deck save limits (`velaDeckSaveLimit`), animated-image detection and budget (`animatedImageInfo` / `animatedDeckBudget`), image compression, startup patch system |
 | `part-icons.jsx` | ~290 | `getIcon()` resolver with 270+ Lucide icon mappings, aliases, emoji fallback |
-| `part-blocks.jsx` | ~1,520 | Every block renderer: heading, text, bullets, flow, grid, metric, timeline, steps, table, callout, quote, SVG, badge, icon, icon-row, tag-group, progress, code, image, comparison, funnel, cycle, number-row, matrix, checklist, divider, spacer. Plus `EditableText`/`ItemChrome` for WYSIWYG. |
-| `part-branding.jsx` | ~50 | `BrandingOverlay` (accent bar, footer, slide number, logo) — split out of part-canvas.jsx |
-| `part-canvas.jsx` | ~370 | `SlideContent` (slide canvas + block layout), `renderBlockItem` (per-block hover toolbar/AI-prompt popup), `InlineCommentCard` (review mode) — split out of part-blocks.jsx |
-| `part-reducer.jsx` | ~390 | `useReducer` state shape, all dispatch actions (SELECT, LOAD, ADD_LANE, SET_SLIDES, etc.) |
-| `part-engine.jsx` | ~1,240 | `callClaudeAPI()`, Vera system prompts, tool definitions, slide improve/edit/create/alternatives, batch operations, agentic ReAct loop |
-| `part-slides.jsx` | ~2,580 | `SlidePanel` component, slide rendering pipeline, fullscreen presenter (incl. `PresenterSessionCard` clock/pace panel), shared slide search (`searchDeck` / `useSearchNav`), branding overlay, thumbnail generation, image compression |
-| `part-list.jsx` | ~780 | `ModuleList`, `LaneSection`, `ConceptRow`, drag-and-drop reordering, AI slide adder, editor slide search (`EditorSearch`) |
-| `part-chat.jsx` | ~450 | `ChatPanel`, message rendering, tool trace cards, image paste/drop, starter prompts |
-| `part-test.jsx` | ~410 | `VelaBatteryTest` — automated render tests for block types |
-| `part-uitest.jsx` | ~2,800 | 185 UI integration tests in 33 suites — comprehensive coverage of block rendering, themes, edge cases |
-| `part-demo.jsx` | ~860 | Cinematic demo mode with 18 scenes showcasing all Vela features |
-| `part-pdf-fonts.jsx` | ~15 | `COMPRESSED_FONTS` — offline font fallback data (compressed TTF blobs), rarely changes; split out of part-pdf.jsx so its ~242KB of base64 doesn't sit inside the frequently-edited export logic |
-| `part-pdf.jsx` | ~4,040 | Canvas-based PDF renderer (raster + vector export path), watermark system, link annotations, markdown export |
+| `part-blocks.jsx` | ~2,290 | Every block renderer: heading, text, bullets, flow, grid, metric, timeline, steps, table, callout, quote, SVG, badge, icon, icon-row, tag-group, progress, code, image, comparison, funnel, cycle, number-row, matrix, checklist, divider, spacer. Plus `EditableText`/`ItemChrome` for WYSIWYG, and the portrait (phone) per-block view `narrowBlockView`. |
+| `part-branding.jsx` | ~55 | `BrandingOverlay` (accent bar, footer, slide number, logo) — split out of part-canvas.jsx |
+| `part-canvas.jsx` | ~1,210 | `SlideContent` (slide canvas + block layout), `renderBlockItem` (per-block hover toolbar/AI-prompt popup), `InlineCommentCard` (review mode), portrait one-column stack and fit (`narrowW`) — split out of part-blocks.jsx |
+| `part-reducer.jsx` | ~455 | `innerReducer` action switch, undo/redo history (`reducer`, `NO_HISTORY`, `MAX_HISTORY`), initial state shape |
+| `part-engine.jsx` | ~1,350 | `callClaudeAPI()`, Vera system prompts, tool definitions and `executeTool`, slide improve/edit/create/alternatives, batch operations, agentic ReAct loop |
+| `part-slides.jsx` | ~2,380 | `VirtualSlide` / `FullscreenSlide`, `PresenterView` (incl. `PresenterSessionCard` clock/pace panel), Presenter TOC, `GalleryView`, teacher/student panels, shared slide search engine (`searchDeck` / `useSearchNav` / `SearchResultRow`; relevance ranking and accent folding via `searchFold`) |
+| `part-slidepanel.jsx` | ~2,370 | `SlidePanel` editor slide view: keyboard/wheel nav, Fullscreen-API sync, fullscreen/presenter orchestration, per-slide AI actions (`runBlockEdit`, quick edit, alternatives), phone Present bar — split out of part-slides.jsx |
+| `part-list.jsx` | ~1,120 | `ModuleList`, `ConceptRow`, `SlideListWithAdder`, drag-and-drop reordering, AI slide adder, editor slide search (`EditorSearch`) and its preview grid (`SearchGridView`) |
+| `part-chat.jsx` | ~460 | `ChatPanel`, message rendering, tool trace cards, image paste/drop, starter prompts |
+| `part-test.jsx` | ~510 | `VelaBatteryTest` — automated render tests for block types (dev only) |
+| `part-uitest.jsx` | ~2,410 | UI test registry and runner (`uiSuite`, `runUITests`, `window.__velaRunUITests`) plus suites through v13.19 (dev only) |
+| `part-uitest2.jsx` | ~9,210 | Later UI test suites (security, gallery, presenter, review, search, animated images, …) and the `VelaUITestRunner` component (dev only) |
+| `part-demo.jsx` | ~1,290 | Product tour demo mode (`buildDemoScenes`) |
+| `part-pdf-fonts.jsx` | ~15 | `COMPRESSED_FONTS` — offline font fallback data (compressed TTF blobs), rarely changes; kept apart so its ~242KB of base64 doesn't sit inside the frequently-edited export logic |
+| `part-pdf.jsx` | ~1,000 | Canvas (raster) PDF export: `PdfExportModal`, `buildPdfFromImages`, slide reflow, link icons, watermark |
+| `part-pdf-extract.jsx` | ~820 | PDF/PPTX shared plumbing: color/gradient parsing, `pdfStringEncode`, emoji rendering, font metrics, DOM extractors (`extractBoxes` / `extractCircles` / `extractLinks`) |
+| `part-pdf-vector.jsx` | ~1,760 | Vector PDF builder (`buildVectorPdf`), SVG icon extraction, TrueType font loading, vector export modal |
+| `part-export-md.jsx` | ~610 | Markdown export (`deckToMarkdown`) and standalone HTML export |
 | `part-pptx.jsx` | ~1,190 | Native, editable PowerPoint (.pptx) exporter — a second emitter over the same primitive IR the vector-PDF path produces |
-| `part-app.jsx` | ~2,070 | `VelaApp` root component, modals (JSON clipboard, shortcuts, changelog, session end time), keyboard handlers (incl. slide search), mobile navigation, file browser |
+| `part-app-modals.jsx` | ~1,260 | App-level modals: `PptxExportModal`, `StatsDialog`, `ChangelogDialog`, `CommentsPanel`, `NewDeckDialog`, `ShortcutHelp`, `CostBadge`, `AgentStatusChip`, `AgentSettingsDialog`, `MergePatchDialog` |
+| `part-app.jsx` | ~1,460 | Root `App` component: layout, storage load/save effects (incl. the Save failed notice), deck import/export, keyboard handlers (incl. slide search), local/desktop sync |
 
 ## Assembly Pipeline
 
@@ -133,7 +145,7 @@ Slides render at a **virtual canvas of 960×540px** (16:9), scaled to fit the av
 
 ### PDF Export
 
-`part-pdf.jsx` offers two export paths, chosen by export quality:
+PDF export has two paths, chosen by export quality — raster in `part-pdf.jsx`, vector in `part-pdf-vector.jsx`:
 
 **Raster** (Standard/High quality): each slide is rendered to a temporary DOM node,
 captured as a bitmap via `html2canvas`, then drawn onto the PDF canvas at the

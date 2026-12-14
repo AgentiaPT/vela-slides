@@ -19,7 +19,7 @@ Create, edit, and present beautiful slide decks — entirely through conversatio
 
 > **No human has reviewed the source code.**
 >
-> Every line of Vela — 14,000+ lines of JSX, Python CLI tools, and build scripts — was generated entirely by AI (Claude). The codebase is validated by extensive AI code reviews, 270+ automated tests, and static analysis, but no human has ever read or audited the code.
+> Every line of Vela — 37,000+ lines of JSX, Python CLI tools, and build scripts — was generated entirely by AI (Claude). The codebase is validated by extensive AI code reviews, 270+ automated tests, and static analysis, but no human has ever read or audited the code.
 >
 > **You are responsible for your own review before using this in any production or sensitive context.**
 >
@@ -129,7 +129,7 @@ Vela ships as a **skill** — a structured prompt + reference architecture (mark
 └──────────────────────────────────────────────────┘
 ```
 
-The Vela engine is a **14,000+ line React application**. The same engine renders in three runtimes — Claude.ai's artifact sandbox, a local browser server, and the Neutralino desktop window — with Vera transparently routed to whichever AI backend is available (artifact proxy, channel bridge to a local coding-agent CLI, or the desktop's bundled adapter). No servers, no deploys, no accounts; your data stays where you put it.
+The Vela engine is a **37,000+ line React application**. The same engine renders in three runtimes — Claude.ai's artifact sandbox, a local browser server, and the Neutralino desktop window — with Vera transparently routed to whichever AI backend is available (artifact proxy, channel bridge to a local coding-agent CLI, or the desktop's bundled adapter). No servers, no deploys, no accounts; your data stays where you put it.
 
 ---
 
@@ -156,7 +156,7 @@ Fullscreen presentation with arrow keys (Up/Down/Left/Right), Space, and Escape 
 Set a session end time (a clock button before **Present**, or the Presenter View panel) and Present shows the current time, the time left, and whether you are ahead of or behind your slides — with a thin pace bar on the slide's bottom edge (`T` hides it) and an optional clock chip (`C`). The times are saved in the deck as an optional `session` field.
 
 ### Slide Search
-Search slide titles and content from the editor's slide list or in Present (`Ctrl+E` or `/`, then ↑ ↓ Enter). Opening a result outlines the matched block on the slide.
+Search slide titles and content — including the visible text inside SVG blocks — from the editor's slide list or in Present (`Ctrl+E` or `/`, then ↑ ↓ Enter). Results sort by relevance: an exact phrase first, then words close together, with titles above body text. Accents are optional (`codigo` finds `código`). On desktop, matched slides show as a preview grid in place of the canvas (the **Grid / Canvas** button switches back); Present search shows the same grid. Opening a result outlines the matched block on the slide.
 
 ### Vector PDF Export
 Canvas-rendered PDF output with clickable links, branding overlays, and watermarks. Every slide exports as a crisp vector page.
@@ -172,6 +172,8 @@ Click any text on a slide to edit it inline. Supports bold, italic, and markdown
 
 ### Drag & Drop
 Reorder slides and modules by dragging. Reorganize your deck structure without leaving the app.
+
+Paste or drop images onto a slide. Animated GIF, WebP and APNG images keep their animation in the editor and in Present, up to about 2 MB and 2000×2000 px each and within the deck's image budget; a larger one is added as a still image, with a notice. A Claude.ai artifact can save a deck of up to about 5 MB (`validate` and `assemble` warn above it); the local server and the desktop app accept up to 20 MiB.
 
 ---
 

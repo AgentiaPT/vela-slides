@@ -56,21 +56,23 @@ imports → icons → blocks → reducer → engine → slides
 
 ### Concatenation Order (fixed)
 
+`src/parts/MANIFEST.txt` is the single source of truth; this copy can drift.
+
 ```
-imports → icons → blocks → reducer → engine → slides → list → chat → test → uitest → demo → pdf → pptx → app
+imports → icons → blocks → branding → canvas → reducer → engine → slides → slidepanel → list → chat → test → uitest → uitest2 → demo → pdf-fonts → pdf → pdf-extract → pdf-vector → export-md → pptx → app-modals → app
 ```
 
 ### Why Modular Parts?
 
-The Vela app is ~18,421 lines / ~1.3MB. Editing a monolith that large carries real risks:
+The Vela app is ~37,000 lines / ~2.7MB. Editing a monolith that large carries real risks:
 
 | Concern | Monolith | Modular Parts |
 |---|---|---|
-| str_replace collision risk | High — many similar patterns across 18,421L | Low — part files are ~290–3950L |
-| Context needed to edit | Must read entire 1.3MB file | Read only relevant part |
+| str_replace collision risk | High — many similar patterns across ~37,000L | Low — most part files are ~300–2,400L |
+| Context needed to edit | Must read entire 2.7MB file | Read only relevant part |
 | Accidental side effects | Easy to break distant code | Edits are scoped to one module |
 | Rewriting a subsystem | Dangerous at monolith scale | Replace a single part file safely |
-| Finding what to edit | Grep through 18,421 lines | File name tells you where to look |
+| Finding what to edit | Grep through ~37,000 lines | File name tells you where to look |
 
 ### Why Not Split + Bundler (Vite/Parcel)?
 
