@@ -160,7 +160,10 @@ On a phone held upright, slides switch to a one-column portrait layout that fill
 Set a session end time (a clock button before **Present**, or the Presenter View panel) and Present shows the current time, the time left, and whether you are ahead of or behind your slides — with a thin pace bar on the slide's bottom edge (`T` hides it) and an optional clock chip (`C`). The times are saved in the deck as an optional `session` field.
 
 ### Slide Search
-Search slide titles and content — including the visible text inside SVG diagrams — from the editor's slide list or in Present (`Ctrl+E` or `/`, then ↑ ↓ Enter). Several words find a slide that holds all of them; editor results sort by relevance. Opening a result outlines the matched block on the slide.
+Search slide titles and content — including the visible text inside SVG diagrams — from the editor's slide list or in Present (`Ctrl+E` or `/`, then ↑ ↓ Enter). Several words find a slide that holds all of them, and accents are optional ("codigo" finds "código"). Results sort by relevance — an exact phrase first, then words close together, title before body. On desktop, matched slides show as a preview grid in place of the canvas (the **Grid / Canvas** button switches back), in the editor and in Present. Opening a result outlines the matched block on the slide.
+
+### Images
+Paste or drop images onto a slide; adjacent images form a balanced grid. Animated GIF, WebP and APNG images keep their animation (up to about 2 MB and 2000×2000 px; a larger one is added as a still image, with a notice). A click on an image, SVG or diagram reaches the slide; the zoom badge (bottom right) opens the zoom view. Claude.ai artifact storage saves decks up to 5 MB: `validate` and `assemble` warn for a larger deck, and the app shows a **Save failed** notice when the host refuses a save.
 
 ### Vector PDF Export
 Canvas-rendered PDF output with clickable links, branding overlays, and watermarks. Every slide exports as a crisp vector page.
