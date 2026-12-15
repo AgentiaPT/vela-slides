@@ -62,7 +62,7 @@ All Node.js dependency management follows strict supply chain security practices
 | **7-day release cooldown** | `pnpm-workspace.yaml: minimumReleaseAge: 10080` | New releases must age 7 days before install |
 | **Lockfile with integrity** | `pnpm-lock.yaml` (SHA-512 hashes) | Pins exact versions + verifies content |
 | **Lockfile committed** | Checked into git | Reproducible builds, detects tampering |
-| **Minimal dependencies** | 5 devDependencies, 0 production | Smallest possible attack surface |
+| **Minimal dependencies** | 6 root devDependencies, 0 production | Smallest possible attack surface |
 
 ### Before adding any dependency
 
