@@ -160,7 +160,7 @@ On a phone held upright, slides switch to a one-column portrait layout that fill
 Set a session end time (a clock button before **Present**, or the Presenter View panel) and Present shows the current time, the time left, and whether you are ahead of or behind your slides — with a thin pace bar on the slide's bottom edge (`T` hides it) and an optional clock chip (`C`). The times are saved in the deck as an optional `session` field.
 
 ### Slide Search
-Search slide titles and content — including the visible text inside SVG diagrams — from the editor's slide list or in Present (`Ctrl+E` or `/`, then ↑ ↓ Enter). Several words find a slide that holds all of them; editor results sort by relevance. Opening a result outlines the matched block on the slide.
+Search slide titles and content — including the visible text inside SVG diagrams — from the editor's slide list or in Present (`Ctrl+E` or `/`, then ↑ ↓ Enter). Several words find a slide that holds all of them. Results rank by relevance: an exact phrase first, then words close together, then words in one field. Accents are optional ("codigo" finds "código"). On desktop, matched slides show as a preview grid in place of the canvas (in the editor and in Present); Enter or a click opens a slide, and **Grid / Canvas** switches views. Opening a result outlines the matched block on the slide.
 
 ### Vector PDF Export
 Canvas-rendered PDF output with clickable links, branding overlays, and watermarks. Every slide exports as a crisp vector page.
@@ -175,7 +175,7 @@ Decks save across sessions automatically — to Claude.ai's artifact storage API
 Click any text on a slide to edit it inline. Supports bold, italic, and markdown formatting.
 
 ### Drag & Drop
-Reorder slides and modules by dragging. Reorganize your deck structure without leaving the app.
+Reorder slides and modules by dragging. Reorganize your deck structure without leaving the app. Paste or drop images onto a slide; animated GIF, WebP and APNG images keep their animation. If the host refuses a deck save (for example, a deck that is too large), a **Save failed** notice stays until a save succeeds.
 
 ---
 

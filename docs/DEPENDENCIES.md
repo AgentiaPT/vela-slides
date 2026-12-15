@@ -202,7 +202,7 @@ APIs used by the Vela app at runtime in the browser:
 
 | API | Required | Used for |
 |-----|----------|----------|
-| **Web Storage** (localStorage) | Yes | Deck persistence (`vela-deck`, `vela-m-*` keys) |
+| **Web Storage** (localStorage) | Yes | Deck persistence (`vela-deck`; legacy `vela-m-*` keys read only to migrate) |
 | **Fetch** | Yes | Anthropic API calls, font loading |
 | **Canvas** | Yes | PDF export (via html2canvas) |
 | **Clipboard** (`navigator.clipboard`) | Yes (with fallback) | Copy deck JSON, export text |
